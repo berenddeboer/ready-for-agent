@@ -388,7 +388,11 @@ try {
   const changed = await call("set-model", {
     repository,
     workItemId: id,
-    profile: { reviewModel: "second", reviewThinkingLevel: "high" },
+    profile: {
+      reviewSameAsBuild: false,
+      reviewModel: "second",
+      reviewThinkingLevel: "high",
+    },
   })
   z.object({
     paused: z.literal(true),
@@ -463,6 +467,16 @@ try {
   await update("DELETE FROM issue WHERE repository_id=? AND issue_number=3", [
     repo.id,
   ])
+  const ineligible = await client.callTool({
+    name: "intake",
+    arguments: { repository, issue: "3" },
+  })
+  assert.equal(ineligible.isError, true)
+  z.object({
+    result: z.object({
+      error: z.object({ code: z.literal("NOT_INTAKE_CANDIDATE") }),
+    }),
+  }).parse(ineligible.structuredContent)
   const board = await queryRepository(
     "query($repositoryId: ID!) { workItems(repositoryId: $repositoryId) { id } }",
   )

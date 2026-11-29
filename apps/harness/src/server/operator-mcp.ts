@@ -30,9 +30,7 @@ const modelFields = {
   reviewThinkingLevel: level,
 }
 const profile = z.strictObject({ agentBackendId: text, ...modelFields })
-const modelUpdate = z
-  .strictObject({ ...modelFields, reviewSameAsBuild: z.literal(true) })
-  .partial()
+const modelUpdate = z.strictObject(modelFields).partial()
 const identity = {
   id: true,
   forgeHost: true,
@@ -241,7 +239,7 @@ export async function handleOperatorMcp(request: Request, api: GraphqlApi) {
     "intake",
     {
       description:
-        "Start one issue or explicitly all current candidates. Only one unblocked issue may take a profile override.",
+        "Start one issue or explicitly all current candidates. Only one unblocked issue may take a profile override. An already_started result identifies an existing Work Item; the requested override was not applied. Use status to inspect its profile.",
       outputSchema: operatorResults.intake,
       annotations: write,
       inputSchema: z.strictObject({
@@ -293,7 +291,10 @@ export async function handleOperatorMcp(request: Request, api: GraphqlApi) {
         )
         if (!candidate) {
           const { workItems } = await client.query({
-            workItems: { __args, ...summary },
+            workItems: {
+              __args: { ...__args, listKind: "WORKING" },
+              ...summary,
+            },
           })
           const existing = workItems
             .filter((w) => w.issueSource?.tracker === repo.issueTracker)
