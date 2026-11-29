@@ -5,6 +5,7 @@ import {
   unregisterDevelopmentApplicationDisposer,
 } from "./server/development-application.js"
 import { ignoreClosedStreamErrors } from "./server/ignore-closed-stream-errors.js"
+import { handleOperatorMcp } from "./server/operator-mcp.js"
 import type { ApplicationRequestContext } from "./server-context.js"
 
 if (import.meta.env.DEV && typeof Bun === "undefined") {
@@ -43,14 +44,15 @@ const prerenderContext: ApplicationRequestContext = {
 
 export default createServerEntry({
   async fetch(request, options) {
-    if (options?.context !== undefined) {
-      return handler.fetch(request, options)
-    }
-
     const context =
-      process.env.TSS_PRERENDERING === "true"
+      options?.context ??
+      (process.env.TSS_PRERENDERING === "true"
         ? prerenderContext
-        : (await getApplication()).context
+        : (await getApplication()).context)
+
+    if (new URL(request.url).pathname === "/mcp") {
+      return handleOperatorMcp(request, context.graphqlApi)
+    }
 
     return handler.fetch(request, { ...options, context })
   },

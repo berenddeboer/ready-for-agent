@@ -11,6 +11,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.app.json"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7",
     "@effect/platform-bun": "4.0.6",
     "@ready-for-agent/agent-backend": "workspace:*",
     "@ready-for-agent/azure-devops-service": "workspace:*",

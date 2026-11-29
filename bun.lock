@@ -30,6 +30,7 @@
       "version": "0.0.0",
       "dependencies": {
         "@effect/platform-bun": "4.0.6",
+        "@modelcontextprotocol/sdk": "^1.32.2",
         "@ready-for-agent/agent-backend": "workspace:*",
         "@ready-for-agent/azure-devops-service": "workspace:*",
         "@ready-for-agent/claude": "workspace:*",
@@ -60,6 +61,7 @@
         "effect": "4.0.6",
         "react": "^19.3.1",
         "react-dom": "^19.3.1",
+        "zod": "^4.6.7",
       },
       "devDependencies": {
         "@effect/vitest": "4.0.6",

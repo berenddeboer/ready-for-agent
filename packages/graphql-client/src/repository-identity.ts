@@ -1,5 +1,5 @@
 /**
- * Parse and match CLI Repository selectors against configured Repositories.
+ * Parse and match operator Repository selectors against configured Repositories.
  * Explicit host://path and host/path forms outrank project-path shorthands.
  */
 
@@ -42,6 +42,33 @@ export type RepositoryIdentityMatch<T extends RepositoryIdentityFields> =
   | { readonly _tag: "invalid"; readonly argument: string }
 
 const fold = (value: string): string => value.toLowerCase()
+
+export type RepositoryIdentityFailure = Exclude<
+  RepositoryIdentityMatch<RepositoryIdentityFields>,
+  { readonly _tag: "matched" }
+>
+
+export function describeRepositoryIdentityFailure(
+  failure: RepositoryIdentityFailure,
+) {
+  switch (failure._tag) {
+    case "invalid":
+      return {
+        code: "REPOSITORY_NOT_FOUND",
+        message: `Invalid repository identity "${failure.argument}". Use <forge-host>://<project-path>, <forge-host>/<project-path>, a unique project path, or a unique final project-path segment.`,
+      }
+    case "not_found":
+      return {
+        code: "REPOSITORY_NOT_FOUND",
+        message: `No configured Repository matches ${failure.selector}`,
+      }
+    case "ambiguous":
+      return {
+        code: "REPOSITORY_AMBIGUOUS",
+        message: `Multiple configured Repositories match ${failure.selector}: ${failure.matches.map(formatRepositoryFullIdentity).join(", ")}`,
+      }
+  }
+}
 
 const hasLeadingOrTrailingSlash = (value: string): boolean =>
   value.startsWith("/") || value.endsWith("/")

@@ -15,7 +15,7 @@ type Query {
   field and CLI guidance remain usable.
   """
   directoryPickerAvailable: Boolean!
-  repositories: [Repository!]!
+  repositories(repositoryId: ID): [Repository!]!
   repositoryCredentials: [RepositoryCredential!]!
   config: Config!
   """
@@ -82,6 +82,7 @@ type Query {
   Empty when the backend is unavailable.
   """
   models: [AgentModel!]!
+  workItem(workItemId: ID!): WorkItem!
   issues(repositoryId: ID!): [Issue!]!
   """
   Work Items for a repository (or one issue when nativeId is set).
@@ -98,6 +99,10 @@ type Query {
   workItems(
     repositoryId: ID!
     nativeId: String
+    """
+    Include historical Work Items omitted from the issue board when listing a Repository.
+    """
+    includeOffBoard: Boolean! = false
     listKind: WorkItemsListKind
     limit: Int
   ): [WorkItem!]!
@@ -162,7 +167,13 @@ type Query {
   shared Repository preflight (effective Agent Backend readiness and resolved
   build/review Agent Models, including catalog membership when known).
   """
-  intakeCandidates(repositoryId: ID!): RepositoryIntakeCandidates!
+  intakeCandidates(
+    repositoryId: ID!
+    """
+    Skip default-profile preflight when classifying an issue for Implement With.
+    """
+    preflightDefaults: Boolean! = true
+  ): RepositoryIntakeCandidates!
   """
   Current six-lane Kanban projection. When repositoryId is omitted, includes
   Work Items from every configured Repository. When set, filters after the
@@ -1135,6 +1146,7 @@ A Relevant open Leaf Issue with no unfinished Work Item that currently
 qualifies for Implement Now or Queue.
 """
 type IntakeCandidate {
+  blockedBy: [IssueReference!]!
   issueNumber: Int!
   nativeId: String!
   displayId: String!
@@ -1868,6 +1880,10 @@ type Mutation {
   Failure creates nothing and leaves saved defaults unchanged.
   """
   implementWith(
+    """
+    Reject a parent instead of enrolling children when starting one intake candidate.
+    """
+    leafOnly: Boolean! = false
     repositoryId: ID!
     nativeId: String!
     profile: ExplicitWorkItemExecutionProfileInput!

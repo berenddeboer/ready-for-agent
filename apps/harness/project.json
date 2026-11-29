@@ -79,6 +79,14 @@
       "cache": true,
       "dependsOn": ["^build"]
     },
+    "e2e-operator-mcp": {
+      "executor": "nx:run-commands",
+      "options": {
+        "cwd": "{projectRoot}",
+        "command": "bun --conditions @ready-for-agent/source e2e/operator-mcp.ts"
+      },
+      "dependsOn": ["build"]
+    },
     "e2e-opencode-handoff": {
       "executor": "nx:run-commands",
       "options": {

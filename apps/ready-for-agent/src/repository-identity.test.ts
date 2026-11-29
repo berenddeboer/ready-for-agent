@@ -1,7 +1,7 @@
 import {
   parseRepositoryIdentityArgument,
   resolveRepositoryIdentity,
-} from "./repository-identity.ts"
+} from "@ready-for-agent/graphql-client/repository-identity"
 import { describe, expect, test } from "bun:test"
 
 const githubReadyForAgent = {
