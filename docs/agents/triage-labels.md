@@ -16,7 +16,14 @@ Edit the right-hand column to match whatever vocabulary you actually use.
 
 ## Spec label
 
-`spec` identifies the issue that states what the combined work must deliver.
-The spec-publishing workflow applies it to the parent. It can coexist with a
-triage label such as `ready-for-agent`: `spec` identifies **what to validate**;
-it does not authorize implementing the parent. See [ADR 0085](../adr/0085-validate-spec-delivery-after-all-children-close.md).
+- **Single implementation ticket:** Use `ready-for-agent` alone. A standalone
+  ticket needs no parent, even when its description contains the full spec.
+- **Work split across tickets:** Put `spec` on the parent and `ready-for-agent`
+  on each child the Harness should implement. The parent can also carry
+  `ready-for-agent`, but the Harness validates the combined result after all
+  descendants close; it does not implement the parent.
+
+A Linear issue labeled both `spec` and `ready-for-agent` with no children is
+omitted from the Harness repository issue list, even after a refresh. If the
+issue itself is the implementation ticket, remove `spec` and keep
+`ready-for-agent`. See [ADR 0085](../adr/0085-validate-spec-delivery-after-all-children-close.md).
