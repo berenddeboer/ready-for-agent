@@ -26,6 +26,7 @@ import { startProductionLifecycle } from "../src/server/production-lifecycle.js"
 
 const question = "Should old profiles inherit the new setting?"
 const selections: string[] = []
+const resetWorktrees: string[] = []
 const executing = Promise.withResolvers<void>()
 const proceed = Promise.withResolvers<void>()
 const steps = Layer.mock(LifecycleSteps, {
@@ -50,6 +51,10 @@ const steps = Layer.mock(LifecycleSteps, {
       request: question,
     })
   },
+  removeWorktree: ({ workItemId }) =>
+    Effect.sync(() => {
+      resetWorktrees.push(workItemId)
+    }),
 })
 const runtime = ManagedRuntime.make(
   WorkItemLifecycleLive.pipe(
@@ -174,6 +179,26 @@ const call = async (name: string, args: Record<string, unknown>) => {
 }
 const rejects = async (name: string, args: Record<string, unknown>) =>
   assert.equal((await client.callTool({ name, arguments: args })).isError, true)
+const expectCancelError = async (
+  workItemId: string,
+  code: string,
+  message: RegExp,
+) => {
+  const response = await client.callTool({
+    name: "cancel",
+    arguments: { workItemId },
+  })
+  assert.equal(response.isError, true)
+  z.object({
+    version: z.literal(1),
+    result: z.object({
+      error: z.object({
+        code: z.literal(code),
+        message: z.string().regex(message),
+      }),
+    }),
+  }).parse(response.structuredContent)
+}
 const profile = (buildModel: string) => ({
   agentBackendId: "opencode",
   buildModel,
@@ -193,6 +218,7 @@ try {
   await client.connect(new StreamableHTTPClientTransport(endpoint))
   const { tools } = await client.listTools()
   assert.deepEqual(tools.map((t) => t.name).sort(), [
+    "cancel",
     "candidates",
     "intake",
     "models",
@@ -455,6 +481,10 @@ try {
     }),
   ]).parse(closed.definitions)
   await update("UPDATE work_item SET state='complete' WHERE id=?", [id])
+  await expectCancelError(id, "CANCEL_NOT_ELIGIBLE", /COMPLETE/)
+  z.tuple([
+    z.object({ id: z.literal(id), state: z.literal("COMPLETE") }),
+  ]).parse((await call("status", { workItemId: id })).workItems)
   await rejects("set-model", {
     repository,
     workItemId: id,
@@ -501,6 +531,22 @@ try {
       { id: third.workItem.id, state: "FAILED", canRetry: false },
     )
   }
+  const queuedId = z.string().parse(queued.workItemId)
+  assert.deepEqual(await call("cancel", { workItemId: queuedId }), {
+    outcome: "cancelled",
+    workItemId: queuedId,
+  })
+  await expectCancelError(
+    queuedId,
+    "WORK_ITEM_NOT_FOUND",
+    /already have been cancelled/,
+  )
+  await expectCancelError(
+    "wi-01AAAAAAAAAAAAAAAAAAAAAAAA",
+    "WORK_ITEM_NOT_FOUND",
+    /use status to find current Work Item IDs/,
+  )
+  assert.deepEqual(resetWorktrees, [queuedId])
 } finally {
   await client.close()
   await harness.dispose()

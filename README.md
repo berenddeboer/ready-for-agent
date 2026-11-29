@@ -299,8 +299,10 @@ The flag wins when both `--host` and `HOST` are set.
 MCP clients can connect using Streamable HTTP at `http://127.0.0.1:6056/mcp`
 (use the configured host and port if different). `candidates`, `models` and
 `status` inspect the Harness. `intake`, `retry` and `set-model` change Work
-Items; bulk intake and retry require `all: true`. There is no authentication
-or confirmation: binding remotely grants reachable clients write access.
+Items; bulk intake and retry require `all: true`. `cancel` takes a
+`workItemId` and performs the same deletion as the UI's **Delete** button.
+There is no authentication or confirmation: binding remotely grants reachable
+clients write access.
 
 When adding a repo via the CLI against a non-default port or host (Harness must
 already be running):

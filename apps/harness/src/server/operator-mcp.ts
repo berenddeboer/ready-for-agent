@@ -11,6 +11,7 @@ import {
   resolveRepositoryIdentity,
 } from "@ready-for-agent/graphql-client/repository-identity"
 import { resolveAgentModelSelection } from "@ready-for-agent/work-item-lifecycle"
+import { canShowWorkItemResetAction } from "../work-item-job-actions.js"
 import { operatorResults } from "./operator-mcp-results.js"
 
 const text = z.string().trim().min(1)
@@ -415,6 +416,52 @@ export async function handleOperatorMcp(request: Request, api: GraphqlApi) {
           workItems: groups
             .flat()
             .filter((w) => !args.needsHuman || w.state === "NEEDS_HUMAN"),
+        }
+      }),
+  )
+
+  server.registerTool(
+    "cancel",
+    {
+      description:
+        "Cancel a Work Item by ID using the same operation as Delete in the UI. Stops queued or running work and deletes its Work Item, Step Run history and worktree. Use status to find Work Item IDs.",
+      outputSchema: operatorResults.cancel,
+      annotations: { ...write, destructiveHint: true, idempotentHint: true },
+      inputSchema: z.strictObject({ workItemId }),
+    },
+    ({ workItemId }) =>
+      result(async () => {
+        const __args = { workItemId }
+        try {
+          const { workItem } = await client.query({
+            workItem: { __args, isTerminal: true, status: true },
+          })
+          if (
+            !canShowWorkItemResetAction({
+              compact: true,
+              isTerminal: workItem.isTerminal,
+              isNeedsHuman: workItem.status === "NEEDS_HUMAN",
+              isFailed: workItem.status === "FAILED",
+            })
+          )
+            throw new OperatorError(
+              "CANCEL_NOT_ELIGIBLE",
+              `Work Item ${workItemId} cannot be cancelled in status ${workItem.status}. Choose an eligible Work Item from status.`,
+            )
+          const { resetWorkItem } = await client.mutation({
+            resetWorkItem: { __args },
+          })
+          return { outcome: "cancelled", workItemId: resetWorkItem }
+        } catch (cause) {
+          if (
+            cause instanceof GenqlError &&
+            cause.errors[0]?.extensions?.code === "WORK_ITEM_NOT_FOUND"
+          )
+            throw new OperatorError(
+              "WORK_ITEM_NOT_FOUND",
+              `Work Item ${workItemId} was not found. It may already have been cancelled; use status to find current Work Item IDs.`,
+            )
+          throw cause
         }
       }),
   )
