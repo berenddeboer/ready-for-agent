@@ -1600,6 +1600,7 @@ export interface WorkItemLifecycleShape {
     nativeId: string,
     profile: ImplementWithProfileInput,
     options?: ImplementWithOptionsInput,
+    leafOnly?: boolean,
   ) => Effect.Effect<readonly WorkItemRecord[], ImplementWithError>
   /**
    * Change the pinned Explicit Work Item Execution Profile. Unspecified
@@ -11509,6 +11510,7 @@ export const makeWorkItemLifecycleLive = (
           nativeId: string,
           profileInput: ImplementWithProfileInput,
           optionsInput?: ImplementWithOptionsInput,
+          leafOnly = false,
         ) {
           const decoded = decodeImplementWithProfile(profileInput)
           if (decoded instanceof InvalidExecutionProfileError) {
@@ -11544,6 +11546,9 @@ export const makeWorkItemLifecycleLive = (
           }
           const issue = matches[0]
           if (issue?.hasChildren) {
+            if (leafOnly) {
+              return yield* new ParentIssueError({ repositoryId, issueNumber })
+            }
             if (options.implementLocally) {
               return yield* new ParentImplementWithPauseNotAllowedError({
                 repositoryId,

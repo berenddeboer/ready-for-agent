@@ -1,6 +1,11 @@
 import { Console, Effect, FileSystem, Option } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import {
+  type RepositoryIdentityFailure,
+  describeRepositoryIdentityFailure,
+  resolveRepositoryIdentity,
+} from "@ready-for-agent/graphql-client/repository-identity"
+import {
   FiniteCommandFailed,
   type FiniteCommandName,
   buildAddSuccessDocument,
@@ -17,12 +22,6 @@ import {
 } from "./cli-json.ts"
 import { interactiveResumeCommand } from "./interactive-resume.ts"
 import { JumpFailed } from "./jump-error.ts"
-import {
-  type RepositoryIdentityFields,
-  type RepositoryIdentityMatch,
-  formatRepositoryFullIdentity,
-  resolveRepositoryIdentity,
-} from "./repository-identity.ts"
 import { DirectTerminal } from "./services/direct-terminal.ts"
 import { ExecutablePath } from "./services/executable-path.ts"
 import { GraphqlApi } from "./services/graphql-api.ts"
@@ -34,9 +33,6 @@ import { skillsCommand } from "./skills/command.ts"
 const pathArg = Argument.String("path").pipe(
   Argument.withDescription("Path to a local git repository"),
 )
-
-const repositorySelectorGuidance =
-  "Use <forge-host>://<project-path>, <forge-host>/<project-path>, a unique project path, or a unique final project-path segment"
 
 const repositoryIdentityArg = Argument.String("repository").pipe(
   Argument.withDescription(
@@ -164,38 +160,12 @@ const startHarnessWorkflow = Effect.fn("Cli.startHarness")(function* (
 
 const repositoryIdentityCommandFailed = (
   command: FiniteCommandName,
-  resolved: Exclude<
-    RepositoryIdentityMatch<RepositoryIdentityFields>,
-    { readonly _tag: "matched" }
-  >,
-): FiniteCommandFailed => {
-  switch (resolved._tag) {
-    case "invalid":
-      return new FiniteCommandFailed({
-        command,
-        code: "REPOSITORY_NOT_FOUND",
-        message: `Invalid repository identity "${resolved.argument}". ${repositorySelectorGuidance}.`,
-      })
-    case "not_found":
-      return new FiniteCommandFailed({
-        command,
-        code: "REPOSITORY_NOT_FOUND",
-        message: `No configured Repository matches ${resolved.selector}`,
-      })
-    case "ambiguous":
-      return new FiniteCommandFailed({
-        command,
-        code: "REPOSITORY_AMBIGUOUS",
-        message: `Multiple configured Repositories match ${resolved.selector}: ${resolved.matches
-          .map((repository) => formatRepositoryFullIdentity(repository))
-          .join(", ")}`,
-      })
-    default: {
-      const _exhaustive: never = resolved
-      return _exhaustive
-    }
-  }
-}
+  resolved: RepositoryIdentityFailure,
+): FiniteCommandFailed =>
+  new FiniteCommandFailed({
+    command,
+    ...describeRepositoryIdentityFailure(resolved),
+  })
 
 const toFiniteCommandFailed = (
   command: FiniteCommandName,

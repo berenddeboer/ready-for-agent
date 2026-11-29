@@ -272,6 +272,7 @@ type IssuesArgs = {
 
 type WorkItemsArgs = IssuesArgs & {
   nativeId?: string
+  includeOffBoard: boolean
   listKind?: "WORKING" | "FAILED" | "COMPLETED"
   limit?: number
 }
@@ -515,6 +516,7 @@ type ImplementNowArgs = IssuesArgs & {
 }
 
 type ImplementWithArgs = ImplementNowArgs & {
+  leafOnly: boolean
   profile: {
     readonly agentBackendId: string
     readonly buildModel: string
@@ -621,7 +623,7 @@ export type GraphqlRequestContext = {
   readonly request: Request
 }
 
-const isSameOriginRequest = (request: Request): boolean => {
+export const isSameOriginRequest = (request: Request): boolean => {
   const origin = request.headers.get("origin")
   return origin === null || origin === new URL(request.url).origin
 }
@@ -879,13 +881,16 @@ export const createGraphqlApi = <R>(
             ),
           repositories: async (
             _parent: unknown,
-            _args: unknown,
+            args: { repositoryId?: string | null },
             context: GraphqlRequestContext,
           ) =>
             runGraphql(
               Effect.gen(function* () {
                 const db = yield* DbService
-                return yield* db.listRepositories
+                const repositories = yield* db.listRepositories
+                return args.repositoryId == null
+                  ? repositories
+                  : repositories.filter((repo) => repo.id === args.repositoryId)
               }).pipe(Effect.withSpan("graphql-api.repositories")),
               context,
             ),
@@ -1292,7 +1297,7 @@ export const createGraphqlApi = <R>(
             ),
           intakeCandidates: async (
             _parent: unknown,
-            args: IssuesArgs,
+            args: IssuesArgs & { preflightDefaults: boolean },
             context: GraphqlRequestContext,
           ) =>
             runGraphql(
@@ -1320,16 +1325,39 @@ export const createGraphqlApi = <R>(
                 )
 
                 // Empty classification is a successful no-op and skips preflight.
-                if (candidates.length > 0) {
+                if (args.preflightDefaults && candidates.length > 0) {
                   // Preflight re-reads Repository under Config coordination.
                   yield* preflightRepositoryIntake(repository.id)
                 }
 
+                const blockers = new Map(
+                  issues
+                    .filter(
+                      (issue) =>
+                        (issue.issueTracker ?? repository.issueTracker) ===
+                        repository.issueTracker,
+                    )
+                    .map((issue) => [issue.nativeId, issue.blockedBy]),
+                )
                 return {
                   repository,
-                  candidates,
+                  candidates: candidates.map((candidate) => ({
+                    ...candidate,
+                    blockedBy: blockers.get(candidate.nativeId) ?? [],
+                  })),
                 }
               }).pipe(Effect.withSpan("graphql-api.intakeCandidates")),
+              context,
+            ),
+          workItem: (
+            _parent: unknown,
+            args: WorkItemArgs,
+            context: GraphqlRequestContext,
+          ) =>
+            runGraphql(
+              WorkItemLifecycle.use((lifecycle) =>
+                lifecycle.getWorkItem(args.workItemId),
+              ),
               context,
             ),
           workItems: async (
@@ -1345,33 +1373,28 @@ export const createGraphqlApi = <R>(
                 const limit = args.limit
                 const nowMs = Date.now()
                 const episodes = yield* db.listProviderRecoveryEpisodes
-                if (args.nativeId !== undefined) {
-                  const workItems = yield* lifecycle.listWorkItemsForIssue(
-                    args.repositoryId,
-                    args.nativeId,
-                  )
-                  return attachProviderRecovery(
-                    filterWorkItemsByListKind(
-                      workItems,
-                      listKind,
-                      limit,
-                      nowMs,
+                let workItems =
+                  args.nativeId !== undefined
+                    ? yield* lifecycle.listWorkItemsForIssue(
+                        args.repositoryId,
+                        args.nativeId,
+                      )
+                    : yield* lifecycle.listWorkItemsForRepository(
+                        args.repositoryId,
+                      )
+                if (args.nativeId === undefined && !args.includeOffBoard) {
+                  const issues = yield* db.listIssues(args.repositoryId)
+                  const relevantNativeIds = new Set(
+                    issues.map(
+                      (issue) => persistedIssueIdentity(issue).nativeId,
                     ),
-                    episodes,
+                  )
+                  workItems = workItems.filter((workItem) =>
+                    includeWorkItemOnIssueBoard(workItem, relevantNativeIds),
                   )
                 }
-                const [workItems, issues] = yield* Effect.all([
-                  lifecycle.listWorkItemsForRepository(args.repositoryId),
-                  db.listIssues(args.repositoryId),
-                ])
-                const relevantNativeIds = new Set(
-                  issues.map((issue) => persistedIssueIdentity(issue).nativeId),
-                )
-                const visible = workItems.filter((workItem) =>
-                  includeWorkItemOnIssueBoard(workItem, relevantNativeIds),
-                )
                 return attachProviderRecovery(
-                  filterWorkItemsByListKind(visible, listKind, limit, nowMs),
+                  filterWorkItemsByListKind(workItems, listKind, limit, nowMs),
                   episodes,
                 )
               }).pipe(Effect.withSpan("graphql-api.workItems")),
@@ -3273,6 +3296,7 @@ export const createGraphqlApi = <R>(
                         ),
                         implementLocally: args.options.implementLocally,
                       },
+                  args.leafOnly,
                 )
               }).pipe(Effect.withSpan("graphql-api.implementWith")),
               context,

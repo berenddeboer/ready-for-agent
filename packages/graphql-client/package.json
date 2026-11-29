@@ -7,6 +7,11 @@
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
+    "./repository-identity": {
+      "@ready-for-agent/source": "./src/repository-identity.ts",
+      "types": "./dist/repository-identity.d.ts",
+      "import": "./dist/repository-identity.js"
+    },
     "./package.json": "./package.json",
     ".": {
       "@ready-for-agent/source": "./src/index.ts",

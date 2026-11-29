@@ -1,0 +1,507 @@
+/** Real production listener, GraphQL resolvers, SQLite and lifecycle, with fixture step handlers. */
+import assert from "node:assert/strict"
+import { Client } from "@modelcontextprotocol/sdk/client/index.js"
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
+import { Effect, Layer, ManagedRuntime } from "effect"
+import { SqlClient } from "effect/sql"
+import { z } from "zod"
+import { DatabaseTest } from "@ready-for-agent/db/test"
+import { DbService, DbServiceLive } from "@ready-for-agent/db-service"
+import { createGraphqlApi } from "@ready-for-agent/graphql-api"
+import { disabledKeymaxxerLayer } from "@ready-for-agent/keymaxxer-service"
+import { DirectoryPicker, LocalGit } from "@ready-for-agent/local-git"
+import { SqliteQueueServiceLive } from "@ready-for-agent/sqlite-queue-service"
+import {
+  LifecycleStepFailedError,
+  LifecycleSteps,
+  WorkItemLifecycle,
+  WorkItemLifecycleLive,
+  stubActiveAgentBackendLayer,
+  stubAzureDevOpsServiceLayer,
+  stubGitHubServiceLayer,
+  stubGitLabServiceLayer,
+  stubLinearServiceLayer,
+} from "@ready-for-agent/work-item-lifecycle"
+import { startProductionLifecycle } from "../src/server/production-lifecycle.js"
+
+const question = "Should old profiles inherit the new setting?"
+const selections: string[] = []
+const executing = Promise.withResolvers<void>()
+const proceed = Promise.withResolvers<void>()
+const steps = Layer.mock(LifecycleSteps, {
+  createWorktree: (ctx) => {
+    if (ctx.issueNumber === 3)
+      return Effect.fail(
+        new LifecycleStepFailedError({ message: "Fixture failure" }),
+      )
+    return Effect.promise(async () => {
+      executing.resolve()
+      await proceed.promise
+      selections.push(ctx.model)
+      return { worktreePath: "/tmp/mcp-fixture", startingCommitOid: "abc123" }
+    })
+  },
+  installDependencies: () => Effect.void,
+  implement: (ctx) => {
+    selections.push(ctx.model)
+    return Effect.succeed({
+      _tag: "decision_needed",
+      sessionId: "ses_fixture",
+      request: question,
+    })
+  },
+})
+const runtime = ManagedRuntime.make(
+  WorkItemLifecycleLive.pipe(
+    Layer.provideMerge(steps),
+    Layer.provideMerge(
+      stubActiveAgentBackendLayer({
+        models: ["default", "first", "second"].map((id) => ({
+          id,
+          thinkingLevels: ["high"],
+        })),
+      }),
+    ),
+    Layer.provideMerge(stubGitHubServiceLayer()),
+    Layer.provideMerge(stubGitLabServiceLayer()),
+    Layer.provideMerge(stubAzureDevOpsServiceLayer()),
+    Layer.provideMerge(stubLinearServiceLayer()),
+    Layer.provideMerge(DbServiceLive),
+    Layer.provideMerge(SqliteQueueServiceLive),
+    Layer.provideMerge(DatabaseTest),
+    Layer.provideMerge(disabledKeymaxxerLayer),
+    Layer.provideMerge(Layer.mock(DirectoryPicker, {})),
+    Layer.provideMerge(Layer.mock(LocalGit, {})),
+  ),
+)
+const repo = await runtime.runPromise(
+  Effect.gen(function* () {
+    const db = yield* DbService
+    const repo = yield* db.addRepository({
+      forge: "github",
+      forgeHost: "github.com",
+      projectPath: "acme/widgets",
+      localPath: "/fixture",
+      isBare: false,
+    })
+    yield* db.updateConfig({
+      defaultModel: "retired-model",
+      selectedAgentBackend: "opencode",
+      reviewModel: null,
+      reviewThinkingLevel: null,
+      defaultThinkingLevel: null,
+      maxConcurrentAgentTurns: 1,
+      maxConcurrentWorkItems: 5,
+    })
+    for (const n of [1, 2, 3]) {
+      yield* db.storeIssue({
+        repositoryId: repo.id,
+        issueNumber: n,
+        state: "OPEN",
+        title: `Issue ${n}`,
+        body: "",
+        url: `https://example.org/${n}`,
+        githubCreatedAt: new Date(),
+        issueAuthor: null,
+        parent: null,
+        parentPosition: null,
+        hasChildren: false,
+        blockedBy:
+          n === 2
+            ? [
+                {
+                  issueNumber: 1,
+                  nativeId: "1",
+                  displayId: "1",
+                  issueUrl: "https://example.org/1",
+                },
+              ]
+            : [],
+      })
+    }
+    return repo
+  }),
+)
+const graphqlApi = createGraphqlApi(runtime)
+const reservation = Bun.serve({
+  hostname: "127.0.0.1",
+  port: 0,
+  fetch: () => new Response(),
+})
+const port = reservation.port
+await reservation.stop(true)
+const useDefaultListener = process.argv.includes("--default-listener")
+const harness = await startProductionLifecycle({
+  environment: {
+    ...(useDefaultListener ? {} : { HOST: "127.0.0.2", PORT: String(port) }),
+    KEYMAXXER_ENABLED: "false",
+    NO_BROWSER: "1",
+  },
+  applyMigrations: async () => {},
+  createApplication: async () => ({
+    context: { graphqlApi },
+    dispose: () => runtime.dispose(),
+  }),
+  argv: [],
+  waitForShutdown: false,
+})
+const endpoint = new URL("/mcp", harness.url)
+const queryRepository = async (query: string) => {
+  const response = await fetch(new URL("/graphql", endpoint), {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ query, variables: { repositoryId: repo.id } }),
+  })
+  return response.json()
+}
+assert.equal(
+  endpoint.href,
+  useDefaultListener
+    ? "http://127.0.0.1:6056/mcp"
+    : `http://127.0.0.2:${port}/mcp`,
+)
+const client = new Client({ name: "fixture-operator", version: "1" })
+const repository = "github.com://acme/widgets"
+const call = async (name: string, args: Record<string, unknown>) => {
+  const response = await client.callTool({ name, arguments: args })
+  assert(!response.isError, JSON.stringify(response.content))
+  return z
+    .object({
+      version: z.literal(1),
+      result: z.record(z.string(), z.unknown()),
+    })
+    .parse(response.structuredContent).result
+}
+const rejects = async (name: string, args: Record<string, unknown>) =>
+  assert.equal((await client.callTool({ name, arguments: args })).isError, true)
+const profile = (buildModel: string) => ({
+  agentBackendId: "opencode",
+  buildModel,
+  reviewSameAsBuild: true,
+})
+const runNext = (id: string) =>
+  runtime.runPromise(
+    Effect.gen(function* () {
+      const lifecycle = yield* WorkItemLifecycle
+      const item = yield* lifecycle.getWorkItem(id)
+      const next = item.stepRuns.find((r) => r.status === "queued")
+      assert(next)
+      yield* lifecycle.runStep(next.id)
+    }),
+  )
+try {
+  await client.connect(new StreamableHTTPClientTransport(endpoint))
+  const { tools } = await client.listTools()
+  assert.deepEqual(tools.map((t) => t.name).sort(), [
+    "candidates",
+    "intake",
+    "models",
+    "retry",
+    "set-model",
+    "status",
+  ])
+  assert.deepEqual(
+    tools
+      .filter((t) => t.annotations?.readOnlyHint)
+      .map((t) => t.name)
+      .sort(),
+    ["candidates", "models", "status"],
+  )
+  const initial = await call("candidates", { repository: "widgets" })
+  const defaultPreflight = await queryRepository(
+    "query($repositoryId: ID!) { intakeCandidates(repositoryId: $repositoryId) { candidates { nativeId } } }",
+  )
+  z.object({
+    errors: z.tuple([
+      z.object({
+        extensions: z.object({ code: z.literal("BUILD_MODEL_NOT_CONFIGURED") }),
+      }),
+    ]),
+  }).parse(defaultPreflight)
+  assert.deepEqual(
+    z
+      .array(
+        z.object({
+          nativeId: z.string(),
+          action: z.string(),
+          blockedBy: z.array(z.object({ nativeId: z.string() })),
+        }),
+      )
+      .parse(initial.candidates)
+      .at(-1),
+    { nativeId: "2", action: "QUEUE", blockedBy: [{ nativeId: "1" }] },
+  )
+  const models = await call("models", { repository })
+  assert.deepEqual(models.defaults, {
+    backendId: "opencode",
+    selection: {
+      model: "retired-model",
+      thinkingLevel: null,
+      reviewModel: "retired-model",
+      reviewThinkingLevel: null,
+    },
+  })
+  for (const [header, value] of [
+    ["Host", "wrong.example"],
+    ["Origin", "http://wrong.example"],
+  ] as const) {
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        [header]: value,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "intake", arguments: { repository, all: true } },
+      }),
+    })
+    assert.equal(response.status, header === "Host" ? 421 : 403)
+  }
+  for (const tool of ["intake", "retry"]) {
+    await rejects(tool, { repository })
+    await rejects(tool, { repository, issue: "1", all: true })
+  }
+  await rejects("intake", { repository, all: true, profile: profile("first") })
+  await rejects("intake", { repository, issue: "2", profile: profile("first") })
+  assert.deepEqual((await call("status", {})).workItems, [])
+  const [a, b] = await Promise.all(
+    ["first", "second"].map((buildModel) =>
+      call("intake", { repository, issue: "1", profile: profile(buildModel) }),
+    ),
+  )
+  assert(a && b)
+  assert.deepEqual([a.outcome, b.outcome].sort(), [
+    "already_started",
+    "created",
+  ])
+  const pinned = a.outcome === "created" ? "first" : "second"
+  const id = z.string().parse(a.workItemId)
+  // Explicit intake works with a stale default; later default-profile operations need a valid one.
+  await runtime.runPromise(
+    DbService.use((db) =>
+      Effect.gen(function* () {
+        const config = yield* db.getConfig
+        yield* db.updateConfig({ ...config, defaultModel: "default" })
+      }),
+    ),
+  )
+  assert.equal(b.workItemId, id)
+  await runtime.runPromise(
+    DbService.use((db) =>
+      db.addRepository({
+        forge: "github",
+        forgeHost: "github.com",
+        projectPath: "other/widgets",
+        localPath: "/other",
+        isBare: false,
+      }),
+    ),
+  )
+  await rejects("candidates", { repository: "widgets" })
+  await rejects("retry", { repository: "other/widgets", workItemId: id })
+  await rejects("set-model", {
+    repository: "other/widgets",
+    workItemId: id,
+    profile: { buildModel: "second" },
+  })
+  assert.deepEqual(await call("intake", { repository, issue: "1" }), {
+    outcome: "already_started",
+    workItemId: id,
+  })
+  const running = runNext(id)
+  try {
+    await Promise.race([
+      executing.promise,
+      running.then(() => {
+        throw new Error("Step never started")
+      }),
+    ])
+    await call("set-model", {
+      repository,
+      workItemId: id,
+      profile: { buildModel: "default", reviewSameAsBuild: true },
+    })
+  } finally {
+    proceed.resolve()
+    await running
+  }
+  assert.equal(selections[0], pinned)
+  await runNext(id)
+  await runNext(id)
+  assert.deepEqual(selections, [pinned, "default"])
+  const handoff = z.object({
+    id: z.literal(id),
+    decisionRequest: z.literal(question),
+    state: z.literal("NEEDS_HUMAN"),
+    canResume: z.literal(true),
+  })
+  const parity = await fetch(new URL("/graphql", endpoint), {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      query:
+        "query($id: ID!) { workItem(workItemId: $id) { id decisionRequest state canResume } }",
+      variables: { id },
+    }),
+  })
+  const apiHandoff = z
+    .object({ data: z.object({ workItem: handoff }) })
+    .parse(await parity.json()).data.workItem
+  for (const selector of [
+    { repository, issue: "1" },
+    { workItemId: id },
+    { needsHuman: true },
+  ]) {
+    const [item] = z
+      .tuple([handoff])
+      .parse((await call("status", selector)).workItems)
+    assert.deepEqual(item, apiHandoff)
+  }
+  const queued = await call("intake", { repository, issue: "2" })
+  assert.equal(queued.outcome, "created")
+  const bulk = await call("intake", { repository, all: true })
+  const [third] = z
+    .tuple([
+      z.object({
+        nativeId: z.literal("3"),
+        workItem: z.object({ id: z.string() }),
+      }),
+    ])
+    .parse(bulk.results)
+  const update = (sql: string, params: string[]) =>
+    runtime.runPromise(SqlClient.SqlClient.use((db) => db.unsafe(sql, params)))
+  await update(
+    "UPDATE work_item SET paused=1, failure_code='needs_human', failure_message='Operator attention' WHERE id=?",
+    [id],
+  )
+  await update(
+    "UPDATE step_run SET reason_code='needs_human' WHERE work_item_id=? AND step='implement'",
+    [id],
+  )
+  z.tuple([
+    z.object({ decisionRequest: z.null(), canResume: z.literal(false) }),
+  ]).parse((await call("status", { workItemId: id })).workItems)
+  const changed = await call("set-model", {
+    repository,
+    workItemId: id,
+    profile: {
+      reviewSameAsBuild: false,
+      reviewModel: "second",
+      reviewThinkingLevel: "high",
+    },
+  })
+  z.object({
+    paused: z.literal(true),
+    executionProfile: z.object({
+      reviewModel: z.literal("second"),
+      reviewThinkingLevel: z.literal("high"),
+    }),
+  }).parse(changed.workItem)
+  assert.deepEqual((await call("retry", { repository, all: true })).results, [])
+  await runNext(third.workItem.id)
+  for (let attempt = 0; attempt < 3; attempt++) {
+    z.tuple([
+      z.object({ __typename: z.literal("RetryWorkItemsRetried") }),
+    ]).parse((await call("retry", { repository, all: true })).results)
+    await runNext(third.workItem.id)
+  }
+  z.tuple([
+    z.object({ reason: z.object({ code: z.literal("LIMIT_REACHED") }) }),
+  ]).parse((await call("retry", { repository, all: true })).results)
+  const checkGate = async (expected: string) => {
+    const [entry] = z
+      .array(
+        z.object({
+          ciGate: z.object({
+            status: z.string(),
+            definitions: z.array(z.unknown()),
+          }),
+        }),
+      )
+      .parse((await call("status", { repository })).repositories)
+    assert.equal(entry?.ciGate.status, expected)
+    return entry.ciGate
+  }
+  await checkGate("DISABLED")
+  await update(
+    "INSERT INTO ci_gate_definition (id,repository_id,identity,display_label,kind,created_at,updated_at) VALUES ('def',?,'build','Build','workflow',1,1)",
+    [repo.id],
+  )
+  await checkGate("OPEN")
+  await update(
+    "INSERT INTO pr_status_check (id,work_item_id,external_id,name,outcome,observed_at,created_at,updated_at) VALUES ('pr-check',?,'build','Build','red',1,1,1)",
+    [id],
+  )
+  await checkGate("OPEN")
+  await update(
+    "INSERT INTO ci_gate_definition_observation (id,repository_id,definition_identity,observation_error,created_at,updated_at) VALUES ('obs',?,'build','Unavailable',1,1)",
+    [repo.id],
+  )
+  await checkGate("DEGRADED")
+  await update(
+    "UPDATE ci_gate_definition_observation SET failure_latched=1,latched_run_identity='42',latched_run_html_url='https://example.org/runs/42' WHERE repository_id=?",
+    [repo.id],
+  )
+  const closed = await checkGate("CLOSED")
+  z.tuple([
+    z.object({
+      failingRun: z.object({
+        htmlUrl: z.literal("https://example.org/runs/42"),
+      }),
+    }),
+  ]).parse(closed.definitions)
+  await update("UPDATE work_item SET state='complete' WHERE id=?", [id])
+  await rejects("set-model", {
+    repository,
+    workItemId: id,
+    profile: { buildModel: "first" },
+  })
+  await update(
+    "UPDATE work_item SET state='failed', failure_code='handler_failed' WHERE id=?",
+    [third.workItem.id],
+  )
+  await update("DELETE FROM issue WHERE repository_id=? AND issue_number=3", [
+    repo.id,
+  ])
+  const ineligible = await client.callTool({
+    name: "intake",
+    arguments: { repository, issue: "3" },
+  })
+  assert.equal(ineligible.isError, true)
+  z.object({
+    result: z.object({
+      error: z.object({ code: z.literal("NOT_INTAKE_CANDIDATE") }),
+    }),
+  }).parse(ineligible.structuredContent)
+  const board = await queryRepository(
+    "query($repositoryId: ID!) { workItems(repositoryId: $repositoryId) { id } }",
+  )
+  const boardItems = z
+    .object({
+      data: z.object({ workItems: z.array(z.object({ id: z.string() })) }),
+    })
+    .parse(board).data.workItems
+  assert(!boardItems.some((item) => item.id === third.workItem.id))
+  for (const selector of [
+    { workItemId: third.workItem.id },
+    { repository },
+    {},
+  ]) {
+    const items = z
+      .array(
+        z.object({ id: z.string(), state: z.string(), canRetry: z.boolean() }),
+      )
+      .parse((await call("status", selector)).workItems)
+    assert.deepEqual(
+      items.find((item) => item.id === third.workItem.id),
+      { id: third.workItem.id, state: "FAILED", canRetry: false },
+    )
+  }
+} finally {
+  await client.close()
+  await harness.dispose()
+}
