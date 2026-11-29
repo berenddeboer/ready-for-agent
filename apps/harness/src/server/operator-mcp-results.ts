@@ -174,6 +174,9 @@ export const operatorResults = {
       workItems: z.array(status),
     }),
   ),
+  cancel: document(
+    z.object({ outcome: z.literal("cancelled"), workItemId: string }),
+  ),
   retry: document(z.object({ repository, results: z.array(retry) })),
   setModel: document(z.object({ workItem: status })),
 }
