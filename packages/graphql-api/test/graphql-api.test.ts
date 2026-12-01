@@ -11823,7 +11823,39 @@ describe("GraphQL API", () => {
     expect(receivedWorkItemId).toBe(workItem.id)
   })
 
-  test("Resume exposes and submits requirement-scoped waiver confirmations", async () => {
+  test.each([undefined, "Keep the existing behaviour.\n  Update the tests."])(
+    "resumes a Work Item with answer %j",
+    async (answer) => {
+      await runtime.dispose()
+      runtime = makeRuntime(
+        {},
+        {},
+        {},
+        {
+          resume: (workItemId, specWaiver, receivedAnswer) => {
+            expect(workItemId).toBe(workItem.id)
+            expect(specWaiver).toBeUndefined()
+            expect(receivedAnswer).toBe(answer)
+            return Effect.succeed({ ...workItem, state: "implement" })
+          },
+        },
+      )
+      const response = await createGraphqlApi(runtime).fetch(
+        graphqlRequest({
+          query: `mutation ($id: ID!, $answer: String) {
+            resumeWorkItem(workItemId: $id, answer: $answer) { id state }
+          }`,
+          variables: { id: workItem.id, answer },
+        }),
+      )
+      expect(await response.json()).toEqual({
+        data: { resumeWorkItem: { id: workItem.id, state: "IMPLEMENT" } },
+      })
+    },
+  )
+
+  test("Resume exposes and submits requirement-scoped waiver confirmations alongside an answer", async () => {
+    const answer = "Keep the local requirements."
     const confirmation = {
       stepRunId: "srun-decision",
       requirementIds: ["hosted"],
@@ -11862,21 +11894,22 @@ describe("GraphQL API", () => {
       {},
       {},
       {
-        resume: (workItemId, specWaiver) => {
+        resume: (workItemId, specWaiver, receivedAnswer) => {
           expect(workItemId).toBe(workItem.id)
           expect(specWaiver).toEqual(confirmation)
+          expect(receivedAnswer).toBe(answer)
           return Effect.succeed(decision)
         },
       },
     )
     const response = await createGraphqlApi(runtime).fetch(
       graphqlRequest({
-        query: `mutation ($id: ID!, $waiver: SpecWaiverConfirmationInput!) {
-          resumeWorkItem(workItemId: $id, specWaiver: $waiver) {
+        query: `mutation ($id: ID!, $waiver: SpecWaiverConfirmationInput!, $answer: String!) {
+          resumeWorkItem(workItemId: $id, specWaiver: $waiver, answer: $answer) {
             specWaiverDecision { stepRunId requirements { requirementId requirement trackerQuote } }
           }
         }`,
-        variables: { id: workItem.id, waiver: confirmation },
+        variables: { id: workItem.id, waiver: confirmation, answer },
       }),
     )
     expect(await response.json()).toEqual({

@@ -380,6 +380,7 @@ describe("decidePrMerge", () => {
 
   it("reassesses a resumed handoff and ignores a stale clanker marker", async () => {
     let prompt = ""
+    const resumeAnswer = "The freeze was lifted for staging only."
     const agentBackend = Layer.succeed(
       AgentBackend,
       AgentBackend.of({
@@ -405,6 +406,7 @@ describe("decidePrMerge", () => {
     const result = await Effect.runPromise(
       decidePrMerge({
         ...context,
+        resumeAnswer,
         mergeAssessmentResume: {
           recordedReason:
             "Merge would trigger production deployment despite the deployment freeze",
@@ -426,6 +428,7 @@ describe("decidePrMerge", () => {
       reason: "deployment freeze still applies",
     })
     expect(prompt).toContain("deployment freeze")
+    expect(prompt).toContain(`<resume_answer>${resumeAnswer}</resume_answer>`)
     expect(prompt).toContain("not merge authorization")
     expect(prompt).toContain("Resume is not a Merge Policy override")
   })

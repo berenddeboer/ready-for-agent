@@ -3408,7 +3408,10 @@ export const createGraphqlApi = <R>(
             ),
           resumeWorkItem: async (
             _parent: unknown,
-            args: WorkItemArgs & { specWaiver?: SpecWaiverConfirmation | null },
+            args: WorkItemArgs & {
+              specWaiver?: SpecWaiverConfirmation | null
+              answer?: string | null
+            },
             context: GraphqlRequestContext,
           ) =>
             runGraphql(
@@ -3417,6 +3420,7 @@ export const createGraphqlApi = <R>(
                 return yield* lifecycle.resume(
                   args.workItemId,
                   args.specWaiver ?? undefined,
+                  args.answer ?? undefined,
                 )
               }).pipe(Effect.withSpan("graphql-api.resumeWorkItem")),
               context,

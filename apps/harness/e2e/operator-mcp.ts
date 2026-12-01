@@ -26,6 +26,7 @@ import { startProductionLifecycle } from "../src/server/production-lifecycle.js"
 
 const question = "Should old profiles inherit the new setting?"
 const selections: string[] = []
+const resumeAnswers: (string | undefined)[] = []
 const resetWorktrees: string[] = []
 const executing = Promise.withResolvers<void>()
 const proceed = Promise.withResolvers<void>()
@@ -45,6 +46,7 @@ const steps = Layer.mock(LifecycleSteps, {
   installDependencies: () => Effect.void,
   implement: (ctx) => {
     selections.push(ctx.model)
+    resumeAnswers.push(ctx.resumeAnswer)
     return Effect.succeed({
       _tag: "decision_needed",
       sessionId: "ses_fixture",
@@ -222,6 +224,7 @@ try {
     "candidates",
     "intake",
     "models",
+    "resume",
     "retry",
     "set-model",
     "status",
@@ -233,6 +236,13 @@ try {
       .sort(),
     ["candidates", "models", "status"],
   )
+  const resumeTool = tools.find((tool) => tool.name === "resume")
+  assert.deepEqual(resumeTool?.inputSchema.required, ["workItemId"])
+  assert.deepEqual(
+    Object.keys(resumeTool?.inputSchema.properties ?? {}).sort(),
+    ["answer", "workItemId"],
+  )
+  await rejects("resume", { answer: "No target" })
   const initial = await call("candidates", { repository: "widgets" })
   const defaultPreflight = await queryRepository(
     "query($repositoryId: ID!) { intakeCandidates(repositoryId: $repositoryId) { candidates { nativeId } } }",
@@ -387,6 +397,29 @@ try {
       .parse((await call("status", selector)).workItems)
     assert.deepEqual(item, apiHandoff)
   }
+  const resumeResult = z.object({
+    workItem: z.object({
+      id: z.literal(id),
+      state: z.literal("IMPLEMENT"),
+      decisionRequest: z.null(),
+      canResume: z.literal(false),
+    }),
+  })
+  const answer = "Keep the old defaults.\n  Document the change."
+  resumeResult.parse(await call("resume", { workItemId: id, answer }))
+  resumeResult.parse(
+    await call("resume", {
+      workItemId: id,
+      answer: "Do not replace the answer",
+    }),
+  )
+  await runNext(id)
+  resumeResult.parse(await call("resume", { workItemId: id }))
+  await runNext(id)
+  resumeResult.parse(await call("resume", { workItemId: id, answer: " \n " }))
+  await runNext(id)
+  assert.deepEqual(resumeAnswers, [undefined, answer, undefined, undefined])
+
   const queued = await call("intake", { repository, issue: "2" })
   assert.equal(queued.outcome, "created")
   const bulk = await call("intake", { repository, all: true })

@@ -506,6 +506,35 @@ ready-for-agent skills get core --json
 ```
 <!-- usage:end -->
 
+## Resume a Work Item
+
+For a Work Item with `canResume: true`, use the MCP `resume` tool on the
+Harness's `/mcp` endpoint. Pass `workItemId` and, optionally, `answer`:
+
+```json
+{"workItemId":"wi-...","answer":"Keep the current defaults."}
+```
+
+The tool returns the updated Work Item. The answer goes into the resume prompt
+in the existing agent session. Omit `answer` to resume using the session's
+existing context; a blank answer has the same effect. Repeating the call while
+the resume is queued or in progress does not replace the first answer.
+
+The equivalent GraphQL mutation is:
+
+```graphql
+mutation Resume($id: ID!, $answer: String) {
+  resumeWorkItem(workItemId: $id, answer: $answer) {
+    id
+    state
+    status
+  }
+}
+```
+
+GraphQL also accepts `specWaiver` for explicit confirmation of selected Spec
+waivers. Free-text answers do not confirm waivers.
+
 ## Shell completions
 
 `ready-for-agent --completions` prints a standalone completion script

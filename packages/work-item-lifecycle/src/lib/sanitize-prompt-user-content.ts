@@ -30,6 +30,7 @@ export const PROMPT_BOUNDARY_TAGS = [
   "scope_handoff",
   "approved_spec",
   "saved_gap_evidence",
+  "resume_answer",
 ] as const
 
 export type PromptBoundaryTag = (typeof PROMPT_BOUNDARY_TAGS)[number]

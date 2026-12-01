@@ -37,6 +37,7 @@ import {
   decisionNeededPromptSection,
   decisionResumePromptSection,
   parseDecisionNeeded,
+  resumeAnswerPromptSections,
 } from "./decision-needed.js"
 import { gitExitCode } from "./git.js"
 import {
@@ -302,11 +303,14 @@ const runImplementTurn = (
     const db = yield* DbService
     const scopeHandoff = yield* loadScopeHandoff(context, worktreePath)
     const openDecision = yield* loadOpenDecisionRequest(context.workItemId)
-    const resumeSection =
-      openDecision === null
-        ? ""
-        : `${decisionResumePromptSection(openDecision)}\n\n`
-    const prompt = `${resumeSection}${promptBody}\n\n${scopeHandoff}`
+    const prompt = [
+      ...(openDecision === null
+        ? []
+        : [decisionResumePromptSection(openDecision)]),
+      ...resumeAnswerPromptSections(context.resumeAnswer),
+      promptBody,
+      scopeHandoff,
+    ].join("\n\n")
     const existingSessionId = priorSessionId(context)
     const resumingOpenCodeDecision =
       context.agentBackend === "opencode" &&

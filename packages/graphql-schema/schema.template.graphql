@@ -1959,12 +1959,20 @@ type Mutation {
     repositoryId: ID
   ): WorkItem!
   """
-  Continue a Decision needed handoff in the existing agent session. Other than
-  confirming explicitly selected Spec waivers, answers belong in the session.
-  Plain Resume is idempotent while a resumed Step Run is in progress.
+  Continue an eligible Needs Human handoff in the existing agent session.
+  Repeating a Resume without Spec waiver confirmation does not change a
+  Resume already queued or in progress.
   """
   resumeWorkItem(
     workItemId: ID!
+    """
+    Optional operator answer included in the resume prompt. Omit it to rely
+    on the existing session context.
+    """
+    answer: String
+    """
+    Explicit confirmation of selected Spec waivers.
+    """
     specWaiver: SpecWaiverConfirmationInput
   ): WorkItem!
   pauseWorkItem(workItemId: ID!): WorkItem!

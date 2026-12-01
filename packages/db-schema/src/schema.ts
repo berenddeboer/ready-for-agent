@@ -435,6 +435,7 @@ export const workItem = snakeCase.table(
     /** Requirement-level findings, persisted before any tracker close-out. */
     specValidationFindings: text(),
     sessionId: text(),
+    resumeAnswer: text(),
     pendingImplementStop: text(),
     failureCode: text(),
     failureMessage: text(),
