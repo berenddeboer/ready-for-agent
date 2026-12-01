@@ -52,6 +52,7 @@ export class ImplementOpenCodeError extends Schema.TaggedError<ImplementOpenCode
     message: Schema.String,
     worktreePath: Schema.String,
     cause: Schema.optional(Schema.Defect()),
+    invalidReply: Schema.optional(Schema.Boolean),
   },
 ) {}
 

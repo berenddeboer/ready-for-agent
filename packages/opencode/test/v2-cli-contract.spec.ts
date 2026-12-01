@@ -1154,6 +1154,24 @@ describe("installed OpenCode V2 production CLI contract", () => {
             const session = `${current.owned.baseUrl}/api/session/${sessionId}`
             const pending: PendingImplementStop[] = []
             const cleared: PendingImplementStop[] = []
+            const reconcile = backend.reconcileQueuedImplementStop
+            if (reconcile === undefined)
+              throw new Error("Missing queued Implement recovery")
+            const savedPrompt = () => {
+              const target = pending.at(-1)
+              if (
+                target === undefined ||
+                "invocation" in target ||
+                target.queuedPromptId === undefined
+              ) {
+                throw new Error("Missing queued Implement stop record")
+              }
+              return {
+                ...target,
+                queuedPromptId: target.queuedPromptId,
+                cwd: current.cwd,
+              }
+            }
             const resumeInput = {
               ...options,
               sessionId,
@@ -1223,26 +1241,94 @@ describe("installed OpenCode V2 production CLI contract", () => {
               })
               const cancelled = yield* Effect.forkChild(resume)
               yield* awaitQueuedInput
+              const cancelledTarget = savedPrompt()
+              expect(
+                (yield* reconcile(cancelledTarget).pipe(Effect.flip)).message,
+              ).toContain("still queued")
               yield* Fiber.interrupt(cancelled)
               expect(yield* Effect.promise(inbox)).toEqual([])
               expect(
                 yield* Effect.promise(() => activeSessions(current.owned)),
               ).toContain(sessionId)
               expect(cleared).toEqual(pending)
+              // The local server does not persist inbox events. An absent
+              // prompt that never reached the transcript stays unverifiable.
+              expect(
+                (yield* reconcile(cancelledTarget).pipe(Effect.flip)).message,
+              ).toContain("could not be verified")
 
-              const continued = yield* Effect.forkChild(resume)
+              const ready: PendingImplementStop[] = []
+              const continued = yield* Effect.forkChild(
+                backend.continueTurn({
+                  ...resumeInput,
+                  trackImplementStop: {
+                    ...resumeInput.trackImplementStop,
+                    replyReady: (target) => {
+                      ready.push(target)
+                    },
+                  },
+                }),
+              )
               yield* awaitQueuedInput
+              const followUpId = `msg_${crypto.randomUUID()}`
+              yield* Effect.promise(async () => {
+                const response = await fetch(`${session}/prompt`, {
+                  method: "POST",
+                  headers: {
+                    ...current.owned.headers,
+                    "Content-Type": "application/json",
+                  },
+                  body: JSON.stringify({
+                    id: followUpId,
+                    text: "Another queued operator prompt",
+                    delivery: "queue",
+                  }),
+                  signal: AbortSignal.timeout(5_000),
+                })
+                expect(response.status, await response.text()).toBe(200)
+              })
               yield* Effect.sync(current.releaseOperatorReply)
-              expect(yield* Fiber.join(continued)).toEqual({
+              const reply = yield* Fiber.join(continued)
+              expect(reply).toEqual({
                 sessionId,
                 assistantText: RESUME_REPLY,
                 precedingAssistantText: "",
               })
               expect(pending).toHaveLength(2)
-              expect(cleared).toEqual(pending)
+              expect(ready).toEqual(pending.slice(1))
+              expect(cleared).toEqual(pending.slice(0, 1))
+              const completedTarget = savedPrompt()
               const messages = yield* Effect.promise(() =>
                 sessionMessages(current.owned, sessionId),
               )
+              const resumeIndex = messages.findIndex(
+                (message) => message.id === completedTarget.queuedPromptId,
+              )
+              const followUpIndex = messages.findIndex(
+                (message) => message.id === followUpId,
+              )
+              expect(resumeIndex).toBeGreaterThanOrEqual(0)
+              expect(followUpIndex).toBeGreaterThanOrEqual(0)
+              const between = messages.slice(
+                Math.min(resumeIndex, followUpIndex) + 1,
+                Math.max(resumeIndex, followUpIndex),
+              )
+              expect(between.map((message) => message.type)).toEqual([
+                "assistant",
+              ])
+              expect(yield* reconcile(completedTarget)).toEqual(reply)
+              expect(
+                (yield* reconcile({
+                  ...completedTarget,
+                  queuedPromptId: `msg_${crypto.randomUUID()}`,
+                }).pipe(Effect.flip)).message,
+              ).toContain("could not be verified")
+              expect(
+                (yield* reconcile({
+                  ...completedTarget,
+                  serverKey: "different",
+                }).pipe(Effect.flip)).message,
+              ).toContain("different server process")
               expect(
                 messages.flatMap((message) => textParts(message.content)),
               ).toContain(OPERATOR_REPLY)
@@ -1267,12 +1353,18 @@ describe("installed OpenCode V2 production CLI contract", () => {
                 }
                 expect(await activeSessions(current.owned)).toContain(sessionId)
               })
+              const interruptedTarget = savedPrompt()
+              expect(
+                (yield* reconcile(interruptedTarget).pipe(Effect.flip)).message,
+              ).toContain("still running")
+              expect(yield* reconcile(completedTarget)).toEqual(reply)
               yield* Fiber.interrupt(delivered)
               expect(
                 yield* Effect.promise(() => activeSessions(current.owned)),
               ).not.toContain(sessionId)
               expect(pending).toHaveLength(3)
-              expect(cleared).toEqual(pending)
+              expect(cleared).toEqual([pending[0], pending[2]])
+              expect(yield* reconcile(interruptedTarget)).toBeUndefined()
 
               yield* Effect.promise(async () => {
                 const response = await fetch(session, {

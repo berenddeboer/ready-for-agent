@@ -18,7 +18,6 @@ import {
   ActiveAgentBackend,
   type AgentBackendId,
   type AgentBackendProvider,
-  type PendingImplementStop,
   agentBackendLabel,
   classifyProviderCredentialText,
   findAgentBackendExitError,
@@ -100,6 +99,7 @@ import {
   ciRepairRetryDeadline,
   ciRepairRetryWaitingForOriginalRun,
   loadCiRepairRetryRequest,
+  requestCiRepairRetry,
 } from "./ci-repair-retry.js"
 import { parseCiRepairFailingRuns } from "./ci-repair-work-item.js"
 import {
@@ -170,6 +170,7 @@ import {
   validateExecutionProfileCatalog,
 } from "./execution-profile.js"
 import { resolveForgeObservation } from "./forge-observation.js"
+import { ImplementOpenCodeError } from "./implement-errors.js"
 import { selectJumpAgentModel } from "./jump-agent-model.js"
 import {
   type LifecycleStepContext,
@@ -2023,32 +2024,78 @@ export const makeWorkItemLifecycleLive = (
         }
       >()
       const resettingWorkItems = new Set<string>()
-      const trackImplementStop = (workItemId: string) => ({
-        started: (target: PendingImplementStop) =>
-          sql
-            .unsafe(
-              `UPDATE work_item SET pending_implement_stop = ?
-             WHERE id = ? AND pending_implement_stop IS NULL RETURNING id`,
-              [JSON.stringify(target), workItemId],
-            )
-            .pipe(
-              Effect.flatMap((rows) =>
-                rows.length === 0
-                  ? Effect.fail(
-                      new Error("An earlier Implement stop is still pending."),
-                    )
-                  : Effect.void,
-              ),
+      const replaceImplementStop = (
+        workItemId: string,
+        stepRunId: string,
+        previous: string | null,
+        next: string | null,
+      ) =>
+        sql
+          .unsafe(
+            `UPDATE work_item SET pending_implement_stop = ?
+             WHERE id = ? AND pending_implement_stop IS ?
+               AND EXISTS (
+                 SELECT 1 FROM step_run WHERE id = ? AND work_item_id = work_item.id
+                   AND status = 'running'
+               )
+             RETURNING id`,
+            [next, workItemId, previous, stepRunId],
+          )
+          .pipe(
+            Effect.mapError(toDatabaseError),
+            Effect.flatMap((rows) =>
+              rows.length === 0
+                ? Effect.fail(
+                    new WorkItemLifecycleDatabaseError({
+                      message:
+                        "The pending Implement stop or Step Run changed during recovery.",
+                    }),
+                  )
+                : Effect.void,
             ),
-        stopped: (target: PendingImplementStop) =>
-          sql
-            .unsafe(
-              `UPDATE work_item SET pending_implement_stop = NULL
-             WHERE id = ? AND pending_implement_stop = ?`,
-              [workItemId, JSON.stringify(target)],
-            )
-            .pipe(Effect.asVoid),
-      })
+          )
+      const reconcileImplementStop = (workItem: WorkItemRow, record: string) =>
+        Effect.gen(function* () {
+          const target = yield* decodePendingImplementStop(record).pipe(
+            Effect.mapError(
+              () =>
+                new LifecycleStepFailedError({
+                  message:
+                    "Retry could not verify the earlier OpenCode turn: the saved Implement stop record is invalid.",
+                }),
+            ),
+          )
+          if ("invocation" in target || target.queuedPromptId === undefined) {
+            return yield* new LifecycleStepFailedError({
+              message:
+                "An earlier OpenCode Implement turn has not been confirmed stopped. Use Reset and follow its recovery instructions if it cannot confirm the turn stopped.",
+            })
+          }
+          const reconcile = activeAgentBackend.reconcileQueuedImplementStop
+          if (
+            workItem.worktree_path === null ||
+            workItem.agent_backend !== "opencode" ||
+            reconcile === undefined
+          ) {
+            return yield* new LifecycleStepFailedError({
+              message: `Retry could not verify queued OpenCode prompt ${target.queuedPromptId} in session ${target.sessionId}: the original worktree or OpenCode connection is unavailable.`,
+            })
+          }
+          const reply = yield* reconcile("opencode", {
+            ...target,
+            queuedPromptId: target.queuedPromptId,
+            cwd: workItem.worktree_path,
+          }).pipe(
+            Effect.mapError(
+              (cause) =>
+                new LifecycleStepFailedError({
+                  message: `Retry kept the pending OpenCode Implement stop: ${cause.message}`,
+                }),
+            ),
+          )
+          return { sessionId: target.sessionId, reply }
+        })
+
       /** Work Items being advanced to local cleanup because their PR merged. */
       const mergeSupersedingWorkItems = new Set<string>()
       /** Work Items being parked because Refresh observed a competing PR. */
@@ -4097,14 +4144,6 @@ export const makeWorkItemLifecycleLive = (
           case "install_dependencies":
             return steps.installDependencies(context).pipe(Effect.as({}))
           case "implement":
-            if (workItem.pending_implement_stop != null) {
-              return Effect.fail(
-                new LifecycleStepFailedError({
-                  message:
-                    "An earlier OpenCode Implement turn has not been confirmed stopped. Use Reset and follow its recovery instructions if it cannot confirm the turn stopped.",
-                }),
-              )
-            }
             return steps.implement(context).pipe(
               Effect.map((result) => {
                 if (typeof result === "string") {
@@ -5110,6 +5149,12 @@ export const makeWorkItemLifecycleLive = (
       const completeSuccessfulStep = (input: {
         readonly stepRun: StepRunRow
         readonly workItem: WorkItemRow
+        readonly consumedImplementStop: string | null
+        readonly ciRepairRetry:
+          | Parameters<
+              NonNullable<LifecycleStepContext["stageCiRepairRetry"]>
+            >[0]
+          | undefined
         readonly output: {
           readonly worktreePath?: string | null
           readonly startingCommitOid?: string | null
@@ -5229,6 +5274,31 @@ export const makeWorkItemLifecycleLive = (
           yield* sql
             .withTransaction(
               Effect.gen(function* () {
+                if (input.consumedImplementStop !== null) {
+                  yield* replaceImplementStop(
+                    workItem.id,
+                    stepRun.id,
+                    input.consumedImplementStop,
+                    null,
+                  )
+                }
+                if (input.ciRepairRetry !== undefined) {
+                  yield* requestCiRepairRetry(
+                    workItem.id,
+                    input.ciRepairRetry.sessionId,
+                    input.ciRepairRetry,
+                  ).pipe(
+                    Effect.provideService(SqlClient.SqlClient, sql),
+                    Effect.mapError(
+                      (cause) =>
+                        new WorkItemLifecycleDatabaseError({
+                          message:
+                            "Could not record the CI Repair retry with the Implement outcome.",
+                          cause,
+                        }),
+                    ),
+                  )
+                }
                 yield* sql.unsafe(
                   `UPDATE step_run
                  SET status = 'succeeded',
@@ -5752,6 +5822,7 @@ export const makeWorkItemLifecycleLive = (
         readonly reasonCode: string
         readonly reasonMessage: string
         readonly cause: Cause.Cause<unknown>
+        readonly consumedImplementStop?: string
         readonly terminalFailure?: {
           readonly failureCode: string
           readonly failureMessage: string
@@ -5810,6 +5881,14 @@ export const makeWorkItemLifecycleLive = (
           yield* sql
             .withTransaction(
               Effect.gen(function* () {
+                if (input.consumedImplementStop !== undefined) {
+                  yield* replaceImplementStop(
+                    workItem.id,
+                    stepRun.id,
+                    input.consumedImplementStop,
+                    null,
+                  )
+                }
                 const current = yield* loadWorkItemRow(workItem.id)
                 const paused = Boolean(current?.paused)
                 const episode = classifiedTransient
@@ -6903,7 +6982,37 @@ export const makeWorkItemLifecycleLive = (
                 return { _tag: "processed" as const, workItem: held }
               }
 
-              if (isAgentDependentLifecycleStep(stepRun.step)) {
+              // Reconciliation only reads the original OpenCode server. A
+              // model catalog problem must not prevent recovering its reply.
+              const pendingStop =
+                stepRun.step === "implement"
+                  ? workItem.pending_implement_stop
+                  : null
+              const recovery =
+                pendingStop == null
+                  ? undefined
+                  : yield* Effect.exit(
+                      Effect.raceFirst(
+                        reconcileImplementStop(workItem, pendingStop),
+                        Deferred.await(cancel).pipe(
+                          Effect.andThen(Effect.interrupt),
+                        ),
+                      ),
+                    ).pipe(
+                      Effect.onInterrupt(() =>
+                        completeInterruptedStep({
+                          stepRun: afterStart,
+                          reasonMessage:
+                            "Retry was interrupted while checking the pending OpenCode Implement stop.",
+                        }),
+                      ),
+                    )
+              const needsAgentTurn =
+                isAgentDependentLifecycleStep(stepRun.step) &&
+                (recovery === undefined ||
+                  (Exit.isSuccess(recovery) &&
+                    recovery.value.reply === undefined))
+              if (needsAgentTurn) {
                 // Fail closed on corrupt capture: getBackendStatus normalizes
                 // unknown ids to the default backend, which would silently
                 // evaluate the wrong backend's readiness.
@@ -6979,7 +7088,7 @@ export const makeWorkItemLifecycleLive = (
                             },
                           RunStepError
                         > => {
-                          if (!isAgentDependentLifecycleStep(stepRun.step)) {
+                          if (!needsAgentTurn) {
                             return Effect.succeed({
                               _tag: "ok",
                               selection: EMPTY_AGENT_MODEL_SELECTION,
@@ -7012,7 +7121,7 @@ export const makeWorkItemLifecycleLive = (
               // configured with a model the backend no longer offers fails
               // here with actionable guidance instead of spawning the CLI and
               // burning an Agent Turn on a certain failure.
-              if (isAgentDependentLifecycleStep(stepRun.step)) {
+              if (needsAgentTurn) {
                 const catalogStatus =
                   yield* activeAgentBackend.getBackendStatus(
                     workItem.agent_backend as AgentBackendId,
@@ -7042,7 +7151,7 @@ export const makeWorkItemLifecycleLive = (
                 }
               }
 
-              if (isAgentDependentLifecycleStep(stepRun.step)) {
+              if (needsAgentTurn) {
                 // Record only after admission, and only on this fresh start.
                 // Recovery of an already-running Step Run must not re-resolve
                 // models from later settings.
@@ -7060,6 +7169,14 @@ export const makeWorkItemLifecycleLive = (
                 stepRun.step === "decide_pr_merge"
                   ? yield* loadPriorMergeAssessment(workItem.id, afterStart.id)
                   : null
+              // A reply remains recoverable until its outcome is committed. A
+              // follow-up turn can atomically replace the previous prompt guard.
+              let consumedImplementStop: string | null = null
+              let ciRepairRetry:
+                | Parameters<
+                    NonNullable<LifecycleStepContext["stageCiRepairRetry"]>
+                  >[0]
+                | undefined
               const context: LifecycleStepContext = {
                 workItemId: workItem.id as WorkItemId,
                 repositoryId: workItem.repository_id,
@@ -7095,7 +7212,38 @@ export const makeWorkItemLifecycleLive = (
                 mergeMode: decodeMergeMode(workItem.merge_mode),
                 maxDuration,
                 ...(stepRun.step === "implement"
-                  ? { trackImplementStop: trackImplementStop(workItem.id) }
+                  ? {
+                      trackImplementStop: {
+                        started: (target) =>
+                          replaceImplementStop(
+                            workItem.id,
+                            afterStart.id,
+                            consumedImplementStop,
+                            JSON.stringify(target),
+                          ).pipe(
+                            Effect.tap(() =>
+                              Effect.sync(() => {
+                                consumedImplementStop = null
+                              }),
+                            ),
+                          ),
+                        stopped: (target) =>
+                          replaceImplementStop(
+                            workItem.id,
+                            afterStart.id,
+                            JSON.stringify(target),
+                            null,
+                          ),
+                        replyReady: (target) => {
+                          consumedImplementStop = JSON.stringify(target)
+                        },
+                      },
+                      stageCiRepairRetry: (request) => {
+                        if (consumedImplementStop === null) return false
+                        ciRepairRetry = request
+                        return true
+                      },
+                    }
                   : {}),
                 ...(mergeAssessmentResume === null
                   ? {}
@@ -7139,9 +7287,28 @@ export const makeWorkItemLifecycleLive = (
                   const handlerExit = yield* Effect.exit(
                     restore(
                       Effect.raceFirst(
-                        Effect.suspend(() =>
-                          runHandler(stepRun.step, context, workItem),
-                        ).pipe(
+                        Effect.gen(function* () {
+                          if (recovery === undefined || pendingStop == null) {
+                            return yield* runHandler(
+                              stepRun.step,
+                              context,
+                              workItem,
+                            )
+                          }
+                          const { sessionId, reply } = yield* recovery
+                          consumedImplementStop = pendingStop
+                          return yield* runHandler(
+                            "implement",
+                            {
+                              ...context,
+                              sessionId,
+                              ...(reply === undefined
+                                ? {}
+                                : { recoveredImplementReply: reply }),
+                            },
+                            workItem,
+                          )
+                        }).pipe(
                           Effect.provideService(CurrentStepRun, {
                             stepRunId: afterStart.id,
                             repositoryId: workItem.repository_id,
@@ -7272,6 +7439,12 @@ export const makeWorkItemLifecycleLive = (
                       reasonCode: classification.reasonCode,
                       reasonMessage: timeoutMessage,
                       cause: handlerExit.cause,
+                      ...(consumedImplementStop !== null &&
+                      Option.isSome(handlerError) &&
+                      handlerError.value instanceof ImplementOpenCodeError &&
+                      handlerError.value.invalidReply
+                        ? { consumedImplementStop }
+                        : {}),
                       identity: {
                         provider: capturedStatus?.provider ?? null,
                       },
@@ -7350,6 +7523,8 @@ export const makeWorkItemLifecycleLive = (
                   const completed = yield* completeSuccessfulStep({
                     stepRun: afterStart,
                     workItem,
+                    consumedImplementStop,
+                    ciRepairRetry,
                     output: handlerExit.value,
                     revalidation,
                   }).pipe(
@@ -9824,6 +9999,30 @@ export const makeWorkItemLifecycleLive = (
                   stepRunId: activeBeforeRetry[0].id,
                   status: activeBeforeRetry[0].status,
                 })
+              }
+
+              if (
+                pendingStep === "implement" &&
+                workItem.pending_implement_stop != null
+              ) {
+                // A concurrent Retry can finish between the earlier read and
+                // this transaction, leaving no active Step Run to collide with.
+                const [current] = yield* sql.unsafe<{ id: string }>(
+                  `SELECT id FROM step_run WHERE work_item_id = ?
+                   ORDER BY queued_at DESC, rowid DESC LIMIT 1`,
+                  [workItemId],
+                )
+                if (
+                  retryRow?.state !== "implement" ||
+                  retryRow.pending_implement_stop !==
+                    workItem.pending_implement_stop ||
+                  current?.id !== latest?.id
+                ) {
+                  return yield* new RetryNotEligibleError({
+                    workItemId,
+                    reason: "implement_retry_superseded",
+                  })
+                }
               }
 
               yield* supersedeProviderRecoveryWake(sql, workItemId, now)

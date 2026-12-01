@@ -12,6 +12,7 @@ import type {
 } from "./errors.js"
 import type {
   AgentTurnResult,
+  AttachedImplementStop,
   ContinueTurnInput,
   InspectInput,
   InspectResult,
@@ -48,5 +49,12 @@ export class AgentBackend extends Context.Service<
     readonly verifyImplementStopped?: (
       input: PendingImplementStop & { readonly cwd: string },
     ) => Effect.Effect<void, AgentBackendError>
+    /** Read-only recovery. No reply means the original prompt can no longer execute. */
+    readonly reconcileQueuedImplementStop?: (
+      input: AttachedImplementStop & {
+        readonly queuedPromptId: string
+        readonly cwd: string
+      },
+    ) => Effect.Effect<AgentTurnResult | undefined, AgentBackendError>
   }
 >()("@ready-for-agent/agent-backend/AgentBackend") {}

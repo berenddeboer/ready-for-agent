@@ -1578,6 +1578,28 @@ describe("implement", () => {
       expect(continued).toBe(false)
     }))
 
+  it("processes a recovered queued reply through the Implement decision handler", () =>
+    withTemp(async (root) => {
+      const sessionId = "ses_recovered"
+      const request = "Choose a deployment window."
+      const outcome = await run(
+        implement(
+          baseContext(root, {
+            sessionId,
+            recoveredImplementReply: {
+              sessionId,
+              assistantText: `${request}\n\nREADY_FOR_AGENT_RESULT: DECISION_NEEDED`,
+            },
+          }),
+        ),
+        stubOpencode({
+          startTurn: () => Effect.die("Recovery must not start a new turn"),
+          continueTurn: () => Effect.die("Recovery must not resend the prompt"),
+        }),
+      )
+      expect(outcome).toEqual({ _tag: "decision_needed", sessionId, request })
+    }))
+
   it("continues the prior OpenCode Session when session_id is set (retry after interrupt)", () =>
     withTemp(async (root) => {
       const workItemId = makeWorkItemId()

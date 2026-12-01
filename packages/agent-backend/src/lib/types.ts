@@ -80,6 +80,8 @@ export interface TrackImplementStop {
   readonly stopped: (
     target: PendingImplementStop,
   ) => Effect.Effect<void, unknown>
+  /** Retain a queued prompt with a reply until the lifecycle records its outcome. */
+  readonly replyReady?: (target: AttachedImplementStop) => void
 }
 
 export interface InspectInput {

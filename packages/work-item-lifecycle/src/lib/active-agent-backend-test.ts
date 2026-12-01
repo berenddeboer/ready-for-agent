@@ -90,6 +90,9 @@ export const stubActiveAgentBackendLayer = (
     readonly verifyImplementStopped: NonNullable<
       ActiveAgentBackend["Service"]["verifyImplementStopped"]
     >
+    readonly reconcileQueuedImplementStop: NonNullable<
+      ActiveAgentBackend["Service"]["reconcileQueuedImplementStop"]
+    >
   }> = {},
 ): Layer.Layer<ActiveAgentBackend> => {
   const registration = overrides.registration ?? opencode
@@ -217,6 +220,12 @@ export const stubActiveAgentBackendLayer = (
       ...(overrides.verifyImplementStopped === undefined
         ? {}
         : { verifyImplementStopped: overrides.verifyImplementStopped }),
+      ...(overrides.reconcileQueuedImplementStop === undefined
+        ? {}
+        : {
+            reconcileQueuedImplementStop:
+              overrides.reconcileQueuedImplementStop,
+          }),
       inspectBackend: () =>
         Effect.die("stub ActiveAgentBackend.inspectBackend unused"),
       getSessionTelemetry: (input) =>

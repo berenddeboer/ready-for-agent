@@ -3,6 +3,7 @@ import type { PlatformError } from "effect/PlatformError"
 import type { SqlError } from "effect/sql/SqlError"
 import type {
   AgentBackendNotInstalledError,
+  AgentTurnResult,
   TrackImplementStop,
 } from "@ready-for-agent/agent-backend"
 import type {
@@ -128,6 +129,13 @@ export interface LifecycleStepContext {
   readonly sessionId: string | null
   readonly resumeAnswer?: string
   readonly trackImplementStop?: TrackImplementStop
+  readonly recoveredImplementReply?: AgentTurnResult
+  /** Stage the request if the reply's stop record and outcome must commit together. */
+  readonly stageCiRepairRetry?: (request: {
+    readonly sessionId: string
+    readonly runId: number
+    readonly attempt: number
+  }) => boolean
   /**
    * Work Item Auto-merge override. Null/omitted follows Repository Auto-merge.
    */

@@ -12874,6 +12874,218 @@ describe("WorkItemLifecycle", () => {
     })
   })
 
+  describe("Retry with a pending OpenCode Implement stop", () => {
+    it.each(["reply", "stopped"] as const)(
+      "recovers a persisted %s across concurrent Retry and interruption",
+      async (outcome) => {
+        const dir = await mkdtemp(join(tmpdir(), "rfa-queued-implement-stop-"))
+        const dbPath = join(dir, "restart.db")
+        const target = {
+          sessionId: "ses_saved",
+          serverKey: "original",
+          queuedPromptId: "msg_saved",
+        }
+        const replacement = { ...target, queuedPromptId: "msg_replacement" }
+        const reply = {
+          sessionId: target.sessionId,
+          assistantText: "Recovered reply",
+        }
+        const enteredHandler = await Effect.runPromise(Deferred.make<void>())
+        const startedCheck = await Effect.runPromise(Deferred.make<void>())
+        let recovering = false
+        let interruptRecovery = true
+        let stallCheck = false
+        let blocked: string | null = null
+        let submitted = 0
+        let processed = 0
+        const steps: LifecycleStepsShape = {
+          ...successfulSteps,
+          implement: (context) =>
+            Effect.gen(function* () {
+              const track = context.trackImplementStop
+              if (track === undefined)
+                return yield* Effect.die("Missing stop tracker")
+              if (!recovering) {
+                yield* track.started(target).pipe(Effect.orDie)
+                return yield* new LifecycleStepFailedError({
+                  message: "Original wait failed",
+                })
+              }
+              expect(context.sessionId).toBe(target.sessionId)
+              expect(context.worktreePath).toBe(
+                "/tmp/worktrees/acme-widgets-42",
+              )
+              expect(context.recoveredImplementReply).toEqual(
+                outcome === "reply" || submitted > 0 ? reply : undefined,
+              )
+              if (context.recoveredImplementReply === undefined) {
+                yield* track.started(replacement).pipe(Effect.orDie)
+                submitted += 1
+                track.replyReady?.(replacement)
+              }
+              if (interruptRecovery) {
+                yield* Deferred.succeed(enteredHandler, undefined)
+                return yield* Effect.never
+              }
+              processed += 1
+              return {
+                _tag: "decision_needed",
+                sessionId: target.sessionId,
+                request: reply.assistantText,
+              } as const
+            }),
+          removeWorktree: () => Effect.die("Retry should keep the worktree"),
+        }
+        const backend = {
+          // A recovered reply doesn't need the old model to be offered now.
+          models:
+            outcome === "reply"
+              ? [{ id: "other/model", thinkingLevels: [] }]
+              : [],
+          reconcileQueuedImplementStop: (
+            _backendId: string,
+            input: PendingImplementStop,
+          ) =>
+            Effect.suspend(() => {
+              expect(input).toMatchObject(submitted > 0 ? replacement : target)
+              if (stallCheck)
+                return Deferred.succeed(startedCheck, undefined).pipe(
+                  Effect.andThen(Effect.never),
+                )
+              return blocked !== null
+                ? Effect.fail(new AgentBackendConfigError({ message: blocked }))
+                : Effect.succeed(
+                    outcome === "reply" || submitted > 0 ? reply : undefined,
+                  )
+            }),
+        }
+        const runJob = Effect.gen(function* () {
+          const lifecycle = yield* WorkItemLifecycle
+          const queue = yield* QueueService
+          const job = yield* queue.rawClaim(WORK_ITEM_LIFECYCLE_QUEUE)
+          if (Option.isNone(job))
+            return yield* Effect.die("Expected a queued Step Run")
+          return yield* lifecycle.runStep(
+            (job.value.payload as { stepRunId: string }).stepRunId,
+          )
+        })
+        try {
+          const id = await Effect.runPromise(
+            Effect.gen(function* () {
+              const lifecycle = yield* WorkItemLifecycle
+              const { repository, issue } = yield* seedActionableIssue
+              const created = yield* lifecycle.implementNow(
+                repository.id,
+                issue.nativeId,
+              )
+              yield* runJob
+              yield* runJob
+              yield* runJob
+              return created.id
+            }).pipe(Effect.provide(makeRestartTestLayer(steps, dbPath))),
+          )
+          recovering = true
+          await Effect.runPromise(
+            Effect.gen(function* () {
+              const lifecycle = yield* WorkItemLifecycle
+              const sql = yield* SqlClient.SqlClient
+              const pending = sql.unsafe<{
+                pending_implement_stop: string | null
+              }>("SELECT pending_implement_stop FROM work_item WHERE id = ?", [
+                id,
+              ])
+              expect((yield* pending)[0]?.pending_implement_stop).toBe(
+                JSON.stringify(target),
+              )
+
+              for (const condition of [
+                "still queued",
+                "still running",
+                "could not be verified",
+              ]) {
+                blocked = condition
+                yield* lifecycle.retry(id)
+                yield* runJob
+                const item = yield* lifecycle.getWorkItem(id)
+                expect(item.stepRuns.at(-1)?.reasonMessage).toContain(condition)
+                expect((yield* pending)[0]?.pending_implement_stop).toBe(
+                  JSON.stringify(target),
+                )
+              }
+              blocked = null
+
+              stallCheck = true
+              yield* lifecycle.retry(id)
+              const checking = yield* Effect.forkChild(runJob)
+              yield* Deferred.await(startedCheck)
+              yield* Fiber.interrupt(checking)
+              expect(
+                (yield* lifecycle.getWorkItem(id)).stepRuns.at(-1)?.status,
+              ).toBe("interrupted")
+              expect((yield* pending)[0]?.pending_implement_stop).toBe(
+                JSON.stringify(target),
+              )
+              stallCheck = false
+
+              const retries = yield* Effect.all(
+                [
+                  lifecycle.retry(id).pipe(Effect.exit),
+                  lifecycle.retry(id).pipe(Effect.exit),
+                ],
+                { concurrency: "unbounded" },
+              )
+              expect(
+                retries.filter((retry) => retry._tag === "Success"),
+              ).toHaveLength(1)
+              const running = yield* Effect.forkChild(runJob)
+              yield* Deferred.await(enteredHandler)
+              expect(
+                yield* lifecycle.retry(id).pipe(Effect.flip),
+              ).toBeInstanceOf(ActiveStepRunExistsError)
+              yield* lifecycle.pause(id)
+              yield* lifecycle.interrupt(id)
+              yield* Fiber.join(running)
+              expect((yield* pending)[0]?.pending_implement_stop).toBe(
+                JSON.stringify(outcome === "stopped" ? replacement : target),
+              )
+              expect(submitted).toBe(outcome === "stopped" ? 1 : 0)
+              expect(processed).toBe(0)
+
+              interruptRecovery = false
+              yield* lifecycle.retry(id)
+              yield* runJob
+              const recovered = yield* lifecycle.getWorkItem(id)
+              expect(recovered).toMatchObject({
+                state: "needs_human",
+                sessionId: target.sessionId,
+              })
+              expect(
+                recovered.stepRuns.filter(
+                  (run) =>
+                    run.step === "implement" && run.status === "succeeded",
+                ),
+              ).toHaveLength(1)
+              expect((yield* pending)[0]?.pending_implement_stop).toBeNull()
+              expect(submitted).toBe(outcome === "reply" ? 0 : 1)
+              expect(processed).toBe(1)
+              expect(
+                Option.isNone(
+                  yield* (yield* QueueService).rawClaim(
+                    WORK_ITEM_LIFECYCLE_QUEUE,
+                  ),
+                ),
+              ).toBe(true)
+            }).pipe(
+              Effect.provide(makeRestartTestLayer(steps, dbPath, backend)),
+            ),
+          )
+        } finally {
+          await rm(dir, { recursive: true, force: true })
+        }
+      },
+    )
+  })
+
   describe("Work Item change invalidation", () => {
     it("publishes after successful Work Item persistence", () =>
       runTest(
