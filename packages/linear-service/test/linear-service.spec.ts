@@ -893,6 +893,7 @@ describe("Linear identity and listing", () => {
                 { ...issue(2), state: { type: "canceled" } },
                 issue(3),
                 { ...issue(4), state: null },
+                { ...issue(5), state: { type: "duplicate" } },
               ]
         return jsonResponse(200, {
           data: {
@@ -914,6 +915,7 @@ describe("Linear identity and listing", () => {
       ["ENG-2", "CLOSED"],
       ["ENG-3", "CLOSED"],
       ["ENG-4", "CLOSED"],
+      ["ENG-5", "CLOSED"],
     ])
   })
 

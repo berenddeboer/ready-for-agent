@@ -36,7 +36,7 @@ export interface LinearTeamWorkflow {
 }
 
 export const isLinearOpenStateType = (type: string): boolean =>
-  type !== "completed" && type !== "canceled"
+  type !== "completed" && type !== "canceled" && type !== "duplicate"
 
 export const suggestInProgressState = (
   states: readonly LinearWorkflowState[],
