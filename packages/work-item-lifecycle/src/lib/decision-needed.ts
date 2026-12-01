@@ -16,6 +16,7 @@ export const DECISION_NEEDED_RESULT_LINE =
 export const DECISION_NEEDED_FAILURE_CODE = "decision_needed"
 
 const RESULT_PREFIX = /^READY_FOR_AGENT_RESULT:/i
+const DECISION_RESULT_LINE = /^READY_FOR_AGENT_RESULT:\s*DECISION_NEEDED$/i
 
 export type DecisionNeededParse =
   | { readonly _tag: "absent" }
@@ -28,37 +29,31 @@ export type DecisionNeededParse =
  * session-id success when no marker is present. A present marker must be the
  * unique final result line with non-blank preceding text. Mixed, duplicate,
  * non-final, or empty requests are invalid, not success.
- * Earlier assistant steps count for marker validation only.
+ * Only the final assistant step is checked.
  */
 export const parseDecisionNeeded = (
   finalReply: string,
-  precedingAssistantText = "",
 ): DecisionNeededParse => {
   const nonEmpty = finalReply
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line !== "")
-  const resultLines = `${precedingAssistantText}\n${finalReply}`
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => RESULT_PREFIX.test(line))
-  const decisionLines = resultLines.filter(
+  const resultLines = nonEmpty.filter((line) => RESULT_PREFIX.test(line))
+  const decisionLine = resultLines.find(
     (line) => resultNameFromLine(line) === DECISION_NEEDED_MARKER,
   )
-  if (decisionLines.length === 0) {
+  if (decisionLine === undefined) {
     return { _tag: "absent" }
   }
-  const finalLine = nonEmpty.at(-1)
   if (
     resultLines.length !== 1 ||
-    finalLine === undefined ||
-    finalLine !== resultLines[0] ||
-    resultNameFromLine(finalLine) !== DECISION_NEEDED_MARKER
+    nonEmpty.at(-1) !== decisionLine ||
+    !DECISION_RESULT_LINE.test(decisionLine)
   ) {
     return {
       _tag: "invalid",
       message:
-        "DECISION_NEEDED must be the unique final READY_FOR_AGENT_RESULT line and must not be combined with another result marker",
+        "DECISION_NEEDED must be the unique final READY_FOR_AGENT_RESULT line, with no trailing content or other result markers",
     }
   }
   const request = nonEmpty.slice(0, -1).join("\n").trim()

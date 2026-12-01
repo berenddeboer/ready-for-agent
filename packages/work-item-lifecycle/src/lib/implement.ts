@@ -331,7 +331,7 @@ const runImplementTurn = (
       thinkingLevel: context.thinkingLevel,
       timeout: context.maxDuration ?? DEFAULT_LIFECYCLE_MAX_DURATIONS.implement,
       onSessionId,
-      ...(context.origin === "ci_repair" || resumingOpenCodeDecision
+      ...(context.origin === "ci_repair" || context.agentBackend === "opencode"
         ? { replyToPromptOnly: true }
         : {}),
       ...(context.trackImplementStop === undefined
@@ -367,7 +367,7 @@ const runImplementTurn = (
 
     const assistantText = result.assistantText ?? ""
     const precedingAssistantText = result.precedingAssistantText ?? ""
-    const decision = parseDecisionNeeded(assistantText, precedingAssistantText)
+    const decision = parseDecisionNeeded(assistantText)
     if (decision._tag === "invalid") {
       return yield* new ImplementOpenCodeError({
         message: `${agentBackendLabel(context.agentBackend)} reported an invalid decision marker: ${decision.message}`,

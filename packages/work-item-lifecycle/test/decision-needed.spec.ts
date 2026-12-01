@@ -6,7 +6,7 @@ import {
 import { describe, expect, it } from "bun:test"
 
 describe("parseDecisionNeeded", () => {
-  it("is absent when the turn has no decision marker", () => {
+  it("is absent when the final reply has no decision marker", () => {
     expect(parseDecisionNeeded("Implemented the issue.")).toEqual({
       _tag: "absent",
     })
@@ -64,6 +64,14 @@ describe("parseDecisionNeeded", () => {
           "Which approach?",
           "READY_FOR_AGENT_RESULT: DECISION_NEEDED",
         ].join("\n"),
+      )._tag,
+    ).toBe("invalid")
+  })
+
+  it("rejects a decision marker with trailing content", () => {
+    expect(
+      parseDecisionNeeded(
+        "Which approach?\nREADY_FOR_AGENT_RESULT: DECISION_NEEDED: extra",
       )._tag,
     ).toBe("invalid")
   })
