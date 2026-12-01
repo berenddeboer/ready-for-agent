@@ -1,0 +1,285 @@
+import { OpenCode } from "@opencode/client"
+import { Duration, Effect, Exit } from "effect"
+import {
+  AgentBackendConfigError,
+  AgentBackendExitError,
+  AgentBackendMalformedOutputError,
+  AgentBackendTimeoutError,
+  type AttachedImplementStop,
+  type TrackImplementStop,
+} from "@ready-for-agent/agent-backend"
+import {
+  openCodeModelReference,
+  splitOpenCodeModelReference,
+} from "./build-args.js"
+import { parsePromptReply } from "./parse-command-transcript.js"
+import {
+  parseErrorClassificationFromLine,
+  parseProviderRetryAtFromLine,
+} from "./parse-error-classification.js"
+
+type Client = ReturnType<typeof OpenCode.make>
+
+export const makeQueuedPromptClient = (input: {
+  readonly baseUrl: string
+  readonly headers?: Readonly<Record<string, string>>
+  readonly cwd: string
+}): Client =>
+  OpenCode.make({
+    baseUrl: input.baseUrl,
+    headers: {
+      ...input.headers,
+      "x-opencode-directory": encodeURIComponent(input.cwd),
+    },
+    fetch: Object.assign(
+      (...[url, init]: Parameters<typeof fetch>) =>
+        fetch(url, { ...init, proxy: false, redirect: "error" }),
+      { preconnect: fetch.preconnect },
+    ),
+  })
+
+type Transcript = Awaited<ReturnType<Client["session"]["export"]>>
+
+const api = <A>(
+  operation: string,
+  request: (signal: AbortSignal) => Promise<A>,
+) =>
+  Effect.tryPromise({
+    try: request,
+    // Errors may include credentials, prompt text or raw response data.
+    catch: () =>
+      new AgentBackendConfigError({
+        message: `OpenCode could not ${operation} for Implement Resume.`,
+      }),
+  })
+
+export const verifyQueuedPromptStopped = (
+  client: Client,
+  sessionID: string,
+  promptId: string,
+) =>
+  api("verify the queued prompt stopped", async (signal) => {
+    const inbox = await client.session.inbox.list({ sessionID }, { signal })
+    if (inbox.some((item) => item.id === promptId)) {
+      throw new Error("Queued prompt is still pending")
+    }
+    const active = await client.session.active({ signal })
+    if (Object.hasOwn(active, sessionID)) {
+      throw new Error("Session is still running")
+    }
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: "5 seconds",
+      orElse: () =>
+        new AgentBackendConfigError({
+          message:
+            "OpenCode timed out checking the queued Implement Resume prompt.",
+        }),
+    }),
+  )
+
+const stepsAfterPrompt = (transcript: Transcript, promptId: string) => {
+  const start = transcript.messages.findIndex(
+    (message) => message.type === "user" && message.id === promptId,
+  )
+  if (start < 0) return undefined
+  return transcript.messages.slice(start + 1)
+}
+
+export const runQueuedPrompt = (input: {
+  readonly client: Client
+  readonly target: AttachedImplementStop
+  readonly track?: TrackImplementStop
+  readonly prompt: string
+  readonly cwd: string
+  readonly model: string
+  readonly thinkingLevel: string | null
+  readonly timeout: Duration.Input
+}) =>
+  Effect.uninterruptibleMask((restore) =>
+    Effect.gen(function* () {
+      const { client, target, track } = input
+      const sessionID = target.sessionId
+      const id = `msg_${crypto.randomUUID()}`
+      const pending = { ...target, queuedPromptId: id }
+      const model = splitOpenCodeModelReference(
+        openCodeModelReference(input.model, input.thinkingLevel),
+      )
+      if (model === undefined) {
+        return yield* new AgentBackendConfigError({
+          message: `OpenCode model reference is invalid: ${input.model}`,
+        })
+      }
+      const stopError = () =>
+        new AgentBackendConfigError({
+          message: `Could not confirm queued Implement Resume prompt ${id} stopped in OpenCode session ${sessionID}. Check its inbox and the running turn before retrying Reset.`,
+        })
+      const control = (signal: AbortSignal) => ({
+        signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
+      })
+      const transcript = api("read session history", (signal) =>
+        client.session.export({ sessionID }, { signal }),
+      )
+      const wait = api("wait for the session", (signal) =>
+        client.session.wait({ sessionID }, { signal }),
+      )
+      yield* restore(
+        api("select the model", (signal) =>
+          client.session.switchModel({ sessionID, model }, control(signal)),
+        ),
+      )
+      yield* track?.started(pending).pipe(Effect.mapError(stopError)) ??
+        Effect.void
+
+      let submission: "not_started" | "sent" | "acknowledged" = "not_started"
+      const stop = Effect.gen(function* () {
+        if (submission === "not_started") return
+        // Cancel by ID before inspecting history. A queued prompt outlives a
+        // session interrupt, and the active execution may still be the operator's.
+        yield* api("cancel the queued prompt", (signal) =>
+          client.session.inbox.cancel(
+            { sessionID, inboxID: id },
+            control(signal),
+          ),
+        )
+        const history = yield* transcript
+        const steps = stepsAfterPrompt(history, id)
+        if (steps === undefined) {
+          if (submission !== "acknowledged") return yield* stopError()
+          return
+        }
+        if (steps.some((message) => message.type === "idle")) {
+          return
+        }
+        if (steps.some((message) => message.type === "user")) {
+          yield* wait
+          return
+        }
+        yield* api("interrupt the delivered prompt", (signal) =>
+          client.session.interrupt({ sessionID }, control(signal)),
+        )
+        yield* wait
+      }).pipe(
+        Effect.interruptible,
+        Effect.timeoutOrElse({ duration: "10 seconds", orElse: stopError }),
+        Effect.mapError(stopError),
+      )
+
+      const approvePermissions = Effect.gen(function* () {
+        const requests = yield* api("read pending permissions", (signal) =>
+          client.permission.list({ sessionID }, control(signal)),
+        )
+        if (requests.length === 0) return
+        // Export omits steps blocked on permission. Read the live projection
+        // in order; the prompt and its assistant can share a timestamp.
+        const assistantIds = new Set<string>()
+        let cursor: string | undefined
+        let promptIsCurrent = false
+        while (!promptIsCurrent) {
+          const page = yield* api("read the current turn", (signal) =>
+            client.message.list(
+              { sessionID, order: "desc", limit: 20, cursor },
+              control(signal),
+            ),
+          )
+          for (const message of page.data) {
+            if (message.type === "idle") return
+            if (message.type === "user") {
+              if (message.id !== id) return
+              promptIsCurrent = true
+              break
+            }
+            if (message.type === "assistant") assistantIds.add(message.id)
+          }
+          const next = page.cursor.next
+          if (!promptIsCurrent && (next == null || next === cursor)) return
+          cursor = next ?? undefined
+        }
+        for (const request of requests) {
+          const messageID = request.source?.messageID
+          if (messageID === undefined || !assistantIds.has(messageID)) continue
+          yield* api("approve the tool request", (signal) =>
+            client.permission.reply(
+              { sessionID, requestID: request.id, decision: "once" },
+              control(signal),
+            ),
+          )
+        }
+      }).pipe(Effect.ignore)
+
+      const run = Effect.gen(function* () {
+        // Let acknowledgement settle before attempting to cancel, even if
+        // the harness is interrupted while the POST is in flight.
+        yield* api("submit the queued prompt", async (signal) => {
+          submission = "sent"
+          const submitted = await client.session.prompt(
+            { sessionID, id, text: input.prompt, delivery: "queue" },
+            control(signal),
+          )
+          if (submitted.id !== id || submitted.delivery !== "queue") {
+            throw new Error("OpenCode did not acknowledge the queued prompt")
+          }
+          submission = "acknowledged"
+        }).pipe(Effect.uninterruptible)
+        return yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* Effect.forever(
+              approvePermissions.pipe(
+                Effect.andThen(Effect.sleep("250 millis")),
+              ),
+            ).pipe(Effect.forkScoped)
+            yield* wait
+            return yield* transcript
+          }),
+        )
+      }).pipe(
+        Effect.timeoutOrElse({
+          duration: input.timeout,
+          orElse: () =>
+            new AgentBackendTimeoutError({
+              cwd: input.cwd,
+              sessionId: sessionID,
+              timeoutMs: Duration.toMillis(input.timeout),
+            }),
+        }),
+      )
+      const clear =
+        track?.stopped(pending).pipe(Effect.mapError(stopError)) ?? Effect.void
+      const finished = yield* Effect.exit(restore(run))
+      if (Exit.isFailure(finished)) {
+        yield* stop.pipe(Effect.andThen(clear))
+        return yield* Effect.failCause(finished.cause)
+      }
+      const history = finished.value
+      const reply = parsePromptReply({
+        transcript: history,
+        sessionId: sessionID,
+        submittedMessageId: id,
+      })
+      const steps = stepsAfterPrompt(history, id)
+      if (steps === undefined) yield* stop
+      yield* clear
+      if (reply !== undefined) return { sessionId: sessionID, ...reply }
+      for (const step of steps ?? []) {
+        if (step.type === "user") break
+        if (step.type !== "assistant" && step.type !== "idle") continue
+        if (step.error) {
+          const line = JSON.stringify({ type: "error", error: step.error })
+          return yield* AgentBackendExitError.new({
+            exitCode: 1,
+            cwd: input.cwd,
+            sessionId: sessionID,
+            model: input.model,
+            message: step.error.message,
+            classification: parseErrorClassificationFromLine(line),
+            retryAt: parseProviderRetryAtFromLine(line),
+          })
+        }
+        if (step.type === "idle") break
+      }
+      return yield* new AgentBackendMalformedOutputError({
+        cwd: input.cwd,
+        byteLength: Buffer.byteLength(JSON.stringify(history), "utf8"),
+      })
+    }),
+  )

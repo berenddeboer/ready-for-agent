@@ -103,3 +103,92 @@ if (command === "run") {
     await rm(cwd, { recursive: true, force: true })
   }
 }
+
+export const withQueuedOpenCodeReplay = async <A>(
+  input: {
+    readonly sessionId: string
+    readonly operatorReply?: string
+    readonly reply: readonly string[]
+    readonly toolStepText?: string
+  },
+  use: (replay: {
+    readonly cwd: string
+    readonly layer: Layer<AgentBackend>
+    readonly prompts: readonly string[]
+  }) => Promise<A>,
+): Promise<A> => {
+  const cwd = await mkdtemp(join(tmpdir(), "rfa-queued-resume-"))
+  const prompts: string[] = []
+  const { sessionId } = input
+  const session = `/api/session/${sessionId}`
+  const experimental = `/api/experimental/session/${sessionId}`
+  const time = { created: 1, completed: 1 }
+  const user = (id: string, text: string) => ({ id, type: "user", time, text })
+  const assistant = (id: string, text: readonly string[], finish = "stop") => ({
+    id,
+    time,
+    finish,
+    type: "assistant",
+    content: text.map((part) => ({ type: "text", text: part })),
+  })
+  // OpenCode delivers each queued input after the current turn finishes.
+  // Its projection need not have an idle entry between the two turns.
+  const messages: unknown[] =
+    input.operatorReply === undefined
+      ? []
+      : [
+          user("operator", "Use the smaller scope."),
+          assistant("operator-reply", [input.operatorReply]),
+        ]
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const path = new URL(request.url).pathname
+      if (path === "/api/info") return Response.json({ pid: process.pid })
+      if (path === `${session}/prompt` && request.method === "POST") {
+        const body: unknown = await request.json()
+        if (
+          typeof body !== "object" ||
+          body === null ||
+          !("delivery" in body) ||
+          body.delivery !== "queue" ||
+          !("id" in body) ||
+          typeof body.id !== "string" ||
+          !("text" in body) ||
+          typeof body.text !== "string"
+        ) {
+          return new Response(null, { status: 400 })
+        }
+        prompts.push(body.text)
+        messages.push(user(body.id, body.text))
+        if (input.toolStepText !== undefined) {
+          messages.push(assistant("tool", [input.toolStepText], "tool-calls"))
+        }
+        messages.push(assistant("harness-reply", input.reply))
+        return Response.json({ data: { ...body, sessionID: sessionId } })
+      }
+      if (path === `${experimental}/export`) {
+        return Response.json({ data: { info: { id: sessionId }, messages } })
+      }
+      if (path === `${session}/permission`) return Response.json({ data: [] })
+      if (path === `${session}/model` || path === `${experimental}/wait`) {
+        return new Response(null, { status: 204 })
+      }
+      return new Response(null, { status: 404 })
+    },
+  })
+  try {
+    return await use({
+      cwd,
+      prompts,
+      layer: Opencode.layer({ server: { baseUrl: server.url.origin } }).pipe(
+        Layer.provide(BunServices.layer),
+        Layer.orDie,
+      ),
+    })
+  } finally {
+    await server.stop(true)
+    await rm(cwd, { recursive: true, force: true })
+  }
+}

@@ -634,6 +634,7 @@ const decodePendingImplementStop = Schema.decodeUnknownEffect(
         sessionId: Schema.String,
         serverKey: Schema.String,
         localPid: Schema.optionalKey(Schema.Int),
+        queuedPromptId: Schema.optionalKey(Schema.String),
       }),
     ]),
   ),
@@ -9241,7 +9242,9 @@ export const makeWorkItemLifecycleLive = (
             const guidance =
               "invocation" in target
                 ? `Check the Harness systemd user service and invocation ${target.invocation.unit}, then retry Reset.`
-                : "Check the original OpenCode server, stop that session if active, then retry Reset."
+                : target.queuedPromptId === undefined
+                  ? "Check the original OpenCode server, stop that session if active, then retry Reset."
+                  : `Check the original OpenCode server, cancel queued prompt ${target.queuedPromptId} if present, stop the session if active, then retry Reset.`
             const cannotVerify = `Could not confirm that OpenCode session ${target.sessionId} stopped. ${guidance}`
             const verify = activeAgentBackend.verifyImplementStopped
             if (

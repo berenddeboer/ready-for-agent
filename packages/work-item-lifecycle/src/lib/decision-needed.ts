@@ -28,11 +28,20 @@ export type DecisionNeededParse =
  * session-id success when no marker is present. A present marker must be the
  * unique final result line with non-blank preceding text. Mixed, duplicate,
  * non-final, or empty requests are invalid, not success.
+ * Earlier assistant steps count for marker validation only.
  */
-export const parseDecisionNeeded = (output: string): DecisionNeededParse => {
-  const lines = output.split("\n").map((line) => line.trim())
-  const nonEmpty = lines.filter((line) => line !== "")
-  const resultLines = lines.filter((line) => RESULT_PREFIX.test(line))
+export const parseDecisionNeeded = (
+  finalReply: string,
+  precedingAssistantText = "",
+): DecisionNeededParse => {
+  const nonEmpty = finalReply
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "")
+  const resultLines = `${precedingAssistantText}\n${finalReply}`
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => RESULT_PREFIX.test(line))
   const decisionLines = resultLines.filter(
     (line) => resultNameFromLine(line) === DECISION_NEEDED_MARKER,
   )

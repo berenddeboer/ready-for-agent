@@ -37,6 +37,7 @@ import { makeOpencodeEnvironment } from "./environment.js"
 import type { OpencodeConfigError } from "./errors.js"
 import {
   identifyImplementTarget,
+  identifyQueuedImplementTarget,
   jsonRecord,
   localImplementServerExited,
   verifyImplementIdle,
@@ -67,6 +68,12 @@ import {
 } from "./parse-model-catalog.js"
 import { parseSessionIdFromLine } from "./parse-session-id.js"
 import { runStoppablePlainPrompt } from "./plain-prompt-stop.js"
+import {
+  makeQueuedPromptClient,
+  runQueuedPrompt,
+  verifyQueuedPromptStopped,
+} from "./queued-prompt.js"
+import { openCodeBasicAuthFromPassword } from "./session-handoff.js"
 import { observeOpencodeSessionModel } from "./session-model.js"
 import {
   type OpencodeStartupProbe,
@@ -477,6 +484,23 @@ export const Opencode = {
             }
           })
 
+        const queuedPromptClient = (
+          cwd: string,
+          connection: {
+            readonly url: string
+            readonly env: Record<string, string>
+          },
+        ) => {
+          const headers =
+            readerServer?.headers ??
+            openCodeBasicAuthFromPassword(connection.env["OPENCODE_PASSWORD"])
+          return makeQueuedPromptClient({
+            baseUrl: connection.url,
+            cwd,
+            ...(headers === undefined ? {} : { headers }),
+          })
+        }
+
         const verifyImplementStopped = (
           input: PendingImplementStop & { readonly cwd: string },
         ) =>
@@ -484,7 +508,12 @@ export const Opencode = {
             if ("invocation" in input) {
               return yield* stopRecordedInvocation(input.invocation)
             }
-            if (localImplementServerExited(input.localPid)) return
+            if (
+              input.queuedPromptId === undefined &&
+              localImplementServerExited(input.localPid)
+            ) {
+              return
+            }
             const connection = yield* implementConnection(input.cwd, false)
             if (connection.kind !== "attached") {
               return yield* new AgentBackendConfigError({
@@ -492,23 +521,45 @@ export const Opencode = {
               })
             }
             const capture = captureAt(input.cwd, connection.env, connection.url)
-            const current = yield* identifyImplementTarget({
+            const identity = {
               sessionId: input.sessionId,
               serverUrl: connection.url,
               local: connection.local,
-              capture,
-              ownedServer: dedicated,
-            })
+            }
+            const client =
+              input.queuedPromptId === undefined
+                ? undefined
+                : queuedPromptClient(input.cwd, connection)
+            const current = yield* client === undefined
+              ? identifyImplementTarget({
+                  ...identity,
+                  capture,
+                  ownedServer: dedicated,
+                })
+              : identifyQueuedImplementTarget({
+                  ...identity,
+                  client,
+                  ...(dedicated === undefined
+                    ? {}
+                    : { expectedPid: dedicated.pid }),
+                })
             if (current.serverKey !== input.serverKey) {
               return yield* new AgentBackendConfigError({
                 message: `OpenCode session ${input.sessionId} belongs to a different server process.`,
               })
             }
+            if (input.queuedPromptId !== undefined && client !== undefined) {
+              return yield* verifyQueuedPromptStopped(
+                client,
+                input.sessionId,
+                input.queuedPromptId,
+              )
+            }
             yield* verifyImplementIdle(input.sessionId, capture)
           })
 
         const runTurn = (
-          input: StartTurnInput & { readonly sessionId?: string },
+          input: StartTurnInput & Partial<ContinueTurnInput>,
         ): Effect.Effect<AgentTurnResult, AgentBackendError> => {
           const unavailable =
             blockedReason !== undefined && blockedReason.length > 0
@@ -550,6 +601,10 @@ export const Opencode = {
           // disarms the startup window (not historical review attempts).
           const startedAfterMs = Date.now()
           const knownSessionId = input.sessionId
+          const queuePrompt =
+            scopedReply &&
+            knownSessionId !== undefined &&
+            input.queueOpenCodePrompt === true
 
           const invalidModel = () =>
             new AgentBackendConfigError({
@@ -707,7 +762,7 @@ export const Opencode = {
               const track =
                 command === undefined ? input.trackImplementStop : undefined
               const connection =
-                track === undefined
+                track === undefined && !queuePrompt
                   ? undefined
                   : yield* implementConnection(input.cwd, true)
               // `run --session` creates the session when absent. Reserve its
@@ -720,6 +775,28 @@ export const Opencode = {
                 connection?.kind === "attached"
                   ? connection.url
                   : explicitServerUrl
+              if (queuePrompt && connection?.kind === "attached") {
+                const client = queuedPromptClient(input.cwd, connection)
+                const target = yield* identifyQueuedImplementTarget({
+                  sessionId: knownSessionId,
+                  serverUrl: connection.url,
+                  local: connection.local,
+                  client,
+                  ...(dedicated === undefined
+                    ? {}
+                    : { expectedPid: dedicated.pid }),
+                })
+                return yield* runQueuedPrompt({
+                  client,
+                  target,
+                  ...(track === undefined ? {} : { track }),
+                  prompt: input.prompt,
+                  cwd: input.cwd,
+                  model: input.model,
+                  thinkingLevel: input.thinkingLevel,
+                  timeout,
+                })
+              }
               let turnArgs: ReadonlyArray<string> =
                 command === undefined
                   ? withOpenCodeServer(
