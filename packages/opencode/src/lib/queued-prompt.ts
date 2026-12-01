@@ -1,5 +1,5 @@
 import { OpenCode } from "@opencode/client"
-import { Duration, Effect, Exit } from "effect"
+import { Cause, Duration, Effect, Exit, Option } from "effect"
 import {
   AgentBackendConfigError,
   AgentBackendExitError,
@@ -247,7 +247,19 @@ export const runQueuedPrompt = (input: {
         track?.stopped(pending).pipe(Effect.mapError(stopError)) ?? Effect.void
       const finished = yield* Effect.exit(restore(run))
       if (Exit.isFailure(finished)) {
-        yield* stop.pipe(Effect.andThen(clear))
+        yield* stop.pipe(
+          Effect.andThen(clear),
+          Effect.mapError((cleanupError) => {
+            const original = Cause.findErrorOption(finished.cause)
+            if (Option.isNone(original)) return cleanupError
+            const message =
+              original.value.message ?? "OpenCode Implement Resume timed out."
+            return new AgentBackendConfigError({
+              message: `${message} ${cleanupError.message}`,
+              cause: original.value,
+            })
+          }),
+        )
         return yield* Effect.failCause(finished.cause)
       }
       const history = finished.value
