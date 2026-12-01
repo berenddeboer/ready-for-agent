@@ -416,7 +416,9 @@ try {
   await runNext(id)
   resumeResult.parse(await call("resume", { workItemId: id }))
   await runNext(id)
-  assert.deepEqual(resumeAnswers, [undefined, answer, undefined])
+  resumeResult.parse(await call("resume", { workItemId: id, answer: " \n " }))
+  await runNext(id)
+  assert.deepEqual(resumeAnswers, [undefined, answer, undefined, undefined])
 
   const queued = await call("intake", { repository, issue: "2" })
   assert.equal(queued.outcome, "created")

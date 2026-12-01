@@ -517,8 +517,8 @@ Harness's `/mcp` endpoint. Pass `workItemId` and, optionally, `answer`:
 
 The tool returns the updated Work Item. The answer goes into the resume prompt
 in the existing agent session. Omit `answer` to resume using the session's
-existing context. Repeating the call while the resume is queued or in progress
-does not replace the first answer.
+existing context; a blank answer has the same effect. Repeating the call while
+the resume is queued or in progress does not replace the first answer.
 
 The equivalent GraphQL mutation is:
 
