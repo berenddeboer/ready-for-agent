@@ -48,7 +48,10 @@ import {
   stubLinearServiceLayer,
 } from "../src/index.js"
 import { loadCiRepairRetryRequest } from "../src/lib/ci-repair-retry.js"
-import { withOpenCodeHandoffReplay } from "./open-code-handoff-replay.js"
+import {
+  withOpenCodeHandoffReplay,
+  withQueuedOpenCodeReplay,
+} from "./open-code-handoff-replay.js"
 import { describe, expect, it } from "bun:test"
 
 const PlatformLayer = BunServices.layer
@@ -274,6 +277,111 @@ const seedCiRepairReplay = (cwd: string) =>
   })
 
 describe("implement", () => {
+  describe("OpenCode decision Resume", () => {
+    const sessionId = "ses_decision_resume"
+    const marker = "READY_FOR_AGENT_RESULT: DECISION_NEEDED"
+    const request = "Should the smaller scope include the migration?"
+    const originalRequest = "Should implementation use the smaller scope?"
+    const operatorReply = `Should the operator also update the handbook?\n${marker}`
+
+    it.each([
+      {
+        name: "an operator reply with its own marker and no intervening idle",
+        operatorReply,
+        toolStepText: "Inspecting files.",
+        reply: [request, marker],
+      },
+      { name: "uncontended", reply: ["Implemented the agreed change."] },
+      {
+        name: "mixed harness markers",
+        operatorReply,
+        reply: [request, "READY_FOR_AGENT_RESULT: PROCESSED", marker],
+        invalid: true,
+      },
+      {
+        name: "duplicate harness markers",
+        operatorReply,
+        reply: [request, marker, marker],
+        invalid: true,
+      },
+      {
+        name: "non-final harness marker",
+        operatorReply,
+        reply: [request, marker, "Tests passed."],
+        invalid: true,
+      },
+      {
+        name: "non-final tool-step marker before an empty final reply",
+        operatorReply,
+        toolStepText: `${request}\n${marker}`,
+        reply: [],
+        invalid: true,
+      },
+      {
+        name: "marker-only final reply after tool narration",
+        operatorReply,
+        toolStepText: "Inspecting files.",
+        reply: [marker],
+        invalid: true,
+      },
+      {
+        name: "conflicting tool-step marker before a valid final decision",
+        operatorReply,
+        toolStepText: "READY_FOR_AGENT_RESULT: PROCESSED",
+        reply: [request, marker],
+        invalid: true,
+      },
+    ])("$name", ({ operatorReply, reply, toolStepText, invalid }) =>
+      withQueuedOpenCodeReplay(
+        {
+          sessionId,
+          reply,
+          ...(operatorReply === undefined ? {} : { operatorReply }),
+          ...(toolStepText === undefined ? {} : { toolStepText }),
+        },
+        async ({ cwd, layer, prompts }) => {
+          const result = await run(
+            Effect.gen(function* () {
+              const repository = yield* seedRepository(cwd)
+              const context = baseContext(cwd, {
+                repositoryId: repository.id,
+                sessionId,
+              })
+              yield* seedWorkItem(context.workItemId, repository.id)
+              const sql = yield* SqlClient.SqlClient
+              yield* sql.unsafe(
+                `INSERT INTO step_run (
+                   id, work_item_id, step, status, reason_code, reason_message,
+                   queued_at, started_at, finished_at, created_at, updated_at
+                 ) VALUES (?, ?, 'implement', 'succeeded', 'decision_needed', ?, 1, 1, 2, 1, 2)`,
+                [crypto.randomUUID(), context.workItemId, originalRequest],
+              )
+              return yield* Effect.result(implement(context))
+            }),
+            layer,
+          )
+          if (invalid) {
+            expect(result).toMatchObject({
+              _tag: "Failure",
+              failure: {
+                message: expect.stringContaining("invalid decision marker"),
+              },
+            })
+          } else {
+            expect(result).toMatchObject({
+              _tag: "Success",
+              success: operatorReply
+                ? { _tag: "decision_needed", sessionId, request }
+                : sessionId,
+            })
+          }
+          expect(prompts).toHaveLength(1)
+          expect(prompts[0]).toContain(originalRequest)
+        },
+      ),
+    )
+  })
+
   it.each([
     ["two background summaries", "Full tests passed."],
     [

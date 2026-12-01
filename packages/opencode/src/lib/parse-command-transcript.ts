@@ -143,25 +143,31 @@ export const parseCreatedSessionId = (stdout: string): string | undefined => {
 
 /**
  * The export lists messages in projection order (not by message ID or time).
- * `run` does not expose the submitted user message ID, so identify the exact
- * user message by the unique prompt we sent on stdin. Tool steps can precede
+ * For queued submission the API accepts the user message ID. `run` does not
+ * expose it, so use the unique prompt we sent on stdin. Tool steps can precede
  * the final answer; OpenCode also continues steps cut short by an output
  * limit. Keep these earlier steps separate so even an empty final answer
  * cannot make an earlier line look final. A separate background reply can
  * follow the terminal step even without an idle boundary in between.
  */
-export const parsePromptReply = (input: {
-  readonly transcript: string
-  readonly sessionId: string
-  readonly submittedPrompt: string
-}):
+export const parsePromptReply = (
+  input: {
+    readonly transcript: unknown
+    readonly sessionId: string
+  } & (
+    | { readonly submittedPrompt: string }
+    | { readonly submittedMessageId: string }
+  ),
+):
   | { readonly assistantText: string; readonly precedingAssistantText: string }
   | undefined => {
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(input.transcript)
-  } catch {
-    return undefined
+  let parsed = input.transcript
+  if (typeof parsed === "string") {
+    try {
+      parsed = JSON.parse(parsed)
+    } catch {
+      return undefined
+    }
   }
   if (
     !isRecord(parsed) ||
@@ -173,7 +179,10 @@ export const parsePromptReply = (input: {
   }
   const messages = parsed.messages.filter(isRecord)
   const isSubmission = (message: Record<string, unknown>) =>
-    message.type === "user" && message.text === input.submittedPrompt
+    message.type === "user" &&
+    ("submittedMessageId" in input
+      ? message.id === input.submittedMessageId
+      : message.text === input.submittedPrompt)
   const start = messages.findIndex(isSubmission)
   if (
     start < 0 ||

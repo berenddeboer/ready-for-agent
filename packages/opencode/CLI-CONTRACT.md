@@ -30,7 +30,10 @@ Ordinary inference-triggering cases stop at a validation boundary (`Model
 unavailable` JSON, or command acceptance plus the stored user message).
 The prompt-scoped reply case completes real tracked Implement turns and a PR
 Status Check Handoff with a scripted loopback provider and a background shell
-job. The Implement interruption case holds a real turn open with a streaming
+job. The queued Resume case uses the same provider to test delivery behind
+an active operator, cancellation before and after delivery, and approval of
+a tool requested by the harness turn. The Implement
+interruption case holds a real turn open with a streaming
 loopback provider, checks that the server reports it active before interrupt,
 then checks that only the target becomes inactive and its history remains.
 No case calls a cloud model.
@@ -193,6 +196,7 @@ the parser misses fails the case instead of being treated as compatibility.
 | prompt stdin | `AgentBackend.startTurn` when the prompt has a newline or exceeds the argv limit | stdin, not argv tokens | stdin prompt | stored message equals the prompt, including newlines |
 | PR Status Check Handoff | `AgentBackend.continueTurn` with `replyToPromptOnly` | `run` on stdin with a unique prompt reference, then `session export` in the same connection mode (default discovery, explicit `--server` after `export`, or service disabled) | prompt-scoped reply | the durably stored user prompt identifies the terminal answer and earlier assistant steps, including an output-limit continuation; earlier turns and subsequent background replies cannot supply the outcome |
 | CI Repair Implement start/resume | tracked `AgentBackend.startTurn` / `continueTurn` with `replyToPromptOnly` | `run` on stdin with a unique prompt reference, then `session export` pinned to the Implement server (`--server` after `export`), or local export when the service is disabled | prompt-scoped reply | tracked fresh and resumed turns return the submitted reply, even with identical prompt bodies; both stop obligations clear |
+| Implement decision Resume | tracked `AgentBackend.continueTurn` with `replyToPromptOnly` and `queueOpenCodePrompt` | on the attached server, the V2 client pins the model, posts the prompt with `delivery: "queue"` and a known message ID, waits and exports via HTTP; service-disabled runs use the existing private prompt-scoped CLI path | queued Implement Resume; prompt-scoped reply | cancelling before delivery removes only the harness inbox item, leaving the operator active; after delivery the API export identifies the reply by the queued message ID, even without an idle entry between the turns |
 | oversized non-owned Agent Command | `AgentBackend.startTurn` with `command` | refusal before spawn | command argv refusal | config error, OpenCode was not started |
 | create session | `startTurn` command path, no session yet | `POST /api/session` JSON body, directory header, both modes | command turn | session location equals the worktree |
 | switch model | `continueTurn` command path | `POST /api/session/{id}/model` JSON body, both modes | command continuation | session model id, provider, and variant match the pin |

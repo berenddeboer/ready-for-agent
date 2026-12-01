@@ -308,6 +308,10 @@ const runImplementTurn = (
         : `${decisionResumePromptSection(openDecision)}\n\n`
     const prompt = `${resumeSection}${promptBody}\n\n${scopeHandoff}`
     const existingSessionId = priorSessionId(context)
+    const resumingOpenCodeDecision =
+      context.agentBackend === "opencode" &&
+      existingSessionId !== null &&
+      openDecision !== null
     const agentBackend = yield* AgentBackend
     const sql = yield* SqlClient.SqlClient
     const onSessionId = (sessionId: string) =>
@@ -327,7 +331,9 @@ const runImplementTurn = (
       thinkingLevel: context.thinkingLevel,
       timeout: context.maxDuration ?? DEFAULT_LIFECYCLE_MAX_DURATIONS.implement,
       onSessionId,
-      ...(context.origin === "ci_repair" ? { replyToPromptOnly: true } : {}),
+      ...(context.origin === "ci_repair" || resumingOpenCodeDecision
+        ? { replyToPromptOnly: true }
+        : {}),
       ...(context.trackImplementStop === undefined
         ? {}
         : { trackImplementStop: context.trackImplementStop }),
@@ -338,6 +344,7 @@ const runImplementTurn = (
         : agentBackend.continueTurn({
             ...turnInput,
             sessionId: existingSessionId,
+            ...(resumingOpenCodeDecision ? { queueOpenCodePrompt: true } : {}),
           })
 
     const result = yield* run.pipe(
@@ -360,9 +367,7 @@ const runImplementTurn = (
 
     const assistantText = result.assistantText ?? ""
     const precedingAssistantText = result.precedingAssistantText ?? ""
-    const decision = parseDecisionNeeded(
-      `${precedingAssistantText}\n${assistantText}`,
-    )
+    const decision = parseDecisionNeeded(assistantText, precedingAssistantText)
     if (decision._tag === "invalid") {
       return yield* new ImplementOpenCodeError({
         message: `${agentBackendLabel(context.agentBackend)} reported an invalid decision marker: ${decision.message}`,

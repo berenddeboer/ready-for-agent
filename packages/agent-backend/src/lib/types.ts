@@ -62,6 +62,8 @@ export interface AttachedImplementStop {
   readonly serverKey: string
   /** Only set for a locally owned/service-discovered server. */
   readonly localPid?: number
+  /** An OpenCode inbox item that may outlive the attached server process. */
+  readonly queuedPromptId?: string
 }
 
 export type PendingImplementStop =
@@ -125,6 +127,8 @@ export interface StartTurnInput {
 
 export interface ContinueTurnInput extends StartTurnInput {
   readonly sessionId: string
+  /** Queue a prompt-scoped continuation on an attached OpenCode server. */
+  readonly queueOpenCodePrompt?: boolean
 }
 
 /** Optional capability declarations for later Work Item-keyed routing. */

@@ -54,6 +54,14 @@ const BACKGROUND_REPLY = "Twenty local scenarios passed."
 const TRUNCATED_REPLY = "I investigated the failure and began to"
 const HANDOFF_REPLY =
   "Replacement execution queued.\nREADY_FOR_AGENT_RESULT: CHECKS_TRIGGERED"
+const OPERATOR_ANSWER = "BER-82 operator answer"
+const OPERATOR_REPLY =
+  "Should I update the handbook too?\nREADY_FOR_AGENT_RESULT: DECISION_NEEDED"
+const RESUME_PROMPT = "BER-82 harness Resume prompt"
+const RESUME_REPLY =
+  "Should the migration be included?\nREADY_FOR_AGENT_RESULT: DECISION_NEEDED"
+const RESUME_TOOL_PROMPT = "BER-82 Resume with a tool permission"
+const RESUME_TOOL_OUTPUT = "ber82-tool-finished"
 const UNRECOGNIZED_SERVER_RUN =
   "Unrecognized flag: --server in command opencode run"
 const UNRECOGNIZED_SERVER_API =
@@ -88,6 +96,7 @@ type Fixture = {
   readonly owned: OwnedOpenCodeServer
   readonly providerRequests: ReadonlyArray<string>
   readonly providerCancellations: ReadonlyArray<string>
+  readonly releaseOperatorReply: () => void
   readonly secrets: ReadonlyArray<string>
   dispose: () => Promise<void>
 }
@@ -448,6 +457,7 @@ const openFixture = async (): Promise<Fixture> => {
   await mkdir(otherCwd, { recursive: true })
   const providerRequests: string[] = []
   const providerCancellations: string[] = []
+  const operatorReply = Promise.withResolvers<void>()
   const provider = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -460,6 +470,38 @@ const openFixture = async (): Promise<Fixture> => {
           ? parsed.messages.at(-1)
           : undefined
         const content = isRecord(last) ? JSON.stringify(last.content) : ""
+        if (content?.includes(RESUME_TOOL_OUTPUT)) {
+          return chatReply({ content: RESUME_REPLY })
+        }
+        if (content?.includes(RESUME_TOOL_PROMPT)) {
+          return chatReply(
+            {
+              tool_calls: [
+                {
+                  index: 0,
+                  id: "call_ber82",
+                  type: "function",
+                  function: {
+                    name: "shell",
+                    arguments: JSON.stringify({
+                      command: `echo ${RESUME_TOOL_OUTPUT}`,
+                      description: "Check queued Resume tool permissions",
+                      workdir: cwd,
+                    }),
+                  },
+                },
+              ],
+            },
+            "tool_calls",
+          )
+        }
+        if (content?.includes(RESUME_PROMPT)) {
+          return chatReply({ content: RESUME_REPLY })
+        }
+        if (content?.includes(OPERATOR_ANSWER)) {
+          await operatorReply.promise
+          return chatReply({ content: OPERATOR_REPLY })
+        }
         if (
           content?.includes("<shell") &&
           content.includes(BACKGROUND_OUTPUT)
@@ -577,6 +619,7 @@ const openFixture = async (): Promise<Fixture> => {
     owned,
     providerRequests,
     providerCancellations,
+    releaseOperatorReply: operatorReply.resolve,
     secrets: [owned.password, KEYMAXXER_URL],
     dispose: async () => {
       if (disposed) {
@@ -1092,6 +1135,177 @@ describe("installed OpenCode V2 production CLI contract", () => {
   )
 
   test(
+    "queues Implement Resume behind an active operator and cancels only its own queued input",
+    async () => {
+      await exclusive(async () => {
+        const current = requireFixture()
+        const records: LaunchRecord[] = []
+        const options = {
+          cwd: current.cwd,
+          model: REPLY_MODEL,
+          thinkingLevel: null,
+        }
+        await runOwned("explicit", records, (backend) =>
+          Effect.gen(function* () {
+            const { sessionId } = yield* backend.startTurn({
+              ...options,
+              prompt: PREVIOUS_HANDOFF,
+            })
+            const session = `${current.owned.baseUrl}/api/session/${sessionId}`
+            const pending: PendingImplementStop[] = []
+            const cleared: PendingImplementStop[] = []
+            const resumeInput = {
+              ...options,
+              sessionId,
+              prompt: RESUME_PROMPT,
+              replyToPromptOnly: true,
+              queueOpenCodePrompt: true,
+              trackImplementStop: {
+                started: (target: PendingImplementStop) =>
+                  Effect.sync(() => {
+                    pending.push(target)
+                  }),
+                stopped: (target: PendingImplementStop) =>
+                  Effect.sync(() => {
+                    cleared.push(target)
+                  }),
+              },
+            }
+            const resume = backend.continueTurn(resumeInput)
+            const inbox = async () => {
+              const response = await fetch(`${session}/inbox`, {
+                headers: current.owned.headers,
+                signal: AbortSignal.timeout(5_000),
+              })
+              expect(response.status).toBe(200)
+              const body: unknown = await response.json()
+              if (!isRecord(body) || !Array.isArray(body.data)) {
+                throw new Error("Inbox response has no data")
+              }
+              return body.data.filter(isRecord)
+            }
+            const awaitQueuedInput = Effect.promise(async () => {
+              const deadline = performance.now() + 5_000
+              let items = await inbox()
+              while (items.length === 0 && performance.now() < deadline) {
+                await Bun.sleep(20)
+                items = await inbox()
+              }
+              expect(items).toHaveLength(1)
+              expect(items[0]).toMatchObject({
+                payload: { text: RESUME_PROMPT },
+                delivery: "queue",
+              })
+            })
+            const beforeResume = records.length
+            yield* Effect.gen(function* () {
+              yield* Effect.promise(async () => {
+                const response = await fetch(`${session}/prompt`, {
+                  method: "POST",
+                  headers: {
+                    ...current.owned.headers,
+                    "Content-Type": "application/json",
+                  },
+                  body: JSON.stringify({ text: OPERATOR_ANSWER }),
+                  signal: AbortSignal.timeout(5_000),
+                })
+                expect(response.status, await response.text()).toBe(200)
+                const deadline = performance.now() + 5_000
+                while (
+                  !current.providerRequests.some((body) =>
+                    body.includes(OPERATOR_ANSWER),
+                  ) &&
+                  performance.now() < deadline
+                ) {
+                  await Bun.sleep(20)
+                }
+                expect(await activeSessions(current.owned)).toContain(sessionId)
+              })
+              const cancelled = yield* Effect.forkChild(resume)
+              yield* awaitQueuedInput
+              yield* Fiber.interrupt(cancelled)
+              expect(yield* Effect.promise(inbox)).toEqual([])
+              expect(
+                yield* Effect.promise(() => activeSessions(current.owned)),
+              ).toContain(sessionId)
+              expect(cleared).toEqual(pending)
+
+              const continued = yield* Effect.forkChild(resume)
+              yield* awaitQueuedInput
+              yield* Effect.sync(current.releaseOperatorReply)
+              expect(yield* Fiber.join(continued)).toEqual({
+                sessionId,
+                assistantText: RESUME_REPLY,
+                precedingAssistantText: "",
+              })
+              expect(pending).toHaveLength(2)
+              expect(cleared).toEqual(pending)
+              const messages = yield* Effect.promise(() =>
+                sessionMessages(current.owned, sessionId),
+              )
+              expect(
+                messages.flatMap((message) => textParts(message.content)),
+              ).toContain(OPERATOR_REPLY)
+              assertStoredOnce(messages, RESUME_PROMPT)
+
+              const delivered = yield* Effect.forkChild(
+                backend.continueTurn({
+                  ...resumeInput,
+                  model: BLOCKED_MODEL,
+                  prompt: "BER-82 interrupt delivered prompt",
+                }),
+              )
+              yield* Effect.promise(async () => {
+                const deadline = performance.now() + 5_000
+                while (
+                  !current.providerRequests.some((body) =>
+                    body.includes("BER-82 interrupt delivered prompt"),
+                  ) &&
+                  performance.now() < deadline
+                ) {
+                  await Bun.sleep(20)
+                }
+                expect(await activeSessions(current.owned)).toContain(sessionId)
+              })
+              yield* Fiber.interrupt(delivered)
+              expect(
+                yield* Effect.promise(() => activeSessions(current.owned)),
+              ).not.toContain(sessionId)
+              expect(pending).toHaveLength(3)
+              expect(cleared).toEqual(pending)
+
+              yield* Effect.promise(async () => {
+                const response = await fetch(session, {
+                  method: "PATCH",
+                  headers: {
+                    ...current.owned.headers,
+                    "Content-Type": "application/json",
+                  },
+                  body: JSON.stringify({
+                    permissions: [
+                      { action: "shell", resource: "*", effect: "ask" },
+                    ],
+                  }),
+                  signal: AbortSignal.timeout(5_000),
+                })
+                expect(response.ok, await response.text()).toBe(true)
+              })
+              expect(
+                yield* backend.continueTurn({
+                  ...resumeInput,
+                  prompt: RESUME_TOOL_PROMPT,
+                }),
+              ).toMatchObject({ assistantText: RESUME_REPLY })
+              expect(records.slice(beforeResume)).toEqual([])
+            }).pipe(Effect.ensuring(Effect.sync(current.releaseOperatorReply)))
+          }),
+        )
+      })
+    },
+    CASE_TIMEOUT_MS,
+  )
+
+  test(
     "prompt-scoped start and continuation export only the submitted reply, retaining background history",
     async () => {
       await exclusive(async () => {
@@ -1129,6 +1343,9 @@ describe("installed OpenCode V2 production CLI contract", () => {
                 const resumed = yield* backend.continueTurn({
                   ...trackedInput,
                   sessionId: started.sessionId,
+                  ...(mode === "standalone"
+                    ? { queueOpenCodePrompt: true }
+                    : {}),
                 })
                 expect(pending.map((target) => target.sessionId)).toEqual([
                   started.sessionId,
