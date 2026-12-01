@@ -2,9 +2,84 @@ import { Effect, Fiber } from "effect"
 import { TestClock } from "effect/testing"
 import {
   makeQueuedPromptClient,
+  reconcileQueuedPrompt,
   runQueuedPrompt,
 } from "../src/lib/queued-prompt.js"
 import { expect, spyOn, test } from "bun:test"
+
+test.each([
+  ["a finished reply", "stop", false, "Resumed successfully"],
+  ["a truncated reply", "length", false, undefined],
+  ["a truncated reply and a later user turn", "length", true, undefined],
+] as const)(
+  "reconciles %s followed by an interrupted idle",
+  async (_scenario, finish, laterUserTurn, expectedReply) => {
+    const sessionId = "ses_interrupted_resume"
+    const promptId = "msg_saved_resume"
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        const { pathname } = new URL(request.url)
+        if (request.method === "GET" && pathname.endsWith("/inbox")) {
+          return Response.json({ data: [] })
+        }
+        if (request.method === "GET" && pathname.endsWith("/active")) {
+          return Response.json({ data: {} })
+        }
+        if (request.method === "GET" && pathname.endsWith("/export")) {
+          return Response.json({
+            data: {
+              info: { id: sessionId },
+              messages: [
+                { type: "user", id: promptId },
+                {
+                  type: "assistant",
+                  finish,
+                  time: { created: 1, completed: 2 },
+                  content: [{ type: "text", text: "Resumed successfully" }],
+                },
+                ...(laterUserTurn
+                  ? [
+                      { type: "user", id: "msg_later" },
+                      {
+                        type: "assistant",
+                        finish: "stop",
+                        time: { created: 3, completed: 4 },
+                        content: [{ type: "text", text: "A different reply" }],
+                      },
+                    ]
+                  : []),
+                { type: "idle", outcome: "interrupted" },
+              ],
+            },
+          })
+        }
+        return new Response(null, { status: 404 })
+      },
+    })
+    try {
+      const client = makeQueuedPromptClient({
+        baseUrl: server.url.origin,
+        cwd: "/tmp",
+      })
+      const result = await Effect.runPromise(
+        reconcileQueuedPrompt(client, sessionId, promptId),
+      )
+      expect(result).toEqual(
+        expectedReply === undefined
+          ? undefined
+          : {
+              sessionId,
+              assistantText: expectedReply,
+              precedingAssistantText: "",
+            },
+      )
+    } finally {
+      await server.stop(true)
+    }
+  },
+)
 
 const queuedResumeFixture = (waitStatus = 204) => {
   const sessionId = "ses_resume_wait"

@@ -1,7 +1,11 @@
 import { Effect, FileSystem } from "effect"
 import { SqlClient } from "effect/sql"
-import { AgentBackend, agentBackendLabel } from "@ready-for-agent/agent-backend"
-import { DbService } from "@ready-for-agent/db-service"
+import {
+  AgentBackend,
+  type AgentTurnResult,
+  agentBackendLabel,
+} from "@ready-for-agent/agent-backend"
+import { DbService, type RepositoryRecord } from "@ready-for-agent/db-service"
 import { resolveForgeIssuePresentation } from "@ready-for-agent/forge-contract"
 import {
   GitHubService,
@@ -362,6 +366,15 @@ const runImplementTurn = (
       ),
     )
 
+    return yield* parseImplementReply(context, worktreePath, result)
+  })
+
+const parseImplementReply = (
+  context: LifecycleStepContext,
+  worktreePath: string,
+  result: AgentTurnResult,
+) =>
+  Effect.gen(function* () {
     if (result.sessionId.trim() === "") {
       return yield* new ImplementOpenCodeError({
         message: `${agentBackendLabel(context.agentBackend)} completed without returning a Session ID`,
@@ -376,6 +389,7 @@ const runImplementTurn = (
       return yield* new ImplementOpenCodeError({
         message: `${agentBackendLabel(context.agentBackend)} reported an invalid decision marker: ${decision.message}`,
         worktreePath,
+        invalidReply: true,
       })
     }
     if (decision._tag === "needed") {
@@ -496,12 +510,13 @@ const implementCiRepairOrigin = (
             observation,
           ]),
     ].join("\n")
-    const outcome = yield* runImplementTurn(
-      context,
-      worktreePath,
-      promptBody,
-      failureMessage,
-    )
+    const outcome = yield* context.recoveredImplementReply === undefined
+      ? runImplementTurn(context, worktreePath, promptBody, failureMessage)
+      : parseImplementReply(
+          context,
+          worktreePath,
+          context.recoveredImplementReply,
+        )
     if (outcome._tag !== "implemented") return outcome
     const marker = parseCiRepairRetryMarker(
       outcome.assistantText,
@@ -513,6 +528,7 @@ const implementCiRepairOrigin = (
         message:
           "A CI retry must name one observed failing run in the only final result line. No retry was sent.",
         worktreePath,
+        invalidReply: true,
       })
     }
     const run = resolveObservedRetryTarget(marker.identity, target.failingRuns)
@@ -523,13 +539,21 @@ const implementCiRepairOrigin = (
             ? "The bounded CI retry was already observed. No second retry was sent."
             : "CI Repair can only retry a listed failing GitHub run. No retry was sent.",
         worktreePath,
+        invalidReply: true,
       })
     }
-    yield* requestCiRepairRetry(
-      context.workItemId,
-      outcome.sessionId,
-      run,
-    ).pipe(Effect.mapError(retryError))
+    const staged = context.stageCiRepairRetry?.({
+      sessionId: outcome.sessionId,
+      runId: run.runId,
+      attempt: run.attempt,
+    })
+    if (!staged) {
+      yield* requestCiRepairRetry(
+        context.workItemId,
+        outcome.sessionId,
+        run,
+      ).pipe(Effect.mapError(retryError))
+    }
     return {
       _tag: "retry_pending" as const,
       sessionId: outcome.sessionId,
@@ -538,21 +562,13 @@ const implementCiRepairOrigin = (
     }
   })
 
-/**
- * Production Implement Lifecycle Step.
- * Starts a fresh OpenCode Session in the Work Item worktree when none exists,
- * or continues the prior Session when `session_id` is already set (Retry after
- * interrupt or failed Build). Fresh start after delete/reset has no session id.
- * A CI Repair Work Item has no Issue: it does not resolve an issue number,
- * notify Linear, or ask the agent to close one.
- */
-export const implement = (context: LifecycleStepContext) =>
+const runIssueImplementTurn = (
+  context: LifecycleStepContext,
+  worktreePath: string,
+  repository: RepositoryRecord,
+  failureMessage: string,
+) =>
   Effect.gen(function* () {
-    const worktreePath = yield* resolveWorktreePath(context)
-    const repository = yield* resolveRepository(context)
-    if (!workItemOriginPolicy(context.origin).implementsFromIssue) {
-      return yield* implementCiRepairOrigin(context, worktreePath, repository)
-    }
     const issueNumber = yield* resolveIssueNumber(context)
     const issueForge = issueOperationsForge(
       context.issueSource,
@@ -624,13 +640,40 @@ export const implement = (context: LifecycleStepContext) =>
       context.issueSource,
       isLinearIssueSource(context.issueSource) ? liveIssue : null,
     )
-    const failureMessage = `${agentBackendLabel(context.agentBackend)} failed to implement the Work Item issue`
-    const outcome = yield* runImplementTurn(
+    return yield* runImplementTurn(
       context,
       worktreePath,
       `${implementationPrompt}\nBefore requesting a rebase for a merged prerequisite, run \`git merge-base --is-ancestor <landed-oid> HEAD\` in this worktree and inspect the changed paths at HEAD. If missing ancestry is the only blocker, write \`Missing prerequisite commit: <full landed OID>\` immediately before the decision marker.`,
       failureMessage,
     )
+  })
+
+/**
+ * Production Implement Lifecycle Step. A fresh Work Item starts a Session,
+ * and a Retry continues the previous Session or consumes its recovered reply.
+ */
+export const implement = (context: LifecycleStepContext) =>
+  Effect.gen(function* () {
+    const worktreePath = yield* resolveWorktreePath(context)
+    if (!workItemOriginPolicy(context.origin).implementsFromIssue) {
+      const repository = yield* resolveRepository(context)
+      return yield* implementCiRepairOrigin(context, worktreePath, repository)
+    }
+    const failureMessage = `${agentBackendLabel(context.agentBackend)} failed to implement the Work Item issue`
+    const outcome = yield* context.recoveredImplementReply === undefined
+      ? Effect.flatMap(resolveRepository(context), (repository) =>
+          runIssueImplementTurn(
+            context,
+            worktreePath,
+            repository,
+            failureMessage,
+          ),
+        )
+      : parseImplementReply(
+          context,
+          worktreePath,
+          context.recoveredImplementReply,
+        )
     if (outcome._tag === "implemented") return outcome.sessionId
     const oid =
       /^Missing prerequisite commit: ([0-9a-f]{40}(?:[0-9a-f]{24})?)$/i.exec(

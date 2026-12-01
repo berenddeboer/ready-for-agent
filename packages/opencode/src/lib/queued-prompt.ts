@@ -96,6 +96,100 @@ const stepsAfterPrompt = (transcript: Transcript, promptId: string) => {
   return transcript.messages.slice(start + 1)
 }
 
+export const reconcileQueuedPrompt = (
+  client: Client,
+  sessionID: string,
+  promptId: string,
+) => {
+  const blocked = (reason: string) =>
+    new AgentBackendConfigError({
+      message: `OpenCode Implement Resume prompt ${promptId} in session ${sessionID}: ${reason}`,
+    })
+  return Effect.gen(function* () {
+    const inbox = yield* api("read the session inbox", (signal) =>
+      client.session.inbox.list({ sessionID }, { signal }),
+    )
+    if (inbox.some((item) => item.id === promptId)) {
+      return yield* blocked("the prompt is still queued.")
+    }
+
+    const history = yield* api("read session history", (signal) =>
+      client.session.export({ sessionID }, { signal }),
+    )
+    if (history.info.id !== sessionID) {
+      return yield* blocked(
+        "the original session history could not be verified.",
+      )
+    }
+    const steps = stepsAfterPrompt(history, promptId)
+    // Queued turns can share one busy period. The next user message bounds
+    // the saved prompt's reply even when there is no idle entry between them.
+    const boundary = steps?.find(
+      (message) => message.type === "idle" || message.type === "user",
+    )
+    // Idle describes the session's busy period; it can be interrupted after
+    // this prompt's terminal reply was already recorded.
+    if (boundary !== undefined) {
+      const reply = parsePromptReply({
+        transcript: history,
+        sessionId: sessionID,
+        submittedMessageId: promptId,
+      })
+      if (reply?.assistantText) return { sessionId: sessionID, ...reply }
+    }
+    // Idle settles the busy period, including any earlier delivered prompt.
+    // Only reply attribution is limited by the next user message.
+    if (steps?.some((message) => message.type === "idle")) return undefined
+
+    if (steps === undefined) {
+      // An absent inbox item could be an unacknowledged POST or a delivery in
+      // progress. Require the durable cancellation of this exact item.
+      const cancelled = yield* api(
+        "read the prompt cancellation history",
+        async (signal) => {
+          let cancelled = false
+          for await (const event of client.session.log(
+            { sessionID, follow: false },
+            { signal },
+          )) {
+            if (event.type === "log.synced") {
+              return event.aggregateID === sessionID && cancelled
+            }
+            if (
+              (event.type === "session.inbox.enqueued" ||
+                event.type === "session.inbox.delivered" ||
+                event.type === "session.inbox.cancelled") &&
+              event.data.sessionID === sessionID &&
+              event.data.inboxID === promptId
+            ) {
+              cancelled = event.type === "session.inbox.cancelled"
+            }
+          }
+          return false
+        },
+      )
+      if (cancelled) return undefined
+    }
+
+    const active = yield* api("read running sessions", (signal) =>
+      client.session.active({ signal }),
+    )
+    if (
+      steps !== undefined &&
+      boundary === undefined &&
+      Object.hasOwn(active, sessionID)
+    ) {
+      return yield* blocked("the turn is still running.")
+    }
+    return yield* blocked("its delivery or stop could not be verified.")
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: "5 seconds",
+      orElse: () => blocked("verification timed out."),
+    }),
+  )
+}
+
 export const runQueuedPrompt = (input: {
   readonly client: Client
   readonly target: AttachedImplementStop
@@ -122,7 +216,7 @@ export const runQueuedPrompt = (input: {
       }
       const stopError = () =>
         new AgentBackendConfigError({
-          message: `Could not confirm queued Implement Resume prompt ${id} stopped in OpenCode session ${sessionID}. Check its inbox and the running turn before retrying Reset.`,
+          message: `Could not confirm queued Implement Resume prompt ${id} stopped in OpenCode session ${sessionID}. Retry can check the original prompt again.`,
         })
       const control = (signal: AbortSignal) => ({
         signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
@@ -130,6 +224,12 @@ export const runQueuedPrompt = (input: {
       const transcript = api("read session history", (signal) =>
         client.session.export({ sessionID }, { signal }),
       )
+      const readReply = (history: Transcript) =>
+        parsePromptReply({
+          transcript: history,
+          sessionId: sessionID,
+          submittedMessageId: id,
+        })
       const wait = Effect.tryPromise({
         try: (signal) => client.session.wait({ sessionID }, { signal }),
         catch: (error) => error,
@@ -170,17 +270,20 @@ export const runQueuedPrompt = (input: {
             return
           }
           if (steps.some((message) => message.type === "idle")) {
-            return
+            return history
           }
           if (steps.some((message) => message.type === "user")) {
             yield* wait
-            return
+            return track?.replyReady === undefined
+              ? undefined
+              : yield* transcript
           }
           if (!allowInterrupt) return yield* stopError()
           yield* api("interrupt the delivered prompt", (signal) =>
             client.session.interrupt({ sessionID }, control(signal)),
           )
           yield* wait
+          return track?.replyReady === undefined ? undefined : yield* transcript
         }).pipe(
           Effect.interruptible,
           Effect.timeoutOrElse({ duration: "10 seconds", orElse: stopError }),
@@ -275,7 +378,13 @@ export const runQueuedPrompt = (input: {
           (Option.isSome(original) &&
             original.value instanceof AgentBackendTimeoutError)
         yield* stop(allowInterrupt).pipe(
-          Effect.andThen(clear),
+          Effect.flatMap((history) =>
+            track?.replyReady !== undefined &&
+            history !== undefined &&
+            readReply(history)?.assistantText
+              ? Effect.void
+              : clear,
+          ),
           Effect.mapError((cleanupError) => {
             if (Option.isNone(original)) return cleanupError
             const message =
@@ -289,14 +398,14 @@ export const runQueuedPrompt = (input: {
         return yield* Effect.failCause(finished.cause)
       }
       const history = finished.value
-      const reply = parsePromptReply({
-        transcript: history,
-        sessionId: sessionID,
-        submittedMessageId: id,
-      })
+      const reply = readReply(history)
       const steps = stepsAfterPrompt(history, id)
       if (steps === undefined) yield* stop(false)
-      yield* clear
+      if (reply?.assistantText && track?.replyReady !== undefined) {
+        track.replyReady(pending)
+      } else {
+        yield* clear
+      }
       if (reply !== undefined) return { sessionId: sessionID, ...reply }
       for (const step of steps ?? []) {
         if (step.type === "user") break

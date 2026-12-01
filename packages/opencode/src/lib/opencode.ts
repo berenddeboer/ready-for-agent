@@ -8,6 +8,7 @@ import {
   AgentBackendMalformedOutputError,
   AgentBackendTimeoutError,
   type AgentTurnResult,
+  type AttachedImplementStop,
   type ContinueTurnInput,
   DEFAULT_STARTUP_TIMEOUT,
   type InspectInput,
@@ -70,6 +71,7 @@ import { parseSessionIdFromLine } from "./parse-session-id.js"
 import { runStoppablePlainPrompt } from "./plain-prompt-stop.js"
 import {
   makeQueuedPromptClient,
+  reconcileQueuedPrompt,
   runQueuedPrompt,
   verifyQueuedPromptStopped,
 } from "./queued-prompt.js"
@@ -501,6 +503,63 @@ export const Opencode = {
           })
         }
 
+        const originalImplementConnection = (input: { readonly cwd: string }) =>
+          implementConnection(input.cwd, false).pipe(
+            Effect.flatMap((connection) =>
+              connection.kind === "attached"
+                ? Effect.succeed(connection)
+                : Effect.fail(
+                    new AgentBackendConfigError({
+                      message: "The original OpenCode server is not available.",
+                    }),
+                  ),
+            ),
+          )
+
+        const requireOriginalImplementServer = (
+          input: AttachedImplementStop,
+          current: AttachedImplementStop,
+        ) =>
+          current.serverKey === input.serverKey
+            ? Effect.void
+            : Effect.fail(
+                new AgentBackendConfigError({
+                  message: `OpenCode session ${input.sessionId} belongs to a different server process.`,
+                }),
+              )
+
+        const originalQueuedPromptClient = (
+          input: AttachedImplementStop & { readonly cwd: string },
+        ) =>
+          Effect.gen(function* () {
+            const connection = yield* originalImplementConnection(input)
+            const client = queuedPromptClient(input.cwd, connection)
+            const current = yield* identifyQueuedImplementTarget({
+              sessionId: input.sessionId,
+              serverUrl: connection.url,
+              local: connection.local,
+              client,
+              ...(dedicated === undefined
+                ? {}
+                : { expectedPid: dedicated.pid }),
+            })
+            yield* requireOriginalImplementServer(input, current)
+            return client
+          })
+
+        const reconcileQueuedImplementStop: NonNullable<
+          AgentBackend["Service"]["reconcileQueuedImplementStop"]
+        > = (input) =>
+          originalQueuedPromptClient(input).pipe(
+            Effect.flatMap((client) =>
+              reconcileQueuedPrompt(
+                client,
+                input.sessionId,
+                input.queuedPromptId,
+              ),
+            ),
+          )
+
         const verifyImplementStopped = (
           input: PendingImplementStop & { readonly cwd: string },
         ) =>
@@ -508,53 +567,25 @@ export const Opencode = {
             if ("invocation" in input) {
               return yield* stopRecordedInvocation(input.invocation)
             }
-            if (
-              input.queuedPromptId === undefined &&
-              localImplementServerExited(input.localPid)
-            ) {
-              return
-            }
-            const connection = yield* implementConnection(input.cwd, false)
-            if (connection.kind !== "attached") {
-              return yield* new AgentBackendConfigError({
-                message: "The original OpenCode server is not available.",
-              })
-            }
-            const capture = captureAt(input.cwd, connection.env, connection.url)
-            const identity = {
-              sessionId: input.sessionId,
-              serverUrl: connection.url,
-              local: connection.local,
-            }
-            const client =
-              input.queuedPromptId === undefined
-                ? undefined
-                : queuedPromptClient(input.cwd, connection)
-            const current = yield* client === undefined
-              ? identifyImplementTarget({
-                  ...identity,
-                  capture,
-                  ownedServer: dedicated,
-                })
-              : identifyQueuedImplementTarget({
-                  ...identity,
-                  client,
-                  ...(dedicated === undefined
-                    ? {}
-                    : { expectedPid: dedicated.pid }),
-                })
-            if (current.serverKey !== input.serverKey) {
-              return yield* new AgentBackendConfigError({
-                message: `OpenCode session ${input.sessionId} belongs to a different server process.`,
-              })
-            }
-            if (input.queuedPromptId !== undefined && client !== undefined) {
+            if (input.queuedPromptId !== undefined) {
+              const client = yield* originalQueuedPromptClient(input)
               return yield* verifyQueuedPromptStopped(
                 client,
                 input.sessionId,
                 input.queuedPromptId,
               )
             }
+            if (localImplementServerExited(input.localPid)) return
+            const connection = yield* originalImplementConnection(input)
+            const capture = captureAt(input.cwd, connection.env, connection.url)
+            const current = yield* identifyImplementTarget({
+              sessionId: input.sessionId,
+              serverUrl: connection.url,
+              local: connection.local,
+              capture,
+              ownedServer: dedicated,
+            })
+            yield* requireOriginalImplementServer(input, current)
             yield* verifyImplementIdle(input.sessionId, capture)
           })
 
@@ -1048,6 +1079,7 @@ export const Opencode = {
         return AgentBackend.of({
           inspect,
           verifyImplementStopped,
+          reconcileQueuedImplementStop,
           startTurn: Effect.fn("Opencode.startTurn")((input: StartTurnInput) =>
             runTurn(input),
           ),
