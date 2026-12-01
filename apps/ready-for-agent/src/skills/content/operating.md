@@ -38,6 +38,16 @@ ready-for-agent retry <repo> --all-retryable
 
 Retry is rejected while the Work Item is paused, except an otherwise-retryable idle Needs Human handoff: explicit `--issue` / `--work-item` / UI Retry then clears Pause and continues. `--all-retryable` still skips paused Work Items. Other paused Work Items need Start first.
 
+## Resume a Needs Human handoff (MCP or GraphQL)
+
+Use `status` to find the Work Item and read its `decisionRequest`. When `canResume` is true, call MCP `resume` with `workItemId` and optionally `answer`, or send:
+
+```json
+{"query":"mutation($id:ID!,$answer:String){ resumeWorkItem(workItemId:$id,answer:$answer){ id state status } }","variables":{"id":"wi-...","answer":"Keep the current defaults."}}
+```
+
+Supply the operator's answer to include it in the resume prompt in the existing session. Omit `answer` if the session already has the context it needs. To confirm selected Spec waivers, use the `specWaiver` argument or the Harness UI.
+
 ## Pause and Start (GraphQL)
 
 No CLI verbs. They hold and release a Work Item without destroying anything. Pause does not interrupt a step that is already running.
@@ -98,6 +108,7 @@ Inside tmux, Jump starts your interactive shell in the Work Item worktree, lets 
 | `implementNow` | yes | no | One issue |
 | `retry --issue` / `--work-item` | maybe | yes | Keeps worktree |
 | `retry --all-retryable` | maybe, many | yes | Budget-capped fan-out |
+| `resume` / `resumeWorkItem` | maybe | no | Continues the existing session |
 | Pause / Start | no | yes | GraphQL |
 | `jump` | no | n/a | Usage: destructive — takes over the terminal |
 | Reset | no | **no** | See `recovery` |

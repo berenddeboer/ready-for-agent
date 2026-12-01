@@ -329,6 +329,11 @@ describe("implement", () => {
       },
       { name: "uncontended", reply: ["Implemented the agreed change."] },
       {
+        name: "an answer supplied with Resume",
+        answer: "Use the smaller scope.\n  Include the migration.",
+        reply: ["Implemented the agreed change."],
+      },
+      {
         name: "mixed harness markers",
         operatorReply,
         reply: [request, "READY_FOR_AGENT_RESULT: PROCESSED", marker],
@@ -366,7 +371,7 @@ describe("implement", () => {
         reply: [request, marker],
         outcome: "decision_needed",
       },
-    ])("$name", ({ operatorReply, reply, toolStepText, outcome }) =>
+    ])("$name", ({ operatorReply, reply, toolStepText, outcome, answer }) =>
       withQueuedOpenCodeReplay(
         {
           sessionId,
@@ -381,6 +386,7 @@ describe("implement", () => {
               const context = baseContext(cwd, {
                 repositoryId: repository.id,
                 sessionId,
+                ...(answer === undefined ? {} : { resumeAnswer: answer }),
               })
               yield* seedWorkItem(context.workItemId, repository.id)
               const sql = yield* SqlClient.SqlClient
@@ -413,6 +419,13 @@ describe("implement", () => {
           }
           expect(prompts).toHaveLength(1)
           expect(prompts[0]).toContain(originalRequest)
+          if (answer === undefined) {
+            expect(prompts[0]).not.toContain("<resume_answer>")
+          } else {
+            expect(prompts[0]).toContain(
+              `<resume_answer>${answer}</resume_answer>`,
+            )
+          }
         },
       ),
     )

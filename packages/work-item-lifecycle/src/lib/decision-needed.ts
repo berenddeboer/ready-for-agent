@@ -5,6 +5,7 @@ import {
   type StepRunReasonCode,
 } from "@ready-for-agent/lifecycle-model"
 import { resultNameFromLine } from "./result-line.js"
+import { promptUserContentSection } from "./sanitize-prompt-user-content.js"
 
 /** Exact machine marker. Preceding nonblank text is the decision request. */
 export const DECISION_NEEDED_MARKER = "DECISION_NEEDED"
@@ -160,6 +161,13 @@ export const decisionResumePromptSection = (request: string): string =>
     "After you apply the decision, finish the interrupted implementation and run appropriate verification. The harness runs a fresh review before publication; an earlier clean review does not authorize newly changed code.",
     decisionNeededPromptSection(),
   ].join("\n")
+
+export const resumeAnswerPromptSections = (answer: string | undefined) =>
+  answer === undefined
+    ? []
+    : [
+        `The operator supplied this answer with Resume:\n${promptUserContentSection("resume_answer", answer)}`,
+      ]
 
 export const isDecisionNeededReason = (
   reasonCode: string | null | undefined,

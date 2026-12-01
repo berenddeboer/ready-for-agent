@@ -467,6 +467,27 @@ export async function handleOperatorMcp(request: Request, api: GraphqlApi) {
   )
 
   server.registerTool(
+    "resume",
+    {
+      description:
+        "Resume an eligible Needs Human handoff in the existing agent session. Use status to find a Work Item with canResume and read its decision request. Include an operator answer when needed.",
+      outputSchema: operatorResults.resume,
+      annotations: { ...write, destructiveHint: false },
+      inputSchema: z.strictObject({
+        workItemId,
+        answer: z.string().optional().describe("Answer for the resume prompt"),
+      }),
+    },
+    (args) =>
+      result(async () => {
+        const { resumeWorkItem: workItem } = await client.mutation({
+          resumeWorkItem: { __args: args, ...itemStatus },
+        })
+        return { workItem }
+      }),
+  )
+
+  server.registerTool(
     "retry",
     {
       description:

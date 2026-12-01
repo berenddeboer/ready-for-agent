@@ -8,6 +8,7 @@ import {
   forgeDisplayName,
   resolveAgentTurnForgeAuth,
 } from "./agent-turn-forge-auth.js"
+import { resumeAnswerPromptSections } from "./decision-needed.js"
 import type { LifecycleStepContext } from "./lifecycle-steps.js"
 import {
   decodeWorkItemAutoMergeOverride,
@@ -134,8 +135,8 @@ export const mergeAssessmentResumePromptSection = (
       ? "The earlier handoff did not retain a separate reason text. Use the operator's clarification in this session."
       : `The recorded handoff was:\n${recordedReason.trim()}`
   return [
-    "The operator resumed this merge assessment after clarifying the earlier handoff in this session.",
-    "Reconcile that clarification with the recorded handoff, then decide again. Do not treat the clarification itself as permission to merge.",
+    "The operator resumed this merge assessment.",
+    "Reconcile any clarification supplied with Resume or in the session with the recorded handoff, then decide again. Do not treat the clarification itself as permission to merge.",
     recorded,
     "Interactive session messages are not merge authorization. A previous READY_FOR_AGENT_RESULT line, including CLANKER_MERGE, does not count. Only the final result line of this managed turn is read.",
     "Do not merge the pull request. An approved decision still goes through the harness merge path, including current-head checks, conflicts, the repository CI gate, the effective Merge Policy, and Forge merge requirements.",
@@ -208,6 +209,7 @@ export const decidePrMerge = (context: LifecycleStepContext) =>
           ]
     const prompt = [
       ...continuation,
+      ...resumeAnswerPromptSections(context.resumeAnswer),
       "Assess whether this pull request is low enough risk for an automated agent (clanker) to merge, or whether a human must merge it.",
       "Base the decision on risk: blast radius, security or auth changes, data migrations, irreversible operations, ambiguous requirements, incomplete verification, or anything that needs human judgment.",
       "Inspect the PR and its checks if needed. Do not merge the pull request.",

@@ -20,7 +20,10 @@ import {
 import { STEP_RUN_REASON } from "@ready-for-agent/lifecycle-model"
 import { LinearService } from "@ready-for-agent/linear-service"
 import { refreshSpecValidationCheckout } from "./create-worktree.js"
-import { SpecWaiverOption } from "./decision-needed.js"
+import {
+  SpecWaiverOption,
+  resumeAnswerPromptSections,
+} from "./decision-needed.js"
 import { LifecycleStepFailedError } from "./errors.js"
 import type { LifecycleStepContext } from "./lifecycle-steps.js"
 import { persistSessionIdMidRun } from "./persist-agent-session.js"
@@ -507,6 +510,7 @@ const prompt = (
   currentSpec: SpecBaseline,
   commit: string,
   priorDecision: string | null,
+  resumeAnswer: string | undefined,
   previousEvidence: string | null,
   conversations: readonly Conversation[],
 ) =>
@@ -526,8 +530,9 @@ const prompt = (
     ...(priorDecision === null
       ? []
       : [
-          "The operator explicitly resumed validation. A requirement listed in confirmedWaivers already has a Harness decision and needs no session reply. For other decisions, use the operator's explicit answer in the session, not an assistant message, a tracker account name, or Resume itself as approval. If the answer is missing or still ambiguous and would change the verdict, ask again. Continue validation only; do not implement anything.",
+          "The operator explicitly resumed validation. A requirement listed in confirmedWaivers already has a Harness decision and needs no separate answer. For other decisions, use the operator's explicit answer supplied with Resume or in the session, not an assistant message, a tracker account name, or Resume itself as approval. If the answer is missing or still ambiguous and would change the verdict, ask again. Continue validation only; do not implement anything.",
         ]),
+    ...resumeAnswerPromptSections(resumeAnswer),
     `End your reply with ${findingsMarker} on its own line and then one JSON payload. Do not use code fences or add text after the payload.`,
     'For Decision Needed use {"kind":"decision_needed","question":"concrete question with options","evidence":["supporting observation or citation"],"findings":[...independent findings]}.',
     'Use one entry per requirement: {"requirementId":"unique-lowercase-kebab-case-id","requirement":"plain requirement statement","environment":"local|deployed|other","status":"met|unmet|unverified","evidence":[{"kind":"delivery|defect|unavailable|human-access|closure|disclaimer|unshipped-experiment","environment":"local|deployed|other","detail":"exact target, method, and observed result, or what prevented observation"}]}. Use human-access only for a concrete check requiring human-held access and unavailable for other unobserved results. Give every defect and human-access observation a distinct descriptive "gapId" (lowercase kebab case); reuse that ID on its task. A known defect can coexist with an unverified overall requirement.',
@@ -1086,8 +1091,7 @@ export const validateSpec = (
     if (currentSpec === undefined) return { kind: "waiting" as const }
     const backend = yield* AgentBackend
     const db = yield* DbService
-    // The answer lives in the durable validator session; read the handoff
-    // from the ledger, not from an in-memory Resume request or worker slot.
+    // Read the handoff from the ledger even when Resume supplied an answer.
     const [handoff] = yield* sql.unsafe<{ reason_message: string | null }>(
       `SELECT reason_message FROM step_run
        WHERE work_item_id = ? AND step = 'validate_spec'
@@ -1140,6 +1144,7 @@ export const validateSpec = (
         currentSpec,
         evaluatedCommit,
         priorDecision,
+        context.resumeAnswer,
         context.completionSummary ?? input.previousEvidence ?? null,
         conversations,
       ),
@@ -1188,7 +1193,7 @@ export const validateSpec = (
         "Evidence:",
         ...evidence.map((detail) => `- ${detail}`),
         `Spec: ${input.spec.url}`,
-        "For a waiver, explicitly confirm the requirement in the Harness. For another decision, answer in the validator session, then choose Resume.",
+        "For a waiver, explicitly confirm the requirement in the Harness. For another decision, supply the answer with Resume or answer in the validator session before resuming.",
       ].join("\n\n")
     const sameClosure = Effect.gen(function* () {
       const confirmed = yield* observeSpecBeforeTurn(

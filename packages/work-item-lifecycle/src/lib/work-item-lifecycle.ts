@@ -608,6 +608,7 @@ type WorkItemRow = {
   readonly publication_title: string | null
   readonly publication_body: string | null
   readonly session_id: string | null
+  readonly resume_answer: string | null
   readonly pending_implement_stop: string | null
   readonly failure_code: string | null
   readonly failure_message: string | null
@@ -1149,8 +1150,8 @@ const WORK_ITEM_SELECT_COLUMNS = `id, repository_id, origin, ci_repair_default_b
                    pending_autonomous_retry,
                    holds_worker_slot,
                    pause_before_step, worktree_path, starting_commit_oid, completion_summary,
-                    publication_title, publication_body, session_id, pending_implement_stop,
-                   pull_request_number, failure_code,
+                     publication_title, publication_body, session_id, pending_implement_stop,
+                    resume_answer, pull_request_number, failure_code,
                     failure_message, check_start_anchor_at, check_start_anchor_head_sha,
                     check_start_observed_head_sha, check_start_observed_head_at,
                     check_start_last_observed_is_draft,
@@ -1667,12 +1668,14 @@ export interface WorkItemLifecycleShape {
    * Continue an eligible Needs Human handoff in the existing session. A
    * Decision needed handoff returns to Implement or Validate Spec. A Decide
    * PR Merge handoff returns to Decide PR Merge. Only a Spec Validation
-   * handoff accepts explicit requirement waiver confirmations. Plain Resume
-   * is idempotent while a resumed Step Run is in progress.
+   * handoff accepts explicit requirement waiver confirmations. An optional
+   * answer is included in the continuation prompt. Repeating a Resume
+   * without waiver confirmation does not replace the original inputs.
    */
   readonly resume: (
     workItemId: string,
     specWaiver?: SpecWaiverConfirmation,
+    answer?: string,
   ) => Effect.Effect<WorkItemRecord, ResumeError>
   readonly pause: (
     workItemId: string,
@@ -5245,6 +5248,14 @@ export const makeWorkItemLifecycleLive = (
                   ],
                 )
 
+                // Clear only on success so failed or deferred attempts retain the answer.
+                if (workItem.resume_answer !== null) {
+                  yield* sql.unsafe(
+                    "UPDATE work_item SET resume_answer = NULL WHERE id = ?",
+                    [workItem.id],
+                  )
+                }
+
                 yield* closeOpenProviderRecovery(
                   sql,
                   workItem.id,
@@ -7073,6 +7084,9 @@ export const makeWorkItemLifecycleLive = (
                 publicationTitle: workItem.publication_title,
                 publicationBody: workItem.publication_body,
                 sessionId: workItem.session_id,
+                ...(workItem.resume_answer === null
+                  ? {}
+                  : { resumeAnswer: workItem.resume_answer }),
                 autoMergeOverride:
                   workItem.auto_merge_override === null ||
                   workItem.auto_merge_override === undefined
@@ -9929,6 +9943,7 @@ export const makeWorkItemLifecycleLive = (
       const resumeInto = (
         workItemId: string,
         step: "implement" | "decide_pr_merge" | "validate_spec",
+        answer: string | undefined,
         specWaiver?: SpecWaiverConfirmation,
       ) =>
         Effect.gen(function* () {
@@ -10016,6 +10031,7 @@ export const makeWorkItemLifecycleLive = (
                          state_ready_at = ?,
                          failure_code = NULL,
                          failure_message = NULL,
+                         resume_answer = ?,
                          paused = 0,
                          updated_at = ?
                       WHERE id = ? AND state = 'needs_human'
@@ -10027,6 +10043,7 @@ export const makeWorkItemLifecycleLive = (
                     [
                       step,
                       now,
+                      answer ?? null,
                       now,
                       workItemId,
                       step,
@@ -10120,6 +10137,7 @@ export const makeWorkItemLifecycleLive = (
       const resume = Effect.fn("WorkItemLifecycle.resume")(function* (
         workItemId: string,
         specWaiver?: SpecWaiverConfirmation,
+        answer?: string,
       ) {
         const current = yield* getWorkItem(workItemId)
         const decisionRun = [...current.stepRuns]
@@ -10202,7 +10220,7 @@ export const makeWorkItemLifecycleLive = (
           return current
         }
         if (mergeHandoff) {
-          return yield* resumeInto(workItemId, "decide_pr_merge")
+          return yield* resumeInto(workItemId, "decide_pr_merge", answer)
         }
         if (
           !parkedForDecision ||
@@ -10217,6 +10235,7 @@ export const makeWorkItemLifecycleLive = (
         return yield* resumeInto(
           workItemId,
           decisionTarget ?? "implement",
+          answer,
           specWaiver,
         )
       })

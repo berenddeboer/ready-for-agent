@@ -248,7 +248,7 @@ it.each([
     let failRead = false
     let turns = 0
     let continuations = 0
-    let operatorAnswer: string | undefined
+    const operatorAnswer = "Keep the approved local and deployed requirements."
     const parentComments = new Map<string, string>()
     let commentAttempts = 0
     const recordComment = <E>(marker: string, body: string, error: E) =>
@@ -615,8 +615,8 @@ it.each([
               expect(turn.prompt).toContain(
                 "MET — local MCP accepts initialize",
               )
-              expect(operatorAnswer).toBe(
-                "Keep the approved local and deployed requirements.",
+              expect(turn.prompt).toContain(
+                `<resume_answer>${operatorAnswer}</resume_answer>`,
               )
               const findings = yield* Effect.all([
                 probe("local"),
@@ -1307,9 +1307,6 @@ it.each([
             ).toHaveLength(3)
           }).pipe(Effect.provide(layers())),
         )
-        // The answer is entered in the existing agent session, independent of
-        // the Harness DB connection. Polling or answering is not Resume.
-        operatorAnswer = "Keep the approved local and deployed requirements."
         hierarchy = [reopened]
         await Effect.runPromise(
           Effect.gen(function* () {
@@ -1317,7 +1314,11 @@ it.each([
             expect((yield* lifecycle.getWorkItem(saved.id)).state).toBe(
               "needs_human",
             )
-            const resumed = yield* lifecycle.resume(saved.id)
+            const resumed = yield* lifecycle.resume(
+              saved.id,
+              undefined,
+              operatorAnswer,
+            )
             expect(resumed.state).toBe("validate_spec")
             yield* runNext(saved.id, "validate_spec")
             const held = yield* lifecycle.resume(saved.id)
