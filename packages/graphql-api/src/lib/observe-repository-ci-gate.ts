@@ -1,6 +1,7 @@
 import { Clock, Effect, Result } from "effect"
 import { ulid } from "ulidx"
 import {
+  type CiFailureIncidentDefinitionRecord,
   type CiFailureIncidentRecord,
   type CiGateDefinitionObservationRecord,
   type CiGateDefinitionRecord,
@@ -12,6 +13,7 @@ import {
 import {
   CI_GATE_OBSERVATION_PAGE_SIZE,
   type CiGateDefinitionObservation,
+  type CiGateFailedJobEvidence,
   type CiGateHistoryBound,
   type CiGateObservation,
   type CiGateObservedRun,
@@ -256,6 +258,10 @@ const copyIncident = (
   ...patch,
   definitions: patch.definitions ?? incident.definitions,
 })
+
+type OriginalFailedJob = CiGateFailedJobEvidence & {
+  readonly definitionIdentity: string
+}
 
 const wakeMergeHoldsIfGateNotClosed = (
   repositoryId: string,
@@ -588,6 +594,11 @@ const observeRepositoryCiGateBody = Effect.fn("observeRepositoryCiGate.body")(
     const commitProgress = Effect.fn("commitCiGateDefinitionProgress")(
       function* (progress: {
         readonly observations: readonly CiGateDefinitionObservationRecord[]
+        readonly originalFailedJob?: OriginalFailedJob
+        readonly failedRun?: {
+          readonly identity: string
+          readonly run: CiGateObservedRun
+        }
         readonly sameObservationFailures: readonly {
           readonly identity: string
           readonly run: CiGateObservedRun
@@ -618,6 +629,12 @@ const observeRepositoryCiGateBody = Effect.fn("observeRepositoryCiGate.body")(
           previous: snapshot,
           observations: progress.observations,
           removedIdentities,
+          ...(progress.originalFailedJob === undefined
+            ? {}
+            : { originalFailedJob: progress.originalFailedJob }),
+          ...(progress.failedRun === undefined
+            ? {}
+            : { failedRun: progress.failedRun }),
           sameObservationFailures: progress.sameObservationFailures,
           recoveryIfCleared,
           previousStatus,
@@ -664,6 +681,15 @@ const observeRepositoryCiGateBody = Effect.fn("observeRepositoryCiGate.body")(
       const prior = snapshot.observations.find(
         (observation) => observation.identity === definition.identity,
       )
+      const original =
+        input.repository.forge === "github"
+          ? snapshot.activeIncident?.definitions.find(
+              (entry) =>
+                entry.identity === definition.identity &&
+                (entry.firstFailedJobName == null ||
+                  entry.firstFailedJobHtmlUrl == null),
+            )
+          : undefined
       const lastRunIdentities: { [definitionIdentity: string]: string } = {}
       if (
         prior?.lastRunIdentity !== null &&
@@ -679,6 +705,13 @@ const observeRepositoryCiGateBody = Effect.fn("observeRepositoryCiGate.body")(
             {
               definitionIdentities: [definition.identity],
               lastRunIdentities,
+              ...(original?.firstFailedRunIdentity == null
+                ? {}
+                : {
+                    originalFailedRunIdentities: {
+                      [definition.identity]: original.firstFailedRunIdentity,
+                    },
+                  }),
               scope: { kind: "latest" },
             },
             { origin: input.origin },
@@ -780,6 +813,22 @@ const observeRepositoryCiGateBody = Effect.fn("observeRepositoryCiGate.body")(
       const stored = withHistoricalCoverage(applied.observation, coverage)
       yield* commitProgress({
         observations: replaceObservation(stored),
+        ...(result.kind === "observed" && result.originalFailedJob !== undefined
+          ? {
+              originalFailedJob: {
+                ...result.originalFailedJob,
+                definitionIdentity: definition.identity,
+              },
+            }
+          : {}),
+        ...(applied.latestDecisive?.kind === "failure"
+          ? {
+              failedRun: {
+                identity: definition.identity,
+                run: applied.latestDecisive.run,
+              },
+            }
+          : {}),
         sameObservationFailures:
           applied.sameObservationResolvedFailure === null
             ? []
@@ -900,6 +949,14 @@ const observeRepositoryCiGateBody = Effect.fn("observeRepositoryCiGate.body")(
           observations: replaceObservation(
             withHistoricalCoverage(applied.observation, nextCoverage),
           ),
+          ...(applied.latestDecisive?.kind === "failure"
+            ? {
+                failedRun: {
+                  identity: definition.identity,
+                  run: applied.latestDecisive.run,
+                },
+              }
+            : {}),
           sameObservationFailures:
             applied.sameObservationResolvedFailure === null
               ? []
@@ -938,6 +995,11 @@ const commitWithIncidents = Effect.fn("commitCiGateIncidents")(
     readonly previous: CiGateSnapshotRecord
     readonly observations: readonly CiGateDefinitionObservationRecord[]
     readonly removedIdentities: readonly string[]
+    readonly originalFailedJob?: OriginalFailedJob
+    readonly failedRun?: {
+      readonly identity: string
+      readonly run: CiGateObservedRun
+    }
     readonly sameObservationFailures: readonly {
       readonly identity: string
       readonly run: CiGateObservedRun
@@ -956,6 +1018,35 @@ const commitWithIncidents = Effect.fn("commitCiGateIncidents")(
     const incidentsToUpsert: CiFailureIncidentRecord[] = []
     const repositoryId = input.repository.id
 
+    const enrichOriginalJob = (entry: CiFailureIncidentDefinitionRecord) => {
+      const evidence = input.originalFailedJob
+      const failedRun = input.failedRun
+      const job =
+        evidence?.definitionIdentity === entry.identity &&
+        evidence.runIdentity === entry.firstFailedRunIdentity
+          ? evidence.job
+          : failedRun?.identity === entry.identity &&
+              failedRun.run.runIdentity === entry.firstFailedRunIdentity
+            ? failedRun.run.failedJob
+            : undefined
+      if (
+        job === undefined ||
+        (entry.firstFailedJobName != null &&
+          job.name != null &&
+          entry.firstFailedJobName !== job.name) ||
+        (entry.firstFailedJobHtmlUrl != null &&
+          job.htmlUrl != null &&
+          entry.firstFailedJobHtmlUrl !== job.htmlUrl)
+      ) {
+        return entry
+      }
+      return {
+        ...entry,
+        firstFailedJobName: entry.firstFailedJobName ?? job.name,
+        firstFailedJobHtmlUrl: entry.firstFailedJobHtmlUrl ?? job.htmlUrl,
+      }
+    }
+
     const definitionEntries = (identities: readonly string[]) =>
       identities.map((identity) => {
         const selected = input.definitions.find(
@@ -967,6 +1058,12 @@ const commitWithIncidents = Effect.fn("commitCiGateIncidents")(
         const failure = input.sameObservationFailures.find(
           (entry) => entry.identity === identity,
         )
+        const failedJob =
+          failure?.run.failedJob ??
+          (input.failedRun?.identity === identity &&
+          input.failedRun.run.runIdentity === observation?.latchedRunIdentity
+            ? input.failedRun.run.failedJob
+            : undefined)
         return {
           identity,
           displayLabel: selected?.displayLabel ?? identity,
@@ -980,6 +1077,8 @@ const commitWithIncidents = Effect.fn("commitCiGateIncidents")(
             observation?.latchedRunHtmlUrl ??
             observation?.lastRunHtmlUrl ??
             null,
+          firstFailedJobName: failedJob?.name ?? null,
+          firstFailedJobHtmlUrl: failedJob?.htmlUrl ?? null,
           joinedAt: input.observedAt,
         }
       })
@@ -1032,7 +1131,9 @@ const commitWithIncidents = Effect.fn("commitCiGateIncidents")(
           copyIncident(input.previous.activeIncident, {
             summary: `CI Gate closed: ${labelsFor(latchedIdentities, input.definitions)} failed.`,
             definitions: [
-              ...input.previous.activeIncident.definitions,
+              ...input.previous.activeIncident.definitions.map(
+                enrichOriginalJob,
+              ),
               ...definitionEntries(joined),
             ],
           }),
@@ -1060,6 +1161,8 @@ const commitWithIncidents = Effect.fn("commitCiGateIncidents")(
           resolvedAt: input.observedAt,
           recoveryReason: input.recoveryIfCleared,
           summary: reasonSummary[input.recoveryIfCleared],
+          definitions:
+            input.previous.activeIncident.definitions.map(enrichOriginalJob),
         }),
       )
     } else if (

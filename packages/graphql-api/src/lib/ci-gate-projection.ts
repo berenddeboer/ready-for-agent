@@ -63,13 +63,6 @@ const observationDiagnostic = (
     return observation.observationError
   }
   if (
-    observation.coverageDiagnostic !== null &&
-    observation.coverageDiagnostic !== undefined &&
-    observation.coverageDiagnostic !== ""
-  ) {
-    return observation.coverageDiagnostic
-  }
-  if (
     observation.lastRunIdentity === null &&
     observation.lastRawStatus === null &&
     observation.lastRawConclusion === null
@@ -77,23 +70,6 @@ const observationDiagnostic = (
     return notObservedDiagnostic
   }
   return null
-}
-
-const sameObservedRun = (
-  left: string | null,
-  right: string | null,
-): boolean => {
-  if (left === null || right === null || left === "" || right === "") {
-    return false
-  }
-  if (left === right) {
-    return true
-  }
-  const runId = (identity: string): string => {
-    const separator = identity.indexOf(":")
-    return separator === -1 ? identity : identity.slice(0, separator)
-  }
-  return runId(left) === runId(right)
 }
 
 /**
@@ -105,10 +81,8 @@ const failingRunDetectedAt = (
   observation: CiGateDefinitionObservationRecord,
 ): string | null => {
   if (
-    !sameObservedRun(
-      observation.latchedRunIdentity,
-      observation.lastRunIdentity,
-    )
+    !observation.latchedRunIdentity ||
+    observation.latchedRunIdentity !== observation.lastRunIdentity
   ) {
     return null
   }
@@ -192,6 +166,8 @@ export const projectCiFailureIncident = (
         displayLabel: entry.displayLabel || selected.displayLabel,
         runIdentity: entry.firstFailedRunIdentity,
         htmlUrl: entry.firstFailedRunHtmlUrl,
+        failedJobName: entry.firstFailedJobName ?? null,
+        failedJobHtmlUrl: entry.firstFailedJobHtmlUrl ?? null,
       }
     }),
   }
@@ -267,6 +243,7 @@ export const projectRepositoryCiGate = (input: {
           failingRun: null,
           observedAt: null,
           diagnostic: notObservedDiagnostic,
+          coverageDiagnostic: null,
         }
       }
       return {
@@ -279,6 +256,7 @@ export const projectRepositoryCiGate = (input: {
         failingRun: toGraphqlFailingRun(observation),
         observedAt: observation.lastObservedAt?.toISOString() ?? null,
         diagnostic: observationDiagnostic(observation),
+        coverageDiagnostic: observation.coverageDiagnostic ?? null,
       }
     }),
     activeIncident: projectCiFailureIncident(

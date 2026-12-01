@@ -549,7 +549,17 @@ describe("GitHub CI Gate observation", () => {
             { id: 1, name: "lint", status: "completed", conclusion: "success" },
             {
               id: 2,
+              run_attempt: 2,
+              name: "test from another attempt",
+              status: "completed",
+              conclusion: "failure",
+            },
+            {
+              id: 3,
+              run_attempt: 1,
               name: "test",
+              html_url:
+                "https://github.com/acme/widgets/actions/runs/700/job/3",
               status: "completed",
               conclusion: "failure",
             },
@@ -586,6 +596,10 @@ describe("GitHub CI Gate observation", () => {
     expect(definition.runs[0]?.rawStatus).toBe("in_progress")
     expect(definition.runs[0]?.rawConclusion).toBeNull()
     expect(definition.runs[0]?.earlyJobFailure).toBe(true)
+    expect(definition.runs[0]?.failedJob).toEqual({
+      name: "test",
+      htmlUrl: "https://github.com/acme/widgets/actions/runs/700/job/3",
+    })
     expect(requested).toContain("/repos/acme/widgets/actions/runs/700/jobs")
   })
 
@@ -901,22 +915,39 @@ describe("GitHub CI Gate observation", () => {
     ).toBe(true)
   })
 
-  it("does not wait on job requests for older runs when the newest run already failed", async () => {
+  it("reads job details from the completed failure's exact attempt, skipping older pending runs", async () => {
     const requested: string[] = []
+    const jobPages: string[] = []
+    const jobsPath = "/repos/acme/widgets/actions/runs/900/attempts/2/jobs"
+    const jobUrl = "https://github.com/acme/widgets/actions/runs/900/job/42"
     const service = makeGitHubServiceFromToken("token", async (input) => {
       const url = new URL(String(input))
       requested.push(url.pathname)
       if (isRepoUrl(url)) {
         return jsonResponse(repoPayload)
       }
-      if (url.pathname.includes("/jobs")) {
-        throw new Error("completed failure waited on a jobs request")
+      if (url.pathname === jobsPath) {
+        const page = url.searchParams.get("page") ?? ""
+        jobPages.push(page)
+        if (page === "1") {
+          return jsonResponse({
+            total_count: 101,
+            jobs: Array.from({ length: 100 }, () => ({
+              conclusion: "success",
+            })),
+          })
+        }
+        return jsonResponse({
+          total_count: 101,
+          jobs: [{ name: "Tests", html_url: jobUrl, conclusion: "failure" }],
+        })
       }
       return jsonResponse({
         total_count: 2,
         workflow_runs: [
           workflowRunPayload({
             id: 900,
+            runAttempt: 2,
             event: "push",
             status: "completed",
             conclusion: "failure",
@@ -941,12 +972,21 @@ describe("GitHub CI Gate observation", () => {
     expect(definition?.kind).toBe("observed")
     if (definition?.kind === "observed") {
       expect(definition.runs[0]?.rawConclusion).toBe("failure")
+      expect(definition.runs[0]?.failedJob).toEqual({
+        name: "Tests",
+        htmlUrl: jobUrl,
+      })
+      expect(definition.runs[0]?.earlyJobFailure).toBeUndefined()
       expect(definition.runs[1]?.earlyJobFailure).not.toBe(true)
     }
-    expect(requested.some((path) => path.includes("/jobs"))).toBe(false)
+    expect(requested.filter((path) => path.endsWith("/jobs"))).toEqual([
+      jobsPath,
+      jobsPath,
+    ])
+    expect(jobPages).toEqual(["1", "2"])
   })
 
-  it("keeps completed runs when early-job inspection fails", async () => {
+  it("keeps the completed failure when job inspection is unavailable", async () => {
     const service = makeGitHubServiceFromToken("token", async (input) => {
       const url = new URL(String(input))
       if (isRepoUrl(url)) {
@@ -987,5 +1027,57 @@ describe("GitHub CI Gate observation", () => {
     }
     expect(definition.runs[0]?.earlyJobFailure).not.toBe(true)
     expect(definition.runs[1]?.rawConclusion).toBe("failure")
+    expect(definition.runs[1]?.failedJob).toBeUndefined()
+  })
+
+  it("returns original job metadata without adding the old attempt to the gate observation", async () => {
+    const originalJob = {
+      name: "Original tests",
+      htmlUrl: "https://github.com/acme/widgets/actions/runs/800/job/42",
+    }
+    const service = makeGitHubServiceFromToken("token", async (input) => {
+      const url = new URL(String(input))
+      if (isRepoUrl(url)) return jsonResponse(repoPayload)
+      if (url.pathname.endsWith("/runs/800/attempts/1/jobs")) {
+        return jsonResponse({
+          jobs: [
+            {
+              name: originalJob.name,
+              html_url: originalJob.htmlUrl,
+              conclusion: "failure",
+            },
+          ],
+        })
+      }
+      if (url.pathname.endsWith("/jobs")) {
+        return new Response("unavailable", { status: 503 })
+      }
+      return jsonResponse({
+        total_count: 1,
+        workflow_runs: [
+          workflowRunPayload({
+            id: 900,
+            event: "push",
+            status: "completed",
+            conclusion: "failure",
+          }),
+        ],
+      })
+    })
+    const observation = await Effect.runPromise(
+      service.observeCiGate(repository, {
+        definitionIdentities: ["161335"],
+        lastRunIdentities: { "161335": "800:1" },
+        originalFailedRunIdentities: { "161335": "800:1" },
+      }),
+    )
+    const definition = observation.observations[0]
+    if (definition?.kind !== "observed")
+      throw new Error("Expected an observation")
+    expect(definition.runs.map((run) => run.runIdentity)).toEqual(["900:1"])
+    expect(definition.originalFailedJob).toEqual({
+      runIdentity: "800:1",
+      job: originalJob,
+    })
   })
 })

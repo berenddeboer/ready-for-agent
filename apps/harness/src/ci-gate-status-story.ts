@@ -28,6 +28,16 @@ type CiGateStoryIncidentRun = {
   readonly displayLabel: string
   readonly runIdentity: string | null
   readonly htmlUrl: string | null
+  readonly failedJobName?: string | null
+  readonly failedJobHtmlUrl?: string | null
+}
+
+type CiGateFailedJobsRetry = {
+  readonly runId: string
+  readonly originalAttempt: number
+  readonly phase: string
+  readonly replacementAttempt?: number | null
+  readonly waitingForOriginalRun: boolean
 }
 
 export type CiGateStoryIncident = {
@@ -46,14 +56,17 @@ export type CiGateStoryInput = {
   readonly definitions: readonly {
     readonly identity: string
     readonly displayLabel: string
+    readonly kind?: string
     readonly failureLatched: boolean
     readonly diagnostic: string | null
+    readonly coverageDiagnostic?: string | null
     readonly latestRun: CiGateStoryRun | null
     readonly failingRun: CiGateStoryFailingRun | null
   }[]
   readonly activeIncident: {
     readonly id: string
     readonly openedAt: string
+    readonly failedRuns?: readonly CiGateStoryIncidentRun[]
   } | null
   readonly incidentHistory: readonly CiGateStoryIncident[]
   readonly activeRepair: {
@@ -61,24 +74,18 @@ export type CiGateStoryInput = {
     readonly stateLabel: string
     readonly statusLabel: string
     readonly htmlUrl: string | null
+    readonly retry?: CiGateFailedJobsRetry | null
   } | null
   readonly canStartCiRepair: boolean
 }
 
 type RecoveryPace = "queued" | "running"
 
-type CiGateStoryLink =
-  | {
-      readonly role: "Failing CI" | "Repair run" | "Recovery verification"
-      readonly definitionLabel: string | null
-      readonly htmlUrl: string | null
-    }
-  | {
-      readonly role: "CI rerun"
-      readonly definitionLabel: string | null
-      readonly htmlUrl: string | null
-      readonly pace: RecoveryPace
-    }
+type CiGateStoryLink = {
+  readonly label: string
+  readonly htmlUrl: string | null
+  readonly status?: string | undefined
+}
 
 type CiGateHistoryEntry = {
   readonly id: string
@@ -100,13 +107,14 @@ export type CiGateStatusStoryView =
       readonly repair:
         | {
             readonly kind: "in_progress"
-            readonly stateLabel: string
-            readonly statusLabel: string
+            readonly explanation: string
             readonly htmlUrl: string | null
+            readonly retryRun: CiGateStoryLink | null
           }
         | { readonly kind: "can_start" }
         | { readonly kind: "none" }
-      readonly runs: readonly CiGateStoryLink[]
+      readonly failures: readonly CiGateStoryLink[]
+      readonly recoveryRuns: readonly CiGateStoryLink[]
       readonly notes: readonly string[]
       readonly currentIncident: {
         readonly id: string
@@ -151,6 +159,52 @@ const joinLabels = (labels: readonly string[]): string => {
 
 const branchPhrase = (branch: string | null): string =>
   hasText(branch) ? ` on ${branch}` : ""
+
+const githubRunIdentity = /^(\d+):([1-9]\d*)$/
+const githubRunUrl =
+  /^(https:\/\/github\.com\/[^/]+\/[^/]+\/actions\/runs\/(\d+))(?:\/attempts\/([1-9]\d*))?\/?$/
+
+// The unqualified GitHub run page follows the most recent attempt.
+const githubAttemptUrl = (
+  htmlUrl: string | null | undefined,
+  runIdentity: string | null | undefined,
+): string | null => {
+  const identity = githubRunIdentity.exec(runIdentity ?? "")
+  const url = githubRunUrl.exec(htmlUrl ?? "")
+  if (identity === null || url === null || identity[1] !== url[2]) {
+    return null
+  }
+  return `${url[1]}/attempts/${identity[2]}`
+}
+
+const attemptUrl = (
+  htmlUrl: string | null | undefined,
+  runIdentity: string | null | undefined,
+): string | null => {
+  if (!hasText(htmlUrl)) return null
+  const githubUrl = githubRunUrl.exec(htmlUrl)
+  if (githubUrl === null) return htmlUrl
+  if (githubRunIdentity.test(runIdentity ?? "")) {
+    return githubAttemptUrl(htmlUrl, runIdentity)
+  }
+  return githubUrl[3] === undefined ? null : htmlUrl
+}
+
+const githubAttemptLabel = (
+  run:
+    | { readonly runIdentity: string | null; readonly htmlUrl: string | null }
+    | null
+    | undefined,
+  definitionKind: string | undefined,
+): string => {
+  if (definitionKind !== "workflow" && !githubRunUrl.test(run?.htmlUrl ?? "")) {
+    return ""
+  }
+  const attempt =
+    githubRunIdentity.exec(run?.runIdentity ?? "")?.[2] ??
+    githubRunUrl.exec(run?.htmlUrl ?? "")?.[3]
+  return attempt === undefined ? "" : ` · attempt ${attempt}`
+}
 
 const parseTime = (iso: string | null): number | null => {
   if (!hasText(iso)) {
@@ -242,6 +296,78 @@ const recoveryPace = (rawStatus: string | null): RecoveryPace | null => {
   return null
 }
 
+const pendingRunStatus = (rawStatus: string | null): string | undefined => {
+  const pace = recoveryPace(rawStatus)
+  if (pace === "running") return "in progress"
+  if (pace === "queued") return "queued"
+  return hasText(rawStatus) ? rawStatus.replaceAll("_", " ") : undefined
+}
+
+const describeFailedJobsRetry = (
+  input: CiGateStoryInput,
+  retry: CiGateFailedJobsRetry,
+): {
+  readonly explanation: string
+  readonly retryRun: CiGateStoryLink | null
+} => {
+  const attempt = retry.replacementAttempt
+  if (attempt == null) {
+    if (retry.phase === "accepted") {
+      return {
+        explanation:
+          "GitHub accepted the failed-jobs retry. The repair is checking which attempt to track.",
+        retryRun: null,
+      }
+    }
+    if (retry.phase === "submitted") {
+      return {
+        explanation: "Checking whether GitHub started the failed-jobs retry.",
+        retryRun: null,
+      }
+    }
+    return {
+      explanation: retry.waitingForOriginalRun
+        ? "Waiting for the remaining jobs to finish before retrying failed jobs."
+        : "Checking whether the failed jobs can be retried.",
+      retryRun: null,
+    }
+  }
+
+  const identity = `${retry.runId}:${attempt}`
+  const latest = input.definitions.find(
+    ({ latestRun }) => latestRun?.runIdentity === identity,
+  )?.latestRun
+  const source =
+    input.activeIncident?.failedRuns?.find(
+      (run) =>
+        hasText(run.htmlUrl) &&
+        hasText(run.runIdentity) &&
+        runIdFromIdentity(run.runIdentity) === retry.runId,
+    ) ??
+    input.definitions.find(
+      ({ failingRun }) =>
+        hasText(failingRun?.runIdentity) &&
+        runIdFromIdentity(failingRun.runIdentity) === retry.runId,
+    )?.failingRun
+  const status =
+    latest != null && classifyLatest(latest) === "pending"
+      ? pendingRunStatus(latest.rawStatus)
+      : undefined
+  return {
+    explanation:
+      retry.phase === "accepted"
+        ? `GitHub accepted the failed-jobs retry. Waiting for the result of attempt ${attempt}.`
+        : `Waiting for the result of GitHub replacement attempt ${attempt}.`,
+    retryRun: {
+      label: `${retry.phase === "accepted" ? "Failed-jobs retry" : "Replacement run"} · attempt ${attempt}`,
+      htmlUrl:
+        githubAttemptUrl(latest?.htmlUrl, identity) ??
+        githubAttemptUrl(source?.htmlUrl, identity),
+      status,
+    },
+  }
+}
+
 const pendingRerunPace = (
   failing: CiGateStoryFailingRun | null,
   latest: CiGateStoryRun,
@@ -253,6 +379,31 @@ const pendingRerunPace = (
     return null
   }
   return recoveryPace(latest.rawStatus)
+}
+
+// GitHub's attempt numbers identify a rerun even when an older observation
+// has no order key. Use this only for display, without changing repair availability.
+const githubRerunPaceWithoutOrder = (
+  failing: CiGateStoryFailingRun | null,
+  latest: CiGateStoryRun,
+  definitionKind: string | undefined,
+): RecoveryPace | null => {
+  if (
+    (hasText(failing?.orderKey) && hasText(latest.orderKey)) ||
+    (definitionKind !== "workflow" &&
+      !githubRunUrl.test(latest.htmlUrl ?? "")) ||
+    classifyLatest(latest) !== "pending"
+  ) {
+    return null
+  }
+  const original = githubRunIdentity.exec(failing?.runIdentity ?? "")
+  const observed = githubRunIdentity.exec(latest.runIdentity)
+  return original !== null &&
+    observed !== null &&
+    original[1] === observed[1] &&
+    Number(observed[2]) > Number(original[2])
+    ? recoveryPace(latest.rawStatus)
+    : null
 }
 
 const uniformRecoveryPace = (
@@ -364,8 +515,11 @@ export const presentCiGateStory = (
 
   const where = branchPhrase(input.defaultBranch)
   const outstanding: string[] = []
+  const explainedRecovery = new Set<string>()
   const notes: string[] = []
-  const runs: CiGateStoryLink[] = []
+  const failures: CiGateStoryLink[] = []
+  const recoveryRuns: CiGateStoryLink[] = []
+  const activeRetry = input.activeRepair?.retry
   const pendingReruns: {
     readonly identity: string
     readonly label: string
@@ -382,13 +536,49 @@ export const presentCiGateStory = (
     const label = hasText(definition.displayLabel)
       ? definition.displayLabel
       : definition.identity
-    if (definition.failureLatched) {
-      const failing = definition.failingRun
-      runs.push({
-        role: "Failing CI",
-        definitionLabel: label,
-        htmlUrl: hasText(failing?.htmlUrl) ? failing.htmlUrl : null,
+    const originalFailure = input.activeIncident?.failedRuns?.find(
+      (run) => run.definitionIdentity === definition.identity,
+    )
+    if (
+      input.status === "CLOSED" &&
+      (definition.failureLatched || originalFailure !== undefined)
+    ) {
+      const failing = originalFailure ?? definition.failingRun
+      const latch = definition.failingRun
+      // A newer latch is not evidence about the incident's original attempt.
+      const matchingLatchUrl =
+        hasText(originalFailure?.runIdentity) &&
+        originalFailure.runIdentity === latch?.runIdentity
+          ? latch.htmlUrl
+          : null
+      const htmlUrl =
+        attemptUrl(failing?.htmlUrl, failing?.runIdentity) ??
+        attemptUrl(matchingLatchUrl, failing?.runIdentity)
+      const attemptLabel = githubAttemptLabel(
+        { runIdentity: failing?.runIdentity ?? null, htmlUrl },
+        definition.kind,
+      )
+      failures.push({
+        label: `Failing CI · ${label}${where}${attemptLabel}`,
+        htmlUrl,
       })
+      if (
+        hasText(originalFailure?.failedJobName) ||
+        hasText(originalFailure?.failedJobHtmlUrl)
+      ) {
+        failures.push({
+          label: `Failed job · ${hasText(originalFailure.failedJobName) ? originalFailure.failedJobName : label}`,
+          htmlUrl: hasText(originalFailure.failedJobHtmlUrl)
+            ? originalFailure.failedJobHtmlUrl
+            : null,
+        })
+      }
+    }
+
+    if (hasText(definition.coverageDiagnostic)) {
+      notes.push(
+        `CI history coverage · ${label}: ${definition.coverageDiagnostic}`,
+      )
     }
 
     if (
@@ -401,7 +591,20 @@ export const presentCiGateStory = (
     }
 
     const latest = definition.latestRun
-    if (latest === null || !hasText(latest.runIdentity)) {
+    if (latest === null) {
+      continue
+    }
+    if (!hasText(latest.runIdentity)) {
+      const status =
+        pendingRunStatus(latest.rawConclusion) ??
+        pendingRunStatus(latest.rawStatus)
+      if (
+        input.status === "CLOSED" &&
+        definition.failureLatched &&
+        status !== undefined
+      ) {
+        notes.push(`Latest observed CI · ${label}${where}: ${status}`)
+      }
       continue
     }
     const failingIdentity = definition.failingRun?.runIdentity
@@ -420,16 +623,46 @@ export const presentCiGateStory = (
           label,
           pace,
         })
-        runs.push({
-          role: "CI rerun",
-          definitionLabel: label,
-          htmlUrl: hasText(latest.htmlUrl) ? latest.htmlUrl : null,
-          pace,
+      }
+      const observedPace =
+        pace ??
+        (input.status === "CLOSED"
+          ? githubRerunPaceWithoutOrder(
+              definition.failingRun,
+              latest,
+              definition.kind,
+            )
+          : null)
+      if (observedPace !== null) {
+        const isTrackedRetry =
+          activeRetry?.replacementAttempt != null &&
+          `${activeRetry.runId}:${activeRetry.replacementAttempt}` ===
+            latest.runIdentity
+        const status = observedPace === "running" ? "in progress" : "queued"
+        recoveryRuns.push({
+          label: isTrackedRetry
+            ? `Recovery verification · ${label}${where}${githubAttemptLabel(latest, definition.kind)}`
+            : `CI rerun · ${status} · ${label}${githubAttemptLabel(latest, definition.kind)}`,
+          htmlUrl: attemptUrl(latest.htmlUrl, latest.runIdentity),
+          status: isTrackedRetry ? status : undefined,
+        })
+      } else if (
+        input.status === "CLOSED" &&
+        latest.runIdentity === failingIdentity &&
+        hasText(originalFailure?.runIdentity) &&
+        originalFailure.runIdentity !== latest.runIdentity &&
+        classifyLatest(latest) === "failure"
+      ) {
+        recoveryRuns.push({
+          label: `Latest CI run · ${label}${where}${githubAttemptLabel(latest, definition.kind)}`,
+          htmlUrl: attemptUrl(latest.htmlUrl, latest.runIdentity),
+          status: latest.earlyJobFailure ? "job failed" : "failed",
         })
       } else if (
         definition.failureLatched &&
         classifyLatest(latest) === "success"
       ) {
+        explainedRecovery.add(definition.identity)
         outstanding.push(
           `A successful result was recorded for the latched failure on ${label}, but that failure has not cleared.`,
         )
@@ -437,17 +670,27 @@ export const presentCiGateStory = (
       continue
     }
 
-    if (!definition.failureLatched || input.status !== "CLOSED") {
+    if (input.status !== "CLOSED") {
       continue
     }
 
     const kind = classifyLatest(latest)
+    if (
+      !definition.failureLatched &&
+      (originalFailure === undefined || kind !== "success")
+    ) {
+      continue
+    }
     const newerLatch = latchIsNewer(definition.failingRun, latest)
     const olderThanIncident = predatesIncident(
       latest,
       input.activeIncident?.openedAt,
     )
-    if (kind === "success" && (newerLatch === true || olderThanIncident)) {
+    if (
+      kind === "success" &&
+      definition.failureLatched &&
+      (newerLatch === true || olderThanIncident)
+    ) {
       earlierRuns.push({
         label,
         htmlUrl: latest.htmlUrl,
@@ -457,24 +700,29 @@ export const presentCiGateStory = (
       continue
     }
     if (kind === "success") {
-      outstanding.push(
-        `A successful run was observed on ${label}, but it has not cleared the latched failure. The gate stays closed until recovery is confirmed.`,
-      )
-      runs.push({
-        role: "Recovery verification",
-        definitionLabel: label,
-        htmlUrl: latest.htmlUrl,
+      if (definition.failureLatched) {
+        explainedRecovery.add(definition.identity)
+        outstanding.push(
+          `A successful run was observed on ${label}, but it has not cleared the latched failure. The gate stays closed until recovery is confirmed.`,
+        )
+      }
+      recoveryRuns.push({
+        label: `Recovery verification · ${label}${where}${githubAttemptLabel(latest, definition.kind)}`,
+        htmlUrl: attemptUrl(latest.htmlUrl, latest.runIdentity),
+        status: "succeeded",
       })
       continue
     }
-    if (kind === "pending" && newerLatch !== true) {
-      outstanding.push(
-        `Recovery verification is still in progress on ${label}. The gate stays closed until that run succeeds.`,
-      )
-      runs.push({
-        role: "Recovery verification",
-        definitionLabel: label,
-        htmlUrl: latest.htmlUrl,
+    if (
+      kind === "pending" &&
+      (newerLatch === false || (newerLatch === null && !olderThanIncident))
+    ) {
+      explainedRecovery.add(definition.identity)
+      outstanding.push(`Waiting for ${label}${where} to finish successfully.`)
+      recoveryRuns.push({
+        label: `Recovery verification · ${label}${where}${githubAttemptLabel(latest, definition.kind)}`,
+        htmlUrl: attemptUrl(latest.htmlUrl, latest.runIdentity),
+        status: pendingRunStatus(latest.rawStatus),
       })
     }
   }
@@ -498,7 +746,7 @@ export const presentCiGateStory = (
         label: hasText(run.displayLabel)
           ? `Failing CI · ${run.displayLabel}`
           : "Failing CI",
-        htmlUrl: run.htmlUrl,
+        htmlUrl: attemptUrl(run.htmlUrl, run.runIdentity),
       })),
       ...earlierRuns.flatMap((run) => {
         if (run.at === null || !incidentWindowContains(incident, run.at)) {
@@ -529,17 +777,18 @@ export const presentCiGateStory = (
   const recoveringIdentities = new Set(
     pendingReruns.map((rerun) => rerun.identity),
   )
-  const stillFailedLabels = input.definitions
-    .filter(
-      (definition) =>
-        definition.failureLatched &&
-        !recoveringIdentities.has(definition.identity),
-    )
-    .map((definition) =>
-      hasText(definition.displayLabel)
-        ? definition.displayLabel
-        : definition.identity,
-    )
+  const stillFailed = input.definitions.filter(
+    (definition) =>
+      definition.failureLatched &&
+      !recoveringIdentities.has(definition.identity),
+  )
+  const definitionLabel = (
+    definition: CiGateStoryInput["definitions"][number],
+  ) =>
+    hasText(definition.displayLabel)
+      ? definition.displayLabel
+      : definition.identity
+  const stillFailedLabels = stillFailed.map(definitionLabel)
   const allLatchedRecovering =
     pendingReruns.length > 0 && stillFailedLabels.length === 0
   const recoveryExplanation = (): string => {
@@ -548,17 +797,26 @@ export const presentCiGateStory = (
       ? namedRecoveryMessage(pendingReruns)
       : uniformRecoveryMessage(pace)
   }
-  const closedFailure = `${joinLabels(stillFailedLabels)} failed${where}. ${
-    outstanding.length > 0
-      ? outstanding.join(" ")
-      : "The gate remains closed until recovery is confirmed."
-  }`
+  const waitingForSuccess = `Waiting for a newer successful CI result${where}.`
+  const unexplainedFailures = stillFailed
+    .filter(({ identity }) => !explainedRecovery.has(identity))
+    .map(definitionLabel)
+  if (outstanding.length > 0 && unexplainedFailures.length > 0) {
+    outstanding.push(
+      `Also waiting for a newer successful result from ${joinLabels(unexplainedFailures)}${where}.`,
+    )
+  }
+  const closedFailure = `${
+    stillFailedLabels.length > 0
+      ? `${joinLabels(stillFailedLabels)} failed${where}. `
+      : ""
+  }${outstanding.length > 0 ? outstanding.join(" ") : waitingForSuccess}`
 
   let explanation: string
   switch (input.status) {
     case "CLOSED":
       explanation = allLatchedRecovering
-        ? recoveryExplanation()
+        ? `${recoveryExplanation()} ${waitingForSuccess}`
         : pendingReruns.length > 0
           ? `${namedRecoveryMessage(pendingReruns)} ${closedFailure}`
           : closedFailure
@@ -568,19 +826,26 @@ export const presentCiGateStory = (
         (definition) =>
           !definition.failureLatched && hasText(definition.diagnostic),
       )
+      const unresolvedCoverage = input.definitions.some(
+        (definition) =>
+          hasText(definition.coverageDiagnostic) &&
+          (definition.latestRun === null ||
+            classifyLatest(definition.latestRun) !== "success"),
+      )
       explanation =
-        unobserved.length === 0
+        unobserved.length === 0 && !unresolvedCoverage
           ? `Default-branch CI is healthy${where}.`
-          : `No failing run has been recorded${where}. ${unobserved
-              .map(
+          : [
+              `No failing run has been recorded${where}.`,
+              ...unobserved.map(
                 (definition) =>
                   `${
                     hasText(definition.displayLabel)
                       ? definition.displayLabel
                       : definition.identity
                   }: ${definition.diagnostic}`,
-              )
-              .join(" ")}`
+              ),
+            ].join(" ")
       break
     }
     case "DEGRADED":
@@ -590,8 +855,17 @@ export const presentCiGateStory = (
       break
   }
 
-  const failureDetectedAt = input.definitions.find((definition) =>
-    hasText(definition.failingRun?.detectedAt),
+  const failureDetectedAt = input.definitions.find(
+    ({ identity, failingRun }) => {
+      if (!hasText(failingRun?.detectedAt)) return false
+      const original = input.activeIncident?.failedRuns?.find(
+        (run) => run.definitionIdentity === identity,
+      )
+      return (
+        !hasText(original?.runIdentity) ||
+        original.runIdentity === failingRun.runIdentity
+      )
+    },
   )?.failingRun?.detectedAt
   const closed = input.status === "CLOSED"
   const incidentOpenedAt =
@@ -614,8 +888,19 @@ export const presentCiGateStory = (
         : ({ kind: "none" } as const)
       : {
           kind: "in_progress" as const,
-          stateLabel: input.activeRepair.stateLabel,
-          statusLabel: input.activeRepair.statusLabel,
+          ...(activeRetry == null
+            ? {
+                explanation: [
+                  input.activeRepair.stateLabel === "Build"
+                    ? "Repair work"
+                    : input.activeRepair.stateLabel,
+                  input.activeRepair.statusLabel,
+                ]
+                  .filter(hasText)
+                  .join(" · "),
+                retryRun: null,
+              }
+            : describeFailedJobsRetry(input, activeRetry)),
           htmlUrl: input.activeRepair.htmlUrl,
         }
 
@@ -624,7 +909,8 @@ export const presentCiGateStory = (
     headline: statusHeadline(input.status),
     explanation,
     repair,
-    runs,
+    failures,
+    recoveryRuns,
     notes,
     currentIncident,
     failureDetectedAt: hasText(failureDetectedAt) ? failureDetectedAt : null,

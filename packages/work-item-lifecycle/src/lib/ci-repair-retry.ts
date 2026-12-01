@@ -40,6 +40,41 @@ const Request = Schema.Struct({
 type Request = typeof Request.Type
 const decodeRequest = Schema.decodeUnknownOption(Schema.fromJsonString(Request))
 
+export const ciRepairRetryProgress = (
+  raw: string | null | undefined,
+  stepRuns: readonly StepRunRecord[],
+) => {
+  if (raw == null) return null
+  const request = Option.getOrNull(decodeRequest(raw))
+  if (request === null || request.phase.kind === "observed") return null
+  // The exact-run poll can see a replacement that is absent from the
+  // default-branch snapshot. Its completed Step Run records the attempt.
+  const adopted = new RegExp(
+    `^Adopted replacement attempt ([1-9]\\d*) of GitHub run ${request.runId}; waiting for it to finish\\.$`,
+  )
+  let replacementAttempt: number | null = null
+  if (
+    request.phase.kind !== "waiting" ||
+    request.phase.originalRunFinished !== false
+  ) {
+    for (let index = stepRuns.length - 1; index >= 0; index -= 1) {
+      const run = stepRuns[index]
+      if (run?.step !== "implement" || run.reasonMessage === null) continue
+      const attempt = Number(adopted.exec(run.reasonMessage)?.[1])
+      if (Number.isSafeInteger(attempt) && attempt > request.attempt) {
+        replacementAttempt = attempt
+        break
+      }
+    }
+  }
+  return {
+    runId: request.runId,
+    attempt: request.attempt,
+    phase: request.phase.kind,
+    replacementAttempt,
+  }
+}
+
 const encodeRequest = ({ runId, attempt, requestedAt, phase }: Request) =>
   JSON.stringify({ runId, attempt, requestedAt, phase })
 

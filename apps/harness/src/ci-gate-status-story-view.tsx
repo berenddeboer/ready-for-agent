@@ -53,42 +53,26 @@ const RelativeTime = ({
   )
 }
 
-const runLinkRole = (
-  run: Extract<CiGateStatusStoryView, { kind: "status" }>["runs"][number],
-): string => {
-  if (run.role !== "CI rerun") {
-    return run.role
-  }
-  return run.pace === "running" ? "CI rerun · in progress" : "CI rerun · queued"
-}
-
 const RunLink = ({
-  role,
-  definitionLabel,
+  label,
   htmlUrl,
+  status,
 }: {
-  readonly role: string
-  readonly definitionLabel: string | null
+  readonly label: string
   readonly htmlUrl: string | null
-}) => {
-  const name =
-    definitionLabel === null || definitionLabel === ""
-      ? role
-      : `${role} · ${definitionLabel}`
-  if (htmlUrl === null || htmlUrl === "") {
-    return (
-      <span className={ui.dialogFieldHint}>{name}: run link unavailable</span>
-    )
-  }
-  return (
-    <span className={ui.dialogFieldHint}>
-      {name}:{" "}
+  readonly status?: string | undefined
+}) => (
+  <span className={ui.dialogFieldHint}>
+    {htmlUrl === null || htmlUrl === "" ? (
+      label
+    ) : (
       <a href={htmlUrl} rel="noreferrer" target="_blank">
-        View run
+        {label}
       </a>
-    </span>
-  )
-}
+    )}
+    {status === undefined ? null : ` · ${status}`}
+  </span>
+)
 
 const HistoryList = ({
   view,
@@ -126,8 +110,7 @@ const HistoryList = ({
           {incident.runs.map((run) => (
             <RunLink
               key={`${incident.id}-${run.label}-${run.htmlUrl ?? "none"}`}
-              role={run.label}
-              definitionLabel={null}
+              label={run.label}
               htmlUrl={run.htmlUrl}
             />
           ))}
@@ -135,20 +118,13 @@ const HistoryList = ({
       ))}
       {view.earlierRuns.map((run) => (
         <div key={`${run.label}-${run.htmlUrl ?? "none"}`}>
-          <span className={ui.dialogFieldHint}>{run.label}</span>
+          <RunLink label={run.label} htmlUrl={run.htmlUrl} />
           {run.occurredAt === null ? null : (
             <span className={ui.dialogFieldHint}>
               <ExactTime iso={run.occurredAt}>
                 {formatIncidentDate(run.occurredAt)}
               </ExactTime>
             </span>
-          )}
-          {run.htmlUrl === null ? (
-            <span className={ui.dialogFieldHint}>run link unavailable</span>
-          ) : (
-            <a href={run.htmlUrl} rel="noreferrer" target="_blank">
-              View run
-            </a>
           )}
         </div>
       ))}
@@ -180,24 +156,20 @@ export function CiGateStatusStory({
         data-testid="ci-gate-repair"
       >
         <strong>Repair in progress</strong>
-        <span className={ui.dialogFieldHint}>
-          {view.repair.stateLabel}
-          {view.repair.statusLabel === ""
-            ? ""
-            : ` · ${view.repair.statusLabel}`}
-        </span>
-        {view.repair.htmlUrl === null ? (
-          <span className={ui.dialogFieldHint}>
-            Repair run link unavailable
-          </span>
-        ) : (
+        {view.repair.explanation === "" ? null : (
+          <span className={ui.dialogFieldHint}>{view.repair.explanation}</span>
+        )}
+        {view.repair.retryRun === null ? null : (
+          <RunLink {...view.repair.retryRun} />
+        )}
+        {view.repair.htmlUrl === null || view.repair.htmlUrl === "" ? null : (
           <a
             href={view.repair.htmlUrl}
             rel="noreferrer"
             target="_blank"
             data-testid="ci-repair-view"
           >
-            View repair
+            View repair pull request
           </a>
         )}
       </span>
@@ -241,19 +213,17 @@ export function CiGateStatusStory({
           )}
         </span>
       )}
+      {view.failures.map((run) => (
+        <RunLink key={`${run.label}-${run.htmlUrl ?? "none"}`} {...run} />
+      ))}
       {repair}
+      {view.recoveryRuns.map((run) => (
+        <RunLink key={`${run.label}-${run.htmlUrl ?? "none"}`} {...run} />
+      ))}
       {view.notes.map((note) => (
         <span key={note} className={ui.dialogFieldHint}>
           {note}
         </span>
-      ))}
-      {view.runs.map((run) => (
-        <RunLink
-          key={`${runLinkRole(run)}-${run.definitionLabel ?? "run"}-${run.htmlUrl ?? "none"}`}
-          role={runLinkRole(run)}
-          definitionLabel={run.definitionLabel}
-          htmlUrl={run.htmlUrl}
-        />
       ))}
       <RelativeTime
         label="Last checked"

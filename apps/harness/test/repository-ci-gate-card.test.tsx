@@ -140,13 +140,13 @@ describe("Repository CI Gate presentation", () => {
     const html = renderCard(ciGate, { onStartRepair: () => undefined })
     expect(html).toContain("CI Gate · Closed")
     expect(html).toContain(
-      "CI failed on trunk. The gate remains closed until recovery is confirmed.",
+      "CI failed on trunk. Waiting for a newer successful CI result on trunk.",
     )
     expect(html).toContain("Start CI Repair")
     expect(html).toContain('data-testid="ci-repair-action"')
     expect(html).not.toContain("View repair")
     expect(html).toContain("Failing CI · CI")
-    expect(html).toContain(`href="${failingUrl}"`)
+    expect(html).toContain(`href="${failingUrl}/attempts/1"`)
     expect(html).toContain("Failure detected")
     expect(html).toContain("14 minutes ago")
     expect(html).toContain(`title="${FAILURE_DETECTED}"`)
@@ -237,7 +237,7 @@ describe("Repository CI Gate presentation", () => {
     for (const html of [card, settings]) {
       expect(html).toContain("CI Gate · Closed")
       expect(html).toContain(
-        "CI failed on trunk. The gate remains closed until recovery is confirmed.",
+        "CI failed on trunk. Waiting for a newer successful CI result on trunk.",
       )
       expect(html).toContain("Repair in progress")
       expect(html).toContain("Implement · Running")
@@ -246,7 +246,7 @@ describe("Repository CI Gate presentation", () => {
       expect(html).not.toContain("Start CI Repair")
       expect(html).not.toContain('data-testid="ci-repair-action"')
       expect(html).toContain("Failing CI · CI")
-      expect(html).toContain(`href="${failingUrl}"`)
+      expect(html).toContain(`href="${failingUrl}/attempts/1"`)
       expect(html).not.toContain("CI · success")
       expect(html).toContain("Current incident")
       expect(html).toContain("Incident opened:")
@@ -308,9 +308,9 @@ describe("Repository CI Gate presentation", () => {
         ],
       }),
     )
-    expect(html).toContain("Recovery verification is still in progress on CI")
+    expect(html).toContain("Waiting for CI on trunk to finish successfully.")
     expect(html).toContain("Recovery verification · CI")
-    expect(html).toContain(`href="${verificationUrl}"`)
+    expect(html).toContain(`href="${verificationUrl}/attempts/1"`)
     expect(html).toContain("Failing CI · CI")
     expect(html).toContain("Current incident")
     expect(html).toContain("Incident opened:")
@@ -444,35 +444,116 @@ describe("Repository CI Gate presentation", () => {
     expect(html).not.toContain("Last resolved")
   })
 
-  test("a missing failing-run link is stated and not invented", () => {
+  test.each([
+    { runIdentity: "900:1", htmlUrl: null },
+    {
+      runIdentity: "900",
+      htmlUrl: "https://github.com/acme/widgets/actions/runs/900",
+    },
+  ])(
+    "omits a failing-run link without a stable destination ($runIdentity)",
+    ({ runIdentity, htmlUrl }) => {
+      const html = renderCard(
+        story({
+          status: "CLOSED",
+          observedAt: null,
+          defaultBranch: null,
+          definitions: [
+            {
+              identity: "ci.yml",
+              displayLabel: "CI",
+              failureLatched: true,
+              diagnostic: null,
+              failingRun: {
+                runIdentity,
+                htmlUrl,
+                orderKey: null,
+                detectedAt: null,
+              },
+              latestRun: null,
+            },
+          ],
+        }),
+      )
+      expect(html).toContain("Failing CI · CI")
+      expect(html).not.toContain("run link unavailable")
+      expect(html).toContain("Failure time unavailable")
+      expect(html).toContain("Last checked: not yet")
+      expect(html).not.toContain("href=")
+      expect(html).not.toContain("1970")
+    },
+  )
+
+  test("preserves a failing-run link that already identifies the GitHub attempt", () => {
+    const htmlUrl =
+      "https://github.com/acme/widgets/actions/runs/900/attempts/1"
+    const workflow = latchedWorkflow({
+      identity: "ci.yml",
+      displayLabel: "CI",
+      latestStatus: "completed",
+      latestConclusion: "failure",
+    })
     const html = renderCard(
       story({
         status: "CLOSED",
-        observedAt: null,
-        defaultBranch: null,
-        definitions: [
-          {
-            identity: "ci.yml",
-            displayLabel: "CI",
-            failureLatched: true,
-            diagnostic: null,
-            failingRun: {
-              runIdentity: "900:1",
-              htmlUrl: null,
-              orderKey: null,
-              detectedAt: null,
+        definitions: [workflow],
+        activeIncident: {
+          id: "cfi-open",
+          openedAt: FAILURE_DETECTED,
+          failedRuns: [
+            {
+              definitionIdentity: workflow.identity,
+              displayLabel: workflow.displayLabel,
+              runIdentity: null,
+              htmlUrl,
             },
-            latestRun: null,
-          },
-        ],
+          ],
+        },
       }),
     )
-    expect(html).toContain("Failing CI · CI: run link unavailable")
-    expect(html).toContain("Failure time unavailable")
-    expect(html).toContain("Last checked: not yet")
-    expect(html).not.toContain("href=")
-    expect(html).not.toContain("1970")
+    expect(html).toContain(
+      `href="${htmlUrl}" rel="noreferrer" target="_blank">Failing CI · CI · attempt 1</a>`,
+    )
   })
+
+  test.each([1, 2])(
+    "only recovers a missing original link from the same attempt (latch %i)",
+    (latchedAttempt) => {
+      const workflow = latchedWorkflow({
+        identity: "ci.yml",
+        displayLabel: "CI",
+        failingAttempt: latchedAttempt,
+        latestStatus: "completed",
+        latestConclusion: "failure",
+      })
+      const html = renderCard(
+        story({
+          status: "CLOSED",
+          definitions: [{ ...workflow, kind: "workflow", latestRun: null }],
+          activeIncident: {
+            id: "cfi-open",
+            openedAt: FAILURE_DETECTED,
+            failedRuns: [
+              {
+                definitionIdentity: workflow.identity,
+                displayLabel: workflow.displayLabel,
+                runIdentity: `${OBSERVED_RUN_ID}:1`,
+                htmlUrl: null,
+              },
+            ],
+          },
+        }),
+      )
+      expect(html).toContain("Failing CI · CI · attempt 1")
+      if (latchedAttempt === 1) {
+        expect(html).toContain(
+          `href="${OBSERVED_FAILING_URL}/attempts/1" rel="noreferrer" target="_blank">Failing CI · CI · attempt 1</a>`,
+        )
+      } else {
+        expect(html).not.toContain("href=")
+      }
+    },
+  )
 
   test("a pending start disables the button without offering retry", () => {
     const html = renderCard(
@@ -503,7 +584,8 @@ describe("Repository CI Gate presentation", () => {
       { canStartCiRepair: true, onStartRepair: () => undefined },
     )
     expect(html).toContain("Repair in progress")
-    expect(html).toContain("Repair run link unavailable")
+    expect(html).toContain("Review · Needs human")
+    expect(html).not.toContain("Repair run link unavailable")
     expect(html).not.toContain("Start CI Repair")
     expect(html).not.toContain("href=")
   })
@@ -747,6 +829,376 @@ const latchedWorkflow = (input: {
 }
 
 describe("CI rerun recovery presentation", () => {
+  test.each([
+    {
+      phase: "accepted",
+      replacementAttempt: null,
+      linkLabel: null,
+      explanation:
+        "GitHub accepted the failed-jobs retry. The repair is checking which attempt to track.",
+    },
+    {
+      phase: "accepted",
+      replacementAttempt: 2,
+      linkLabel: "Failed-jobs retry",
+      explanation:
+        "GitHub accepted the failed-jobs retry. Waiting for the result of attempt 2.",
+    },
+    {
+      phase: "waiting",
+      replacementAttempt: 3,
+      linkLabel: "Replacement run",
+      explanation: "Waiting for the result of GitHub replacement attempt 3.",
+    },
+  ])(
+    "keeps a $phase retry distinct from the failure and newer trunk workflow",
+    ({ phase, replacementAttempt, linkLabel, explanation }) => {
+      const original =
+        "https://github.com/processfocus/monorepo/actions/runs/46731593016"
+      const failedJob = `${original}/job/142947712976`
+      const recovery =
+        "https://github.com/processfocus/monorepo/actions/runs/46735253477"
+      const workflow = latchedWorkflow({
+        identity: "ci.yml",
+        displayLabel: "CI",
+        runId: 46731593016,
+        failingUrl: original,
+        latestStatus: "in_progress",
+        latestConclusion: null,
+      })
+      const ciGate = story({
+        status: "CLOSED",
+        defaultBranch: "trunk",
+        observedAt: LAST_CHECKED,
+        activeIncident: {
+          id: "cfi-open",
+          openedAt: FAILURE_DETECTED,
+          failedRuns: [
+            {
+              definitionIdentity: "ci.yml",
+              displayLabel: "CI",
+              runIdentity: "46731593016:1",
+              htmlUrl: original,
+              failedJobName: "Tests",
+              failedJobHtmlUrl: failedJob,
+            },
+          ],
+        },
+        definitions: [
+          {
+            ...workflow,
+            latestRun: {
+              runIdentity: "46735253477:1",
+              htmlUrl: recovery,
+              rawStatus: "in_progress",
+              rawConclusion: null,
+              createdAt: LAST_CHECKED,
+              updatedAt: LAST_CHECKED,
+              orderKey: ciGateRunOrderKey(46735253477),
+              earlyJobFailure: false,
+            },
+          },
+        ],
+        activeRepair: {
+          workItemId: "wi-repair",
+          stateLabel: "Build",
+          statusLabel: "Queued",
+          htmlUrl: null,
+          retry: {
+            runId: "46731593016",
+            originalAttempt: 1,
+            phase,
+            replacementAttempt,
+            waitingForOriginalRun: false,
+          },
+        },
+      })
+      for (const html of [renderCard(ciGate), renderSettings(ciGate)]) {
+        expect(html).toContain(
+          `href="${original}/attempts/1" rel="noreferrer" target="_blank">Failing CI · CI on trunk · attempt 1</a>`,
+        )
+        expect(html).toContain(
+          `href="${failedJob}" rel="noreferrer" target="_blank">Failed job · Tests</a>`,
+        )
+        expect(html).toContain(explanation)
+        expect(html).not.toContain(
+          "Checking whether the failed jobs can be retried.",
+        )
+        if (replacementAttempt === null) {
+          expect(html).not.toContain(`${original}/attempts/2`)
+          expect(html).not.toContain("Failed-jobs retry · attempt")
+        } else {
+          expect(html).toContain(
+            `href="${original}/attempts/${replacementAttempt}" rel="noreferrer" target="_blank">${linkLabel} · attempt ${replacementAttempt}</a>`,
+          )
+        }
+        expect(html).toContain(
+          `href="${recovery}/attempts/1" rel="noreferrer" target="_blank">Recovery verification · CI on trunk · attempt 1</a> · in progress`,
+        )
+        expect(html).toContain(
+          "Waiting for CI on trunk to finish successfully.",
+        )
+        expect(html).toContain("Last checked")
+        expect(html).not.toContain("Build · Queued")
+        expect(html).not.toContain("Repair run link unavailable")
+        expect(html).not.toContain(">View run<")
+      }
+    },
+  )
+
+  test("known retry and recovery without links stay plain text", () => {
+    const html = renderCard(
+      story({
+        status: "CLOSED",
+        observedAt: LAST_CHECKED,
+        definitions: [
+          {
+            identity: "ci.yml",
+            kind: "workflow",
+            displayLabel: "CI",
+            failureLatched: true,
+            diagnostic: null,
+            failingRun: {
+              runIdentity: "900:1",
+              htmlUrl: null,
+              orderKey: ciGateRunOrderKey(900),
+              detectedAt: null,
+            },
+            latestRun: {
+              runIdentity: "901:1",
+              htmlUrl: null,
+              rawStatus: null,
+              rawConclusion: null,
+              createdAt: null,
+              updatedAt: null,
+              orderKey: ciGateRunOrderKey(901),
+              earlyJobFailure: false,
+            },
+          },
+        ],
+        activeRepair: {
+          workItemId: "wi-repair",
+          stateLabel: "Build",
+          statusLabel: "Queued",
+          htmlUrl: null,
+          retry: {
+            runId: "900",
+            originalAttempt: 1,
+            phase: "accepted",
+            replacementAttempt: 2,
+            waitingForOriginalRun: false,
+          },
+        },
+      }),
+    )
+    expect(html).toContain("Failing CI · CI · attempt 1")
+    expect(html).toContain("Failed-jobs retry · attempt 2")
+    expect(html).toContain("Recovery verification · CI · attempt 1")
+    expect(html).toContain("Last checked")
+    expect(html).not.toContain("href=")
+    expect(html).not.toContain("Failed job ·")
+    expect(html).not.toContain("in progress</a>")
+    expect(html).not.toContain("Build · Queued")
+  })
+
+  test.each([
+    { replacementAttempt: null, observedAttempt: 2 },
+    { replacementAttempt: 2, observedAttempt: 3 },
+  ])(
+    "keeps observed rerun $observedAttempt distinct from the accepted retry",
+    ({ replacementAttempt, observedAttempt }) => {
+      const workflow = latchedWorkflow({
+        identity: "ci.yml",
+        displayLabel: "CI",
+        latestAttempt: observedAttempt,
+        latestUrl: `${OBSERVED_FAILING_URL}/attempts/${observedAttempt}`,
+        latestStatus: "in_progress",
+        latestConclusion: null,
+      })
+      const html = renderCard(
+        story({
+          status: "CLOSED",
+          definitions: [workflow],
+          activeRepair: {
+            workItemId: "wi-repair",
+            stateLabel: "Build",
+            statusLabel: "Queued",
+            htmlUrl: null,
+            retry: {
+              runId: String(OBSERVED_RUN_ID),
+              originalAttempt: 1,
+              phase: "accepted",
+              replacementAttempt,
+              waitingForOriginalRun: false,
+            },
+          },
+        }),
+      )
+      if (replacementAttempt === null) {
+        expect(html).toContain(
+          "GitHub accepted the failed-jobs retry. The repair is checking which attempt to track.",
+        )
+        expect(html).not.toContain("Failed-jobs retry · attempt")
+      } else {
+        expect(html).toContain(
+          `href="${OBSERVED_FAILING_URL}/attempts/2" rel="noreferrer" target="_blank">Failed-jobs retry · attempt 2</a>`,
+        )
+      }
+      expect(html).toContain(
+        `href="${OBSERVED_FAILING_URL}/attempts/${observedAttempt}" rel="noreferrer" target="_blank">CI rerun · in progress · CI · attempt ${observedAttempt}</a>`,
+      )
+      expect(html).not.toContain(
+        `Failed-jobs retry · attempt ${observedAttempt}`,
+      )
+      expect(html).not.toContain("Build · Queued")
+    },
+  )
+
+  test("identifies recovery separately when it shares the tracked retry attempt", () => {
+    const ciGate = story({
+      status: "CLOSED",
+      defaultBranch: "trunk",
+      observedAt: LAST_CHECKED,
+      definitions: [
+        latchedWorkflow({
+          identity: "ci.yml",
+          displayLabel: "CI",
+          latestAttempt: 2,
+          latestStatus: "in_progress",
+          latestConclusion: null,
+        }),
+      ],
+      activeRepair: {
+        workItemId: "wi-repair",
+        stateLabel: "Build",
+        statusLabel: "Queued",
+        htmlUrl: null,
+        retry: {
+          runId: String(OBSERVED_RUN_ID),
+          originalAttempt: 1,
+          phase: "accepted",
+          replacementAttempt: 2,
+          waitingForOriginalRun: false,
+        },
+      },
+    })
+    for (const html of [renderCard(ciGate), renderSettings(ciGate)]) {
+      expect(html).toContain(
+        `href="${OBSERVED_RERUN_URL}" rel="noreferrer" target="_blank">Failed-jobs retry · attempt 2</a>`,
+      )
+      expect(html).toContain(
+        `href="${OBSERVED_RERUN_URL}" rel="noreferrer" target="_blank">Recovery verification · CI on trunk · attempt 2</a> · in progress`,
+      )
+      expect(html).toContain(
+        "Waiting for a newer successful CI result on trunk.",
+      )
+      expect(html).toContain("Last checked")
+    }
+  })
+
+  test.each(["in_progress", "queued"])(
+    "shows an observed GitHub rerun without order keys (%s)",
+    (rawStatus) => {
+      const workflow = latchedWorkflow({
+        identity: "ci.yml",
+        displayLabel: "CI",
+        latestAttempt: 2,
+        latestStatus: rawStatus,
+        latestConclusion: null,
+      })
+      if (workflow.failingRun === null || workflow.latestRun === null) {
+        throw new Error("Expected failing and latest run fixtures")
+      }
+      const html = renderCard(
+        story({
+          status: "CLOSED",
+          defaultBranch: "trunk",
+          observedAt: LAST_CHECKED,
+          canStartCiRepair: true,
+          definitions: [
+            {
+              ...workflow,
+              failingRun: { ...workflow.failingRun, orderKey: null },
+              latestRun: { ...workflow.latestRun, orderKey: null },
+            },
+          ],
+        }),
+        { onStartRepair: () => undefined },
+      )
+      const status = rawStatus === "queued" ? "queued" : "in progress"
+      expect(html).toContain(
+        `href="${OBSERVED_RERUN_URL}" rel="noreferrer" target="_blank">CI rerun · ${status} · CI · attempt 2</a>`,
+      )
+      expect(html).toContain(
+        "Waiting for a newer successful CI result on trunk.",
+      )
+      expect(html).toContain("Start CI Repair")
+    },
+  )
+
+  test("shows a known latest status without claiming an unidentified run is recovery", () => {
+    const workflow = latchedWorkflow({
+      identity: "ci.yml",
+      displayLabel: "CI",
+      latestStatus: "in_progress",
+      latestConclusion: null,
+    })
+    if (workflow.latestRun === null) {
+      throw new Error("Expected latest run fixture")
+    }
+    const html = renderCard(
+      story({
+        status: "CLOSED",
+        defaultBranch: "trunk",
+        observedAt: LAST_CHECKED,
+        definitions: [
+          {
+            ...workflow,
+            latestRun: {
+              ...workflow.latestRun,
+              runIdentity: "",
+              orderKey: null,
+            },
+          },
+        ],
+      }),
+    )
+    expect(html).toContain("Latest observed CI · CI on trunk: in progress")
+    expect(html).not.toContain(OBSERVED_RERUN_URL)
+    expect(html).not.toContain("Recovery verification ·")
+    expect(html).toContain("Last checked")
+  })
+
+  test("historical coverage notes on an open gate do not report live failure", () => {
+    const ci = latchedWorkflow({
+      identity: "ci.yml",
+      displayLabel: "CI",
+      latestStatus: "completed",
+      latestConclusion: "success",
+    })
+    const html = renderCard(
+      story({
+        status: "OPEN",
+        defaultBranch: "trunk",
+        definitions: [
+          {
+            ...ci,
+            failureLatched: false,
+            failingRun: null,
+            coverageDiagnostic:
+              "Historical catch-up stopped: request timed out",
+          },
+        ],
+      }),
+    )
+    expect(html).toContain("Default-branch CI is healthy on trunk.")
+    expect(html).toContain(
+      "CI history coverage · CI: Historical catch-up stopped",
+    )
+    expect(html).not.toContain("CI Gate · Degraded")
+    expect(html).not.toContain("Failing CI")
+  })
+
   test("a running rerun waits for recovery instead of asking for repair", () => {
     const ciGate = story({
       status: "CLOSED",
@@ -775,12 +1227,12 @@ describe("CI rerun recovery presentation", () => {
       expect(html).toContain("CI Gate · Closed")
       expect(html).toContain("CI rerun in progress; waiting for recovery.")
       expect(html).not.toContain(
-        "CI failed on trunk. The gate remains closed until recovery is confirmed.",
+        "CI failed on trunk. Waiting for a newer successful CI result on trunk.",
       )
       expect(html).toContain("CI rerun · in progress · CI")
       expect(html).toContain(`href="${OBSERVED_RERUN_URL}"`)
       expect(html).toContain("Failing CI · CI")
-      expect(html).toContain(`href="${OBSERVED_FAILING_URL}"`)
+      expect(html).toContain(`href="${OBSERVED_FAILING_URL}/attempts/1"`)
       expect(html).not.toContain("Start CI Repair")
       expect(html).not.toContain('data-testid="ci-repair-action"')
     }
@@ -836,11 +1288,56 @@ describe("CI rerun recovery presentation", () => {
     )
     expect(html).toContain("CI Gate · Closed")
     expect(html).toContain(
-      "CI failed on trunk. The gate remains closed until recovery is confirmed.",
+      "CI failed on trunk. Waiting for a newer successful CI result on trunk.",
     )
     expect(html).toContain("Start CI Repair")
     expect(html).not.toContain("CI rerun")
     expect(html).not.toContain("waiting for recovery")
+  })
+
+  test("a newer failed workflow is shown separately from the incident's original failure", () => {
+    const originalUrl = "https://github.com/acme/widgets/actions/runs/900"
+    const latestUrl = "https://github.com/acme/widgets/actions/runs/901"
+    const ciGate = story({
+      status: "CLOSED",
+      observedAt: LAST_CHECKED,
+      defaultBranch: "trunk",
+      activeIncident: {
+        id: "cfi-open",
+        openedAt: FAILURE_DETECTED,
+        failedRuns: [
+          {
+            definitionIdentity: "ci.yml",
+            displayLabel: "CI",
+            runIdentity: "900:1",
+            htmlUrl: originalUrl,
+          },
+        ],
+      },
+      definitions: [
+        latchedWorkflow({
+          identity: "ci.yml",
+          displayLabel: "CI",
+          runId: 901,
+          failingUrl: latestUrl,
+          latestUrl,
+          latestStatus: "completed",
+          latestConclusion: "failure",
+        }),
+      ],
+    })
+
+    for (const html of [renderCard(ciGate), renderSettings(ciGate)]) {
+      expect(html).toContain(
+        `href="${originalUrl}/attempts/1" rel="noreferrer" target="_blank">Failing CI · CI on trunk · attempt 1</a>`,
+      )
+      expect(html).toContain(
+        `href="${latestUrl}/attempts/1" rel="noreferrer" target="_blank">Latest CI run · CI on trunk · attempt 1</a> · failed`,
+      )
+      expect(html).toContain(
+        "Waiting for a newer successful CI result on trunk.",
+      )
+    }
   })
 
   test("a newer failed attempt is not described as a recovery wait", () => {
@@ -863,7 +1360,7 @@ describe("CI rerun recovery presentation", () => {
       { canStartCiRepair: true, onStartRepair: () => undefined },
     )
     expect(html).toContain(
-      "CI failed on trunk. The gate remains closed until recovery is confirmed.",
+      "CI failed on trunk. Waiting for a newer successful CI result on trunk.",
     )
     expect(html).toContain("Start CI Repair")
     expect(html).not.toContain("CI rerun")
@@ -890,7 +1387,7 @@ describe("CI rerun recovery presentation", () => {
       { canStartCiRepair: true, onStartRepair: () => undefined },
     )
     expect(html).toContain(
-      "CI failed on trunk. The gate remains closed until recovery is confirmed.",
+      "CI failed on trunk. Waiting for a newer successful CI result on trunk.",
     )
     expect(html).toContain("Start CI Repair")
     expect(html).not.toContain("CI rerun")
@@ -970,6 +1467,69 @@ describe("CI rerun recovery presentation", () => {
     expect(html).not.toContain("Default-branch CI is healthy")
   })
 
+  test("shows a recovered workflow while another failure keeps the incident open", () => {
+    const recovered = latchedWorkflow({
+      identity: "ci.yml",
+      displayLabel: "CI",
+      latestAttempt: 2,
+      latestStatus: "completed",
+      latestConclusion: "success",
+    })
+    const stillFailed = latchedWorkflow({
+      identity: "deploy.yml",
+      displayLabel: "Deploy",
+      runId: 901,
+      failingUrl: "https://github.com/acme/widgets/actions/runs/901",
+      latestUrl: "https://github.com/acme/widgets/actions/runs/901",
+      latestStatus: "completed",
+      latestConclusion: "failure",
+    })
+    const unrelated = latchedWorkflow({
+      identity: "lint.yml",
+      displayLabel: "Lint",
+      latestStatus: "completed",
+      latestConclusion: "success",
+    })
+    const ciGate = story({
+      status: "CLOSED",
+      defaultBranch: "trunk",
+      observedAt: LAST_CHECKED,
+      activeIncident: {
+        id: "cfi-open",
+        // The workflow's creation time predates the incident because this
+        // recovery is a new attempt of the original run.
+        openedAt: "2026-10-30T23:52:00.000Z",
+        failedRuns: [recovered, stillFailed].map((definition) => ({
+          definitionIdentity: definition.identity,
+          displayLabel: definition.displayLabel,
+          runIdentity: definition.failingRun?.runIdentity ?? null,
+          htmlUrl: definition.failingRun?.htmlUrl ?? null,
+        })),
+      },
+      definitions: [
+        { ...recovered, failureLatched: false, failingRun: null },
+        stillFailed,
+        { ...unrelated, failureLatched: false, failingRun: null },
+      ],
+    })
+
+    for (const html of [renderCard(ciGate), renderSettings(ciGate)]) {
+      expect(html).toContain("CI Gate · Closed")
+      expect(html).toContain(
+        "Deploy failed on trunk. Waiting for a newer successful CI result on trunk.",
+      )
+      expect(html).toContain(
+        `href="${OBSERVED_FAILING_URL}/attempts/1" rel="noreferrer" target="_blank">Failing CI · CI on trunk · attempt 1</a>`,
+      )
+      expect(html).toContain(
+        `href="${OBSERVED_RERUN_URL}" rel="noreferrer" target="_blank">Recovery verification · CI on trunk · attempt 2</a> · succeeded`,
+      )
+      expect(html).not.toContain("Recovery verification · Lint")
+      expect(html).not.toContain("it has not cleared the latched failure")
+      expect(html).toContain("Last checked")
+    }
+  })
+
   test("a pending rerun on one workflow does not hide the other failure", () => {
     const schoolUrl =
       "https://github.com/processfocus/monorepo/actions/runs/100"
@@ -1002,7 +1562,7 @@ describe("CI rerun recovery presentation", () => {
     )
     expect(html).toContain("CI Gate · Closed")
     expect(html).toContain(
-      "CI rerun in progress on Deploy demo; waiting for recovery. School E2E tests failed on trunk. The gate remains closed until recovery is confirmed.",
+      "CI rerun in progress on Deploy demo; waiting for recovery. School E2E tests failed on trunk. Waiting for a newer successful CI result on trunk.",
     )
     expect(html).not.toContain("CI rerun in progress; waiting for recovery.")
     expect(html).toContain("CI rerun · in progress · Deploy demo")
@@ -1012,7 +1572,7 @@ describe("CI rerun recovery presentation", () => {
     expect(html).not.toContain("CI rerun · in progress · School E2E tests")
   })
 
-  test("a rerun does not hide recovery verification on another workflow", () => {
+  test("explains all remaining requirements when multiple workflows need recovery", () => {
     const verificationUrl = "https://github.com/acme/widgets/actions/runs/901"
     const html = renderCard(
       story({
@@ -1031,6 +1591,15 @@ describe("CI rerun recovery presentation", () => {
             latestAttempt: 2,
             latestStatus: "in_progress",
             latestConclusion: null,
+          }),
+          latchedWorkflow({
+            identity: "lint.yml",
+            displayLabel: "Lint",
+            runId: 902,
+            failingUrl: "https://github.com/acme/widgets/actions/runs/902",
+            latestUrl: "https://github.com/acme/widgets/actions/runs/902",
+            latestStatus: "completed",
+            latestConclusion: "failure",
           }),
           {
             identity: "ci.yml",
@@ -1061,11 +1630,12 @@ describe("CI rerun recovery presentation", () => {
     expect(html).toContain(
       "CI rerun in progress on Deploy demo; waiting for recovery.",
     )
+    expect(html).toContain("Waiting for CI on trunk to finish successfully.")
     expect(html).toContain(
-      "Recovery verification is still in progress on CI. The gate stays closed until that run succeeds.",
+      "Also waiting for a newer successful result from Lint on trunk.",
     )
     expect(html).toContain("Recovery verification · CI")
-    expect(html).toContain(`href="${verificationUrl}"`)
+    expect(html).toContain(`href="${verificationUrl}/attempts/1"`)
     expect(html).toContain("Start CI Repair")
     expect(html).not.toContain("CI rerun in progress; waiting for recovery.")
   })

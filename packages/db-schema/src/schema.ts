@@ -989,6 +989,8 @@ export const ciFailureIncidentDefinition = snakeCase.table(
     displayLabel: text().notNull(),
     firstFailedRunIdentity: text(),
     firstFailedRunHtmlUrl: text(),
+    firstFailedJobName: text(),
+    firstFailedJobHtmlUrl: text(),
     joinedAt: integer({ mode: "number" }).notNull(),
   },
   (t) => [

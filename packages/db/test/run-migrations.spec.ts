@@ -401,6 +401,7 @@ describe("runMigrations", () => {
           { name: "20261119120000_pending_implement_stop" },
           { name: "20261124170000_spec_validation" },
           { name: "20261201120000_work_item_resume_answer" },
+          { name: "20261202120000_ci_failure_incident_job" },
         ])
       }).pipe(Effect.provide(SqliteTest)),
     )

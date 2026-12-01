@@ -83,6 +83,7 @@ const helperStdout = (run: {
   readonly rawConclusion: string | null
   readonly orderKey?: string
   readonly earlyJobFailure?: boolean
+  readonly failedJob?: { readonly name: string; readonly htmlUrl: string }
 }): string =>
   JSON.stringify({
     defaultBranch: "trunk",
@@ -106,6 +107,7 @@ const helperStdout = (run: {
             ...(run.earlyJobFailure === undefined
               ? {}
               : { earlyJobFailure: run.earlyJobFailure }),
+            failedJob: run.failedJob,
           },
         ],
       },
@@ -127,6 +129,11 @@ const observedRun = (stdout: string) => {
 
 describe("helper CI Gate observation decoding", () => {
   test("keeps run order and early job failure from helper JSON", () => {
+    const failedJob = {
+      name: "Tests",
+      htmlUrl:
+        "https://github.com/processfocus/monorepo/actions/runs/100/job/2",
+    }
     const run = observedRun(
       helperStdout({
         runIdentity: NEWER_RUN_IDENTITY,
@@ -134,10 +141,12 @@ describe("helper CI Gate observation decoding", () => {
         rawConclusion: null,
         orderKey: NEWER_ORDER_KEY,
         earlyJobFailure: true,
+        failedJob,
       }),
     )
     expect(property(run, "orderKey")).toBe(NEWER_ORDER_KEY)
     expect(property(run, "earlyJobFailure")).toBe(true)
+    expect(run.failedJob).toEqual(failedJob)
   })
 
   test("accepts a helper observation that omits optional run evidence", () => {

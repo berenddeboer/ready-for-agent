@@ -1983,6 +1983,8 @@ export const DbServiceLive = Layer.effect(
                   display_label,
                   first_failed_run_identity,
                   first_failed_run_html_url,
+                  first_failed_job_name,
+                  first_failed_job_html_url,
                   joined_at
            FROM ci_failure_incident_definition
            WHERE incident_id = ?
@@ -2217,14 +2219,17 @@ export const DbServiceLive = Layer.effect(
           .unsafe(
             `INSERT INTO ci_failure_incident_definition (
                incident_id, definition_identity, display_label,
-               first_failed_run_identity, first_failed_run_html_url, joined_at
-             ) VALUES (?, ?, ?, ?, ?, ?)`,
+               first_failed_run_identity, first_failed_run_html_url,
+               first_failed_job_name, first_failed_job_html_url, joined_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
             [
               incident.id,
               definition.identity,
               definition.displayLabel,
               definition.firstFailedRunIdentity,
               definition.firstFailedRunHtmlUrl,
+              definition.firstFailedJobName ?? null,
+              definition.firstFailedJobHtmlUrl ?? null,
               definition.joinedAt.getTime(),
             ],
           )

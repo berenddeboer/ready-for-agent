@@ -787,6 +787,7 @@ type CiGateDefinitionObservation {
   failingRun: CiGateFailingRun
   observedAt: String
   diagnostic: String
+  coverageDiagnostic: String
 }
 
 """
@@ -797,6 +798,8 @@ type CiFailureIncidentRun {
   displayLabel: String!
   runIdentity: String
   htmlUrl: String
+  failedJobName: String
+  failedJobHtmlUrl: String
 }
 
 """
@@ -835,6 +838,18 @@ type CiGateRepairProgress {
   opened a pull request yet. Never invented from a CI run URL.
   """
   htmlUrl: String
+  retry: CiGateFailedJobsRetry
+}
+
+"""
+A recorded GitHub failed-jobs retry that is still being checked.
+"""
+type CiGateFailedJobsRetry {
+  runId: String!
+  originalAttempt: Int!
+  phase: String!
+  replacementAttempt: Int
+  waitingForOriginalRun: Boolean!
 }
 
 """

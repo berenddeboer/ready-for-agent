@@ -1052,6 +1052,8 @@ export const keymaxxerGitHubLayer = (options: {
                   JSON.stringify({
                     definitionIdentities: input.definitionIdentities,
                     lastRunIdentities: input.lastRunIdentities,
+                    originalFailedRunIdentities:
+                      input.originalFailedRunIdentities,
                   }),
                 ),
               ],

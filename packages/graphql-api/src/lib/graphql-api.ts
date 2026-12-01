@@ -1882,6 +1882,12 @@ export const createGraphqlApi = <R>(
                 const unfinished = yield* lifecycle.unfinishedCiRepairWorkItem(
                   repository.id,
                 )
+                const retry =
+                  unfinished?.origin === "ci_repair" &&
+                  unfinished.state === "implement" &&
+                  !unfinished.paused
+                    ? unfinished.retryProgress
+                    : null
                 return {
                   ...projectRepositoryCiGate({ definitions, snapshot }),
                   incidentHistory: resolvedIncidents.flatMap((incident) => {
@@ -1898,6 +1904,18 @@ export const createGraphqlApi = <R>(
                           workItemId: unfinished.id,
                           stateLabel: workItemStateLabel(unfinished),
                           statusLabel: workItemStatusLabel(unfinished),
+                          retry:
+                            retry == null
+                              ? null
+                              : {
+                                  runId: String(retry.runId),
+                                  originalAttempt: retry.attempt,
+                                  phase: retry.phase,
+                                  replacementAttempt: retry.replacementAttempt,
+                                  waitingForOriginalRun:
+                                    unfinished.origin === "ci_repair" &&
+                                    unfinished.retryWaitingForOriginalRun,
+                                },
                           htmlUrl: ciRepairPullRequestUrl({
                             forge: repository.forge,
                             forgeHost: repository.forgeHost,

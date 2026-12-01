@@ -4764,29 +4764,24 @@ const throwGitHubHttpError = async (
   })
 }
 
-/**
- * A still-running run counts as a failure once any job has failed.
- * A jobs-list miss leaves the run pending so a later poll can retry;
- * throttling still fails the observation.
- */
-const annotateEarlyJobFailure = async (
+const annotateFailedJob = async <
+  Run extends Pick<CiGateObservedRun, "runIdentity">,
+>(
   fetchImpl: GitHubFetch,
   token: string,
   repository: { readonly owner: string; readonly name: string },
-  run: CiGateObservedRun,
+  run: Run,
+  kind: "pending" | "terminal",
   signal: AbortSignal | undefined,
-): Promise<CiGateObservedRun> => {
-  const runId = runIdFromIdentity(run.runIdentity)
-  if (!/^[0-9]+$/.test(runId)) {
-    return run
-  }
-  const jobs: unknown[] = []
-  const maxPages = 1
-  for (let page = 1; page <= maxPages; page += 1) {
-    const url = new URL(
-      `${GITHUB_API_URL}/repos/${repository.owner}/${repository.name}/actions/runs/${runId}/jobs`,
-    )
-    url.searchParams.set("per_page", String(PAGE_SIZE))
+): Promise<Run & Pick<CiGateObservedRun, "earlyJobFailure" | "failedJob">> => {
+  const [, runId, attempt] = /^(\d+):([1-9]\d*)$/.exec(run.runIdentity) ?? []
+  if (runId === undefined || attempt === undefined) return run
+  const attemptPath = kind === "terminal" ? `/attempts/${attempt}` : ""
+  const url = new URL(
+    `${GITHUB_API_URL}/repos/${repository.owner}/${repository.name}/actions/runs/${runId}${attemptPath}/jobs`,
+  )
+  url.searchParams.set("per_page", String(PAGE_SIZE))
+  for (let page = 1; !signal?.aborted; page += 1) {
     url.searchParams.set("page", String(page))
     const response = await fetchImpl(url, {
       headers: githubRestHeaders(token),
@@ -4799,20 +4794,42 @@ const annotateEarlyJobFailure = async (
         headers: response.headers,
         message: `${response.statusText}: ${body}`,
       })
-      if (throttle !== undefined) {
-        throw throttle
-      }
+      if (throttle !== undefined) throw throttle
       return run
     }
     const payload: unknown = await response.json()
-    const pageJobs =
+    const jobs: unknown[] =
       isRecord(payload) && Array.isArray(payload.jobs) ? payload.jobs : []
-    jobs.push(...pageJobs)
-    if (pageJobs.some(jobConclusionFailed)) {
-      return { ...run, earlyJobFailure: true }
+    // Only the first page informs early failure detection. Later pages
+    // enrich an already-decisive failure and cannot change its classification.
+    const observed =
+      kind === "pending" && jobs.some(jobConclusionFailed)
+        ? { ...run, earlyJobFailure: true }
+        : run
+    const job = jobs.find(
+      (value) =>
+        isRecord(value) &&
+        (value.run_attempt === Number(attempt) ||
+          (kind === "terminal" && value.run_attempt == null)) &&
+        jobConclusionFailed(value),
+    )
+    if (isRecord(job)) {
+      return {
+        ...observed,
+        failedJob: {
+          name: typeof job.name === "string" ? job.name : null,
+          htmlUrl: typeof job.html_url === "string" ? job.html_url : null,
+        },
+      }
     }
-    if (pageJobs.length < PAGE_SIZE || page >= maxPages) {
-      break
+    if (
+      kind === "pending" ||
+      jobs.length < PAGE_SIZE ||
+      (isRecord(payload) &&
+        typeof payload.total_count === "number" &&
+        page * PAGE_SIZE >= payload.total_count)
+    ) {
+      return observed
     }
   }
   return run
@@ -5091,11 +5108,12 @@ const makeObserveCiGate =
         const pendingIndex = runs.indexOf(newestPending)
         if (pendingIndex !== -1) {
           try {
-            runs[pendingIndex] = await annotateEarlyJobFailure(
+            runs[pendingIndex] = await annotateFailedJob(
               fetchImpl,
               token,
               repository,
               newestPending,
+              "pending",
               signal,
             )
           } catch (error) {
@@ -5105,10 +5123,76 @@ const makeObserveCiGate =
           }
         }
       }
+      // Job metadata is optional. Keep the original incident lookup separate
+      // from the ordered observation so fetching an old attempt cannot relatch it.
+      const decisive = runs
+        .filter(isDecisiveCiGateObservedRun)
+        .reduce<CiGateObservedRun | undefined>(
+          (best, run) =>
+            best === undefined ||
+            compareCiGateRunOrder(run.orderKey ?? "", best.orderKey ?? "") > 0
+              ? run
+              : best,
+          undefined,
+        )
+      const newestFailure =
+        decisive !== undefined &&
+        decisive.earlyJobFailure !== true &&
+        classifyCiGateObservedRun(decisive) === "failure"
+          ? decisive
+          : undefined
+      const originalRunIdentity = input.originalFailedRunIdentities?.[identity]
+      const metadataTimeout = AbortSignal.timeout(1_000)
+      const metadataSignal =
+        signal === undefined
+          ? metadataTimeout
+          : AbortSignal.any([signal, metadataTimeout])
+      const readExactJob = async <
+        Run extends Pick<CiGateObservedRun, "runIdentity">,
+      >(
+        run: Run,
+      ) => {
+        try {
+          return await annotateFailedJob(
+            fetchImpl,
+            token,
+            repository,
+            run,
+            "terminal",
+            metadataSignal,
+          )
+        } catch (error) {
+          if (isGitHubThrottledError(error)) observeThrottle?.(error)
+          return undefined
+        }
+      }
+      const [enriched, original] = await Promise.all([
+        newestFailure === undefined ? undefined : readExactJob(newestFailure),
+        originalRunIdentity === undefined ||
+        originalRunIdentity === newestFailure?.runIdentity
+          ? undefined
+          : readExactJob({ runIdentity: originalRunIdentity }),
+      ])
+      if (enriched !== undefined && newestFailure !== undefined) {
+        runs[runs.indexOf(newestFailure)] = enriched
+      }
+      const originalJob =
+        original?.failedJob ??
+        (originalRunIdentity === enriched?.runIdentity
+          ? enriched?.failedJob
+          : undefined)
       observations.push({
         identity,
         kind: "observed",
         runs,
+        ...(originalJob === undefined || originalRunIdentity === undefined
+          ? {}
+          : {
+              originalFailedJob: {
+                runIdentity: originalRunIdentity,
+                job: originalJob,
+              },
+            }),
         historyExhausted: page.exhausted,
       })
     }

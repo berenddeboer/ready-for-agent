@@ -221,6 +221,9 @@ export interface IssueWorkItemRecord extends WorkItemRecordBase {
 export interface CiRepairWorkItemRecord extends WorkItemRecordBase {
   readonly origin: "ci_repair"
   readonly retryWaitingForOriginalRun: boolean
+  readonly retryProgress?: ReturnType<
+    typeof import("./ci-repair-retry.js").ciRepairRetryProgress
+  >
 }
 
 export interface SpecValidationWorkItemRecord extends WorkItemRecordBase {
