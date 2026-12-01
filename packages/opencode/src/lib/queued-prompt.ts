@@ -1,5 +1,5 @@
-import { OpenCode } from "@opencode/client"
-import { Cause, Duration, Effect, Exit, Option } from "effect"
+import { ClientError, OpenCode } from "@opencode/client"
+import { Cause, Duration, Effect, Exit, Option, Schedule } from "effect"
 import {
   AgentBackendConfigError,
   AgentBackendExitError,
@@ -33,12 +33,26 @@ export const makeQueuedPromptClient = (input: {
     },
     fetch: Object.assign(
       (...[url, init]: Parameters<typeof fetch>) =>
-        fetch(url, { ...init, proxy: false, redirect: "error" }),
+        fetch(url, {
+          ...init,
+          proxy: false,
+          redirect: "error",
+          // The step and stop-confirmation deadlines own the wait timeout.
+          ...(url instanceof URL && url.pathname.endsWith("/wait")
+            ? { timeout: false }
+            : {}),
+        }),
       { preconnect: fetch.preconnect },
     ),
   })
 
 type Transcript = Awaited<ReturnType<Client["session"]["export"]>>
+
+// Raw errors may include credentials, prompt text or response data.
+const apiError = (operation: string) =>
+  new AgentBackendConfigError({
+    message: `OpenCode could not ${operation} for Implement Resume.`,
+  })
 
 const api = <A>(
   operation: string,
@@ -46,11 +60,7 @@ const api = <A>(
 ) =>
   Effect.tryPromise({
     try: request,
-    // Errors may include credentials, prompt text or raw response data.
-    catch: () =>
-      new AgentBackendConfigError({
-        message: `OpenCode could not ${operation} for Implement Resume.`,
-      }),
+    catch: () => apiError(operation),
   })
 
 export const verifyQueuedPromptStopped = (
@@ -120,8 +130,18 @@ export const runQueuedPrompt = (input: {
       const transcript = api("read session history", (signal) =>
         client.session.export({ sessionID }, { signal }),
       )
-      const wait = api("wait for the session", (signal) =>
-        client.session.wait({ sessionID }, { signal }),
+      const wait = Effect.tryPromise({
+        try: (signal) => client.session.wait({ sessionID }, { signal }),
+        catch: (error) => error,
+      }).pipe(
+        // Re-attach to the same session. Wait returns immediately if it
+        // finished during the disconnect; the prompt is never replayed.
+        Effect.retry({
+          schedule: Schedule.spaced("250 millis"),
+          while: (error) =>
+            error instanceof ClientError && error.reason === "Transport",
+        }),
+        Effect.mapError(() => apiError("wait for the session")),
       )
       yield* restore(
         api("select the model", (signal) =>
@@ -132,38 +152,40 @@ export const runQueuedPrompt = (input: {
         Effect.void
 
       let submission: "not_started" | "sent" | "acknowledged" = "not_started"
-      const stop = Effect.gen(function* () {
-        if (submission === "not_started") return
-        // Cancel by ID before inspecting history. A queued prompt outlives a
-        // session interrupt, and the active execution may still be the operator's.
-        yield* api("cancel the queued prompt", (signal) =>
-          client.session.inbox.cancel(
-            { sessionID, inboxID: id },
-            control(signal),
-          ),
-        )
-        const history = yield* transcript
-        const steps = stepsAfterPrompt(history, id)
-        if (steps === undefined) {
-          if (submission !== "acknowledged") return yield* stopError()
-          return
-        }
-        if (steps.some((message) => message.type === "idle")) {
-          return
-        }
-        if (steps.some((message) => message.type === "user")) {
+      const stop = (allowInterrupt: boolean) =>
+        Effect.gen(function* () {
+          if (submission === "not_started") return
+          // Cancel by ID before inspecting history. A queued prompt outlives a
+          // session interrupt, and the active execution may still be the operator's.
+          yield* api("cancel the queued prompt", (signal) =>
+            client.session.inbox.cancel(
+              { sessionID, inboxID: id },
+              control(signal),
+            ),
+          )
+          const history = yield* transcript
+          const steps = stepsAfterPrompt(history, id)
+          if (steps === undefined) {
+            if (submission !== "acknowledged") return yield* stopError()
+            return
+          }
+          if (steps.some((message) => message.type === "idle")) {
+            return
+          }
+          if (steps.some((message) => message.type === "user")) {
+            yield* wait
+            return
+          }
+          if (!allowInterrupt) return yield* stopError()
+          yield* api("interrupt the delivered prompt", (signal) =>
+            client.session.interrupt({ sessionID }, control(signal)),
+          )
           yield* wait
-          return
-        }
-        yield* api("interrupt the delivered prompt", (signal) =>
-          client.session.interrupt({ sessionID }, control(signal)),
+        }).pipe(
+          Effect.interruptible,
+          Effect.timeoutOrElse({ duration: "10 seconds", orElse: stopError }),
+          Effect.mapError(stopError),
         )
-        yield* wait
-      }).pipe(
-        Effect.interruptible,
-        Effect.timeoutOrElse({ duration: "10 seconds", orElse: stopError }),
-        Effect.mapError(stopError),
-      )
 
       const approvePermissions = Effect.gen(function* () {
         const requests = yield* api("read pending permissions", (signal) =>
@@ -247,10 +269,14 @@ export const runQueuedPrompt = (input: {
         track?.stopped(pending).pipe(Effect.mapError(stopError)) ?? Effect.void
       const finished = yield* Effect.exit(restore(run))
       if (Exit.isFailure(finished)) {
-        yield* stop.pipe(
+        const original = Cause.findErrorOption(finished.cause)
+        const allowInterrupt =
+          Cause.hasInterrupts(finished.cause) ||
+          (Option.isSome(original) &&
+            original.value instanceof AgentBackendTimeoutError)
+        yield* stop(allowInterrupt).pipe(
           Effect.andThen(clear),
           Effect.mapError((cleanupError) => {
-            const original = Cause.findErrorOption(finished.cause)
             if (Option.isNone(original)) return cleanupError
             const message =
               original.value.message ?? "OpenCode Implement Resume timed out."
@@ -269,7 +295,7 @@ export const runQueuedPrompt = (input: {
         submittedMessageId: id,
       })
       const steps = stepsAfterPrompt(history, id)
-      if (steps === undefined) yield* stop
+      if (steps === undefined) yield* stop(false)
       yield* clear
       if (reply !== undefined) return { sessionId: sessionID, ...reply }
       for (const step of steps ?? []) {

@@ -1,9 +1,206 @@
-import { Effect } from "effect"
+import { Effect, Fiber } from "effect"
+import { TestClock } from "effect/testing"
 import {
   makeQueuedPromptClient,
   runQueuedPrompt,
 } from "../src/lib/queued-prompt.js"
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
+
+const queuedResumeFixture = (waitStatus = 204) => {
+  const sessionId = "ses_resume_wait"
+  const requests: string[] = []
+  const waitStarted = Promise.withResolvers<void>()
+  const waitFinished = Promise.withResolvers<void>()
+  const time = { created: 5, completed: 5 }
+  let promptId: string | undefined
+  let finished = false
+  const finish = () => {
+    finished = true
+    waitFinished.resolve()
+  }
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const action = new URL(request.url).pathname.split("/").at(-1)
+      if (action === "permission") return Response.json({ data: [] })
+      requests.push(request.method === "DELETE" ? "cancel" : (action ?? ""))
+      if (action === "prompt") {
+        const body: unknown = await request.json()
+        if (
+          typeof body !== "object" ||
+          body === null ||
+          !("id" in body) ||
+          typeof body.id !== "string"
+        ) {
+          return new Response(null, { status: 400 })
+        }
+        promptId = body.id
+        return Response.json({ data: { id: promptId, delivery: "queue" } })
+      }
+      if (action === "wait") {
+        waitStarted.resolve()
+        if (waitStatus === 204) await waitFinished.promise
+        return new Response(null, { status: waitStatus })
+      }
+      if (action === "interrupt") {
+        finish()
+        return Response.json({ interrupted: true })
+      }
+      if (action === "export") {
+        return Response.json({
+          data: {
+            info: { id: sessionId },
+            messages: [
+              { id: promptId, type: "user", time },
+              ...(finished
+                ? [
+                    {
+                      type: "assistant",
+                      finish: "stop",
+                      time,
+                      content: [{ type: "text", text: "Resumed successfully" }],
+                    },
+                    { type: "idle", time },
+                  ]
+                : []),
+            ],
+          },
+        })
+      }
+      return new Response(null, { status: 204 })
+    },
+  })
+
+  return {
+    requests,
+    waitStarted: waitStarted.promise,
+    finish,
+    run: runQueuedPrompt({
+      client: makeQueuedPromptClient({
+        baseUrl: server.url.origin,
+        cwd: "/tmp",
+      }),
+      target: { sessionId, serverKey: "fixture" },
+      prompt: "Resume",
+      cwd: "/tmp",
+      model: "fixture/model",
+      thinkingLevel: null,
+      timeout: "6 minutes",
+    }),
+    close: async () => {
+      finish()
+      await server.stop(true)
+    },
+  }
+}
+
+test("reattaches after a wait transport error without resubmitting or interrupting", async () => {
+  const fixture = queuedResumeFixture()
+  const fetch = globalThis.fetch
+  let waits = 0
+  const transport = spyOn(globalThis, "fetch").mockImplementation(
+    (url, init) => {
+      if (String(url).endsWith("/wait")) {
+        waits++
+        if (waits === 1)
+          return Promise.reject(new TypeError("Connection closed"))
+      }
+      return fetch(url, init)
+    },
+  )
+
+  try {
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const turn = yield* Effect.forkChild(fixture.run)
+        yield* Effect.promise(() => fixture.waitStarted)
+        fixture.finish()
+        return yield* Fiber.join(turn)
+      }),
+    )
+    expect(result.assistantText).toBe("Resumed successfully")
+    expect(waits).toBe(2)
+    expect(fixture.requests).toEqual(["model", "prompt", "wait", "export"])
+  } finally {
+    transport.mockRestore()
+    await fixture.close()
+  }
+})
+
+test("allows an idle wait past five minutes within the step deadline", async () => {
+  const fixture = queuedResumeFixture()
+  const transport = spyOn(globalThis, "fetch")
+  try {
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const turn = yield* Effect.forkChild(fixture.run)
+        yield* Effect.promise(() => fixture.waitStarted)
+        yield* TestClock.adjust("5 minutes")
+        yield* TestClock.adjust("1 second")
+        // Effect's clock does not control Bun's native fetch idle timer.
+        const waits = transport.mock.calls.filter(([url]) =>
+          String(url).endsWith("/wait"),
+        )
+        expect(waits.map(([, init]) => init?.timeout)).toEqual([false])
+        fixture.finish()
+        return yield* Fiber.join(turn)
+      }).pipe(Effect.provide(TestClock.layer())),
+    )
+    expect(result.assistantText).toBe("Resumed successfully")
+    expect(fixture.requests).toEqual(["model", "prompt", "wait", "export"])
+  } finally {
+    transport.mockRestore()
+    await fixture.close()
+  }
+})
+
+test("reports a rejected wait without interrupting the delivered turn", async () => {
+  const fixture = queuedResumeFixture(401)
+  try {
+    const error = await Effect.runPromise(fixture.run.pipe(Effect.flip))
+    expect(error.message).toContain("could not wait for the session")
+    expect(error.message).toContain("Could not confirm queued Implement Resume")
+    expect(fixture.requests).toEqual([
+      "model",
+      "prompt",
+      "wait",
+      "cancel",
+      "export",
+    ])
+  } finally {
+    await fixture.close()
+  }
+})
+
+test("interrupts the delivered turn when the step deadline expires", async () => {
+  const fixture = queuedResumeFixture()
+  try {
+    const error = await Effect.runPromise(
+      Effect.gen(function* () {
+        const turn = yield* Effect.forkChild(fixture.run.pipe(Effect.flip))
+        yield* Effect.promise(() => fixture.waitStarted)
+        yield* TestClock.adjust("6 minutes")
+        return yield* Fiber.join(turn)
+      }).pipe(Effect.provide(TestClock.layer())),
+    )
+    expect(error).toMatchObject({
+      _tag: "AgentBackendTimeoutError",
+      timeoutMs: 360_000,
+    })
+    expect(fixture.requests).toEqual([
+      "model",
+      "prompt",
+      "wait",
+      "cancel",
+      "export",
+      "interrupt",
+      "wait",
+    ])
+  } finally {
+    await fixture.close()
+  }
+})
 
 test("approves only the queued turn's permission when messages share a timestamp", async () => {
   const sessionId = "ses_permission_replay"
