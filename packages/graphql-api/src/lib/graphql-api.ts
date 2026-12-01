@@ -1885,8 +1885,17 @@ export const createGraphqlApi = <R>(
                 const retry =
                   unfinished?.origin === "ci_repair" &&
                   unfinished.state === "implement" &&
-                  !unfinished.paused
-                    ? unfinished.retryProgress
+                  !unfinished.paused &&
+                  unfinished.retryProgress != null
+                    ? {
+                        runId: String(unfinished.retryProgress.runId),
+                        originalAttempt: unfinished.retryProgress.attempt,
+                        phase: unfinished.retryProgress.phase,
+                        replacementAttempt:
+                          unfinished.retryProgress.replacementAttempt,
+                        waitingForOriginalRun:
+                          unfinished.retryWaitingForOriginalRun,
+                      }
                     : null
                 return {
                   ...projectRepositoryCiGate({ definitions, snapshot }),
@@ -1904,18 +1913,7 @@ export const createGraphqlApi = <R>(
                           workItemId: unfinished.id,
                           stateLabel: workItemStateLabel(unfinished),
                           statusLabel: workItemStatusLabel(unfinished),
-                          retry:
-                            retry == null
-                              ? null
-                              : {
-                                  runId: String(retry.runId),
-                                  originalAttempt: retry.attempt,
-                                  phase: retry.phase,
-                                  replacementAttempt: retry.replacementAttempt,
-                                  waitingForOriginalRun:
-                                    unfinished.origin === "ci_repair" &&
-                                    unfinished.retryWaitingForOriginalRun,
-                                },
+                          retry,
                           htmlUrl: ciRepairPullRequestUrl({
                             forge: repository.forge,
                             forgeHost: repository.forgeHost,

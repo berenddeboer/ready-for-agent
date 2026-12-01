@@ -114,6 +114,7 @@ class GitHubApiRepositoryUnavailableError extends Schema.TaggedError<GitHubApiRe
 const READY_FOR_AGENT_LABEL = "ready-for-agent"
 const PAGE_SIZE = 100
 const REQUEST_TIMEOUT = "30 seconds"
+const CI_GATE_JOB_METADATA_TIMEOUT_MS = 1_000
 const DEFAULT_MAX_EXCERPT_CHARS = 12_000
 
 class GitHubHttpError extends Error {
@@ -5142,7 +5143,9 @@ const makeObserveCiGate =
           ? decisive
           : undefined
       const originalRunIdentity = input.originalFailedRunIdentities?.[identity]
-      const metadataTimeout = AbortSignal.timeout(1_000)
+      const metadataTimeout = AbortSignal.timeout(
+        CI_GATE_JOB_METADATA_TIMEOUT_MS,
+      )
       const metadataSignal =
         signal === undefined
           ? metadataTimeout
