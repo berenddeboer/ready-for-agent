@@ -182,6 +182,8 @@ export const CiFailureIncidentDefinitionRecord = Schema.Struct({
   displayLabel: Schema.String,
   firstFailedRunIdentity: Schema.NullOr(Schema.String),
   firstFailedRunHtmlUrl: Schema.NullOr(Schema.String),
+  firstFailedJobName: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  firstFailedJobHtmlUrl: Schema.optionalKey(Schema.NullOr(Schema.String)),
   joinedAt: Schema.Date,
 })
 export type CiFailureIncidentDefinitionRecord =
@@ -580,6 +582,8 @@ export const CiFailureIncidentDefinitionSqlRow = Schema.Struct({
   displayLabel: Schema.String,
   firstFailedRunIdentity: Schema.NullOr(Schema.String),
   firstFailedRunHtmlUrl: Schema.NullOr(Schema.String),
+  firstFailedJobName: Schema.NullOr(Schema.String),
+  firstFailedJobHtmlUrl: Schema.NullOr(Schema.String),
   joinedAt: Schema.DateFromMillis,
 }).pipe(
   Schema.encodeKeys({
@@ -587,6 +591,8 @@ export const CiFailureIncidentDefinitionSqlRow = Schema.Struct({
     displayLabel: "display_label",
     firstFailedRunIdentity: "first_failed_run_identity",
     firstFailedRunHtmlUrl: "first_failed_run_html_url",
+    firstFailedJobName: "first_failed_job_name",
+    firstFailedJobHtmlUrl: "first_failed_job_html_url",
     joinedAt: "joined_at",
   }),
 )

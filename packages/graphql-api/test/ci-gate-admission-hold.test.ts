@@ -627,6 +627,67 @@ describe("Hold ordinary remote admission during CI failure", () => {
       }),
     )
     expect(await readDashboard()).toEqual(inBuildLane(running))
+    const readRetry = async () => {
+      const response = await api.fetch(
+        graphqlRequest({
+          query: `query {
+            repositories { ciGate { activeRepair { retry {
+              runId originalAttempt phase waitingForOriginalRun replacementAttempt
+            } } } }
+          }`,
+        }),
+      )
+      return response.json()
+    }
+    const retryProjection = (
+      phase: string,
+      replacementAttempt: number | null,
+    ) => ({
+      data: {
+        repositories: [
+          {
+            ciGate: {
+              activeRepair: {
+                retry: {
+                  runId: "100",
+                  originalAttempt: 1,
+                  phase,
+                  replacementAttempt,
+                  waitingForOriginalRun: false,
+                },
+              },
+            },
+          },
+        ],
+      },
+    })
+    expect(await readRetry()).toEqual(retryProjection("accepted", null))
+
+    await runtime.runPromise(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* sql.unsafe(
+          "UPDATE work_item SET ci_repair_retry = json_set(ci_repair_retry, '$.phase', json(?)) WHERE id = ?",
+          [
+            JSON.stringify({ kind: "waiting", originalRunFinished: true }),
+            workItemId,
+          ],
+        )
+        yield* sql.unsafe(
+          `UPDATE step_run SET status = 'succeeded', finished_at = started_at,
+             reason_message = ? WHERE id = 'srun-ci-repair-wake'`,
+          [
+            "Adopted replacement attempt 3 of GitHub run 100; waiting for it to finish.",
+          ],
+        )
+        yield* sql.unsafe(
+          `INSERT INTO step_run (id, work_item_id, step, status, queued_at, created_at, updated_at)
+           VALUES ('srun-ci-repair-adopted-poll', ?, 'implement', 'queued', ?, ?, ?)`,
+          [workItemId, cooldownUntil + 1_000, cooldownUntil, cooldownUntil],
+        )
+      }),
+    )
+    expect(await readRetry()).toEqual(retryProjection("waiting", 3))
   })
 
   test("places Implement Now in Queue as Waiting for CI Repair without Failed or Needs Human", async () => {

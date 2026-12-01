@@ -97,6 +97,7 @@ import {
 } from "./ci-repair-baseline.js"
 import {
   ciRepairRetryDeadline,
+  ciRepairRetryProgress,
   ciRepairRetryWaitingForOriginalRun,
   loadCiRepairRetryRequest,
   requestCiRepairRetry,
@@ -1117,6 +1118,7 @@ const toWorkItemRecord = (
       return {
         ...shared,
         origin,
+        retryProgress: ciRepairRetryProgress(row.ci_repair_retry, stepRuns),
         retryWaitingForOriginalRun: ciRepairRetryWaitingForOriginalRun(
           row.ci_repair_retry,
           stepRuns,

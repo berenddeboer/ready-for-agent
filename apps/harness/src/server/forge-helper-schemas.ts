@@ -146,6 +146,11 @@ export const SerializedCiGateCatalog = Schema.Array(
   }),
 )
 
+const SerializedCiGateFailedJob = Schema.Struct({
+  name: Schema.NullOr(Schema.String),
+  htmlUrl: Schema.NullOr(Schema.String),
+})
+
 const SerializedCiGateObservedRun = Schema.Struct({
   runIdentity: RequiredString,
   htmlUrl: Schema.NullOr(Schema.String),
@@ -165,6 +170,7 @@ const SerializedCiGateObservedRun = Schema.Struct({
    */
   orderKey: Schema.optionalKey(RequiredString),
   earlyJobFailure: Schema.optionalKey(Schema.Boolean),
+  failedJob: Schema.optionalKey(SerializedCiGateFailedJob),
 })
 
 export const SerializedCiGateObservation = Schema.Struct({
@@ -175,6 +181,12 @@ export const SerializedCiGateObservation = Schema.Struct({
         identity: RequiredString,
         kind: Schema.Literal("observed"),
         runs: Schema.Array(SerializedCiGateObservedRun),
+        originalFailedJob: Schema.optionalKey(
+          Schema.Struct({
+            runIdentity: RequiredString,
+            job: SerializedCiGateFailedJob,
+          }),
+        ),
       }),
       Schema.Struct({
         identity: RequiredString,

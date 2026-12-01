@@ -2472,10 +2472,17 @@ describe("Keymaxxer-backed GitHub layer", () => {
   )
 
   it.effect(
-    "forwards last-seen CI Gate run identities to the observe helper",
+    "round-trips original failed-job evidence through the CI Gate observe helper",
     () =>
       Effect.gen(function* () {
         const runs: RunWithSecretsInput[] = []
+        const originalFailedJob = {
+          runIdentity: "99:1",
+          job: {
+            name: "Tests",
+            htmlUrl: "https://github.com/acme/widgets/actions/runs/99/job/2",
+          },
+        }
         const keymaxxerLayer = Layer.succeed(KeymaxxerService, {
           initialize: Effect.void,
           findSecret: () => Effect.succeed("GITHUB_TOKEN_ACME_WIDGETS"),
@@ -2489,7 +2496,12 @@ describe("Keymaxxer-backed GitHub layer", () => {
               stdout: JSON.stringify({
                 defaultBranch: "main",
                 observations: [
-                  { identity: "161335", kind: "observed", runs: [] },
+                  {
+                    identity: "161335",
+                    kind: "observed",
+                    runs: [],
+                    originalFailedJob,
+                  },
                 ],
               }),
               stderr: successfulHelperControl,
@@ -2504,15 +2516,18 @@ describe("Keymaxxer-backed GitHub layer", () => {
           return yield* github.observeCiGate(acmeWidgets, {
             definitionIdentities: ["161335"],
             lastRunIdentities: { "161335": "100:1" },
+            originalFailedRunIdentities: { "161335": "99:1" },
           })
         }).pipe(Effect.provide(layer))
         expect(observation.defaultBranch).toBe("main")
+        expect(observation.observations[0]).toMatchObject({ originalFailedJob })
         expect(runs[0]?.command).toContain("observe-ci-gate")
         expect(runs[0]?.command).toContain(
           encodeArgument(
             JSON.stringify({
               definitionIdentities: ["161335"],
               lastRunIdentities: { "161335": "100:1" },
+              originalFailedRunIdentities: { "161335": "99:1" },
             }),
           ),
         )

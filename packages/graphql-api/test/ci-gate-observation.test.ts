@@ -125,6 +125,7 @@ const ciGateQuery = (repositoryId: string) => ({
           displayLabel
           failureLatched
           diagnostic
+          coverageDiagnostic
           latestRun {
             runIdentity
             htmlUrl
@@ -144,7 +145,7 @@ const ciGateQuery = (repositoryId: string) => ({
           status
           summary
           failedDefinitions { identity displayLabel }
-          failedRuns { definitionIdentity displayLabel htmlUrl }
+          failedRuns { definitionIdentity displayLabel runIdentity htmlUrl failedJobName failedJobHtmlUrl }
         }
         latestResolvedIncident {
           status
@@ -453,6 +454,7 @@ describe("Repository CI Gate observation", () => {
               displayLabel: string
               failureLatched: boolean
               diagnostic: string | null
+              coverageDiagnostic: string | null
               latestRun: {
                 runIdentity: string
                 htmlUrl: string | null
@@ -478,7 +480,10 @@ describe("Repository CI Gate observation", () => {
               failedRuns: ReadonlyArray<{
                 definitionIdentity: string
                 displayLabel: string
+                runIdentity: string | null
                 htmlUrl: string | null
+                failedJobName: string | null
+                failedJobHtmlUrl: string | null
               }>
             } | null
             latestResolvedIncident: {
@@ -594,19 +599,16 @@ describe("Repository CI Gate observation", () => {
 
   test("a failed job closes the gate before the run finishes and asks for repair", async () => {
     const repository = await addRepository()
+    const originalRun = observedRun({
+      runIdentity: "700:1",
+      rawStatus: "in_progress",
+      rawConclusion: null,
+      earlyJobFailure: true,
+    })
     observe = () =>
       Effect.succeed({
         defaultBranch: "main",
-        observations: [
-          observedDefinition("161335", [
-            observedRun({
-              runIdentity: "700:1",
-              rawStatus: "in_progress",
-              rawConclusion: null,
-              earlyJobFailure: true,
-            }),
-          ]),
-        ],
+        observations: [observedDefinition("161335", [originalRun])],
       })
     await saveSelection(repository.id, ["161335"])
     const gate = await fetchCiGate(repository.id)
@@ -621,6 +623,128 @@ describe("Repository CI Gate observation", () => {
       "2026-09-07T12:05:00.000Z",
     )
     expect(consideredRepositories).toContain(repository.id)
+    expect(gate.activeIncident?.failedRuns[0]).toMatchObject({
+      runIdentity: "700:1",
+      failedJobName: null,
+      failedJobHtmlUrl: null,
+    })
+
+    const replacement = {
+      ...observedRun({
+        runIdentity: "700:2",
+        rawStatus: "completed",
+        rawConclusion: "failure",
+      }),
+      failedJob: {
+        name: "Different job",
+        htmlUrl: "https://github.com/acme/widgets/actions/runs/700/job/4",
+      },
+    }
+    observe = () =>
+      Effect.succeed({
+        defaultBranch: "main",
+        observations: [
+          observedDefinition("161335", [
+            {
+              ...originalRun,
+              rawStatus: "completed",
+              rawConclusion: "failure",
+              earlyJobFailure: false,
+              failedJob: {
+                name: "Tests",
+                htmlUrl:
+                  "https://github.com/acme/widgets/actions/runs/700/job/2",
+              },
+            },
+          ]),
+        ],
+      })
+    await refresh(repository.id)
+    expect(
+      (await fetchCiGate(repository.id)).activeIncident?.failedRuns[0],
+    ).toMatchObject({
+      runIdentity: "700:1",
+      failedJobName: "Tests",
+      failedJobHtmlUrl:
+        "https://github.com/acme/widgets/actions/runs/700/job/2",
+    })
+
+    observe = () =>
+      Effect.succeed({
+        defaultBranch: "main",
+        observations: [observedDefinition("161335", [replacement])],
+      })
+    await refresh(repository.id)
+    const afterRerun = await fetchCiGate(repository.id)
+    expect(afterRerun.definitions[0]?.failingRun?.runIdentity).toBe("700:2")
+    expect(afterRerun.activeIncident?.failedRuns[0]).toMatchObject({
+      runIdentity: "700:1",
+      htmlUrl: "https://github.com/acme/widgets/actions/runs/700",
+      failedJobName: "Tests",
+      failedJobHtmlUrl:
+        "https://github.com/acme/widgets/actions/runs/700/job/2",
+    })
+  })
+
+  test("fills in the original job after a newer failure replaces the latch", async () => {
+    const repository = await addRepository()
+    observe = () =>
+      Effect.succeed({
+        defaultBranch: "main",
+        observations: [
+          observedDefinition("161335", [
+            observedRun({
+              runIdentity: "800:1",
+              rawStatus: "completed",
+              rawConclusion: "failure",
+            }),
+          ]),
+        ],
+      })
+    await saveSelection(repository.id, ["161335"])
+    expect(
+      (await fetchCiGate(repository.id)).activeIncident?.failedRuns[0],
+    ).toMatchObject({
+      runIdentity: "800:1",
+      failedJobName: null,
+      failedJobHtmlUrl: null,
+    })
+    const originalJob = {
+      name: "Original tests",
+      htmlUrl: "https://github.com/acme/widgets/actions/runs/800/job/42",
+    }
+    observe = (_repository, input) => {
+      expect(input.originalFailedRunIdentities).toEqual({ "161335": "800:1" })
+      return Effect.succeed({
+        defaultBranch: "main",
+        observations: [
+          {
+            identity: "161335",
+            kind: "observed",
+            runs: [
+              {
+                ...observedRun({
+                  runIdentity: "900:1",
+                  rawStatus: "completed",
+                  rawConclusion: "failure",
+                }),
+                failedJob: { name: "New failure", htmlUrl: null },
+              },
+            ],
+            originalFailedJob: { runIdentity: "800:1", job: originalJob },
+          },
+        ],
+      })
+    }
+    await refresh(repository.id)
+    const gate = await fetchCiGate(repository.id)
+    expect(gate.status).toBe("CLOSED")
+    expect(gate.definitions[0]?.failingRun?.runIdentity).toBe("900:1")
+    expect(gate.activeIncident?.failedRuns[0]).toMatchObject({
+      runIdentity: "800:1",
+      failedJobName: originalJob.name,
+      failedJobHtmlUrl: originalJob.htmlUrl,
+    })
   })
 
   test("a new run does not inherit an older order key, and a failed poll keeps the last one", async () => {
@@ -1880,6 +2004,8 @@ describe("Repository CI Gate observation", () => {
     expect(gate.status).toBe("CLOSED")
     expect(gate.definitions[0]?.failureLatched).toBe(true)
     expect(gate.definitions[0]?.latestRun?.runIdentity).toBe("41698504657:1")
+    expect(gate.definitions[0]?.diagnostic).toBeNull()
+    expect(gate.definitions[0]?.coverageDiagnostic).toContain("timed out")
     const stored = await runtime.runPromise(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient

@@ -157,6 +157,7 @@ export const repositoriesQuery = {
             diagnosticMetadata: true,
             failureLatched: true,
             diagnostic: true,
+            coverageDiagnostic: true,
             latestRun: {
               runIdentity: true,
               htmlUrl: true,
@@ -180,6 +181,14 @@ export const repositoriesQuery = {
           activeIncident: {
             id: true,
             openedAt: true,
+            failedRuns: {
+              definitionIdentity: true,
+              displayLabel: true,
+              runIdentity: true,
+              htmlUrl: true,
+              failedJobName: true,
+              failedJobHtmlUrl: true,
+            },
           },
           incidentHistory: {
             id: true,
@@ -198,6 +207,13 @@ export const repositoriesQuery = {
             stateLabel: true,
             statusLabel: true,
             htmlUrl: true,
+            retry: {
+              runId: true,
+              originalAttempt: true,
+              phase: true,
+              replacementAttempt: true,
+              waitingForOriginalRun: true,
+            },
           },
           canStartCiRepair: true,
         },

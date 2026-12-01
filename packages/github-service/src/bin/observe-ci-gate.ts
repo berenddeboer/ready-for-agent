@@ -11,6 +11,9 @@ import {
 const ObserveCiGateArguments = Schema.Struct({
   definitionIdentities: Schema.Array(Schema.String),
   lastRunIdentities: Schema.Record(Schema.String, Schema.String),
+  originalFailedRunIdentities: Schema.optionalKey(
+    Schema.Record(Schema.String, Schema.String),
+  ),
 })
 
 export const observeCiGateProgram = (args: ReadonlyArray<string>) =>

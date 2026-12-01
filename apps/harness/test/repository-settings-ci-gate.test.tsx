@@ -165,7 +165,6 @@ describe("Repository settings CI Gate Definitions", () => {
       join(import.meta.dir, "../src/ci-gate-status-story-view.tsx"),
       "utf8",
     )
-    expect(story).toContain("View run")
     expect(story).toContain("Last checked")
     expect(story).toContain("Current incident")
     expect(story).toContain("Incident opened:")
@@ -292,9 +291,8 @@ describe("Repository settings CI Gate catalog presentation", () => {
       nowMs: Date.parse("2026-10-30T12:00:00.000Z"),
     })
     expect(html).toContain("CI Gate · Closed")
-    expect(html).toContain(
-      "CI failed on trunk. The gate remains closed until recovery is confirmed.",
-    )
+    expect(html).toContain("Waiting for a newer successful CI result on trunk.")
+    expect(html).not.toContain("CI failed on trunk.")
     expect(html).not.toContain("Current incident")
     expect(html).not.toContain("Active incident")
     expect(html).toContain("Resolved incidents from the last 7 days")
@@ -358,9 +356,8 @@ describe("Repository settings CI Gate catalog presentation", () => {
       },
     })
     expect(html).toContain("CI Gate · Closed")
-    expect(html).toContain(
-      "CI failed on trunk. The gate remains closed until recovery is confirmed.",
-    )
+    expect(html).toContain("Waiting for a newer successful CI result on trunk.")
+    expect(html).not.toContain("CI failed on trunk.")
     expect(html).not.toContain("Current status: CI disabled")
   })
 

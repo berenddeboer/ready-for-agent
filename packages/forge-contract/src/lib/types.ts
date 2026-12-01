@@ -38,6 +38,10 @@ export interface CiGateObservedRun {
    * Forges leave this unset and keep using terminal runs.
    */
   readonly earlyJobFailure?: boolean
+  readonly failedJob?: {
+    readonly name: string | null
+    readonly htmlUrl: string | null
+  }
 }
 
 export type CiGateDefinitionObservation =
@@ -45,6 +49,8 @@ export type CiGateDefinitionObservation =
       readonly identity: string
       readonly kind: "observed"
       readonly runs: readonly CiGateObservedRun[]
+      /** Display evidence for an original failure, independent of run ordering and latch decisions. */
+      readonly originalFailedJob?: CiGateFailedJobEvidence
       /**
        * True when this request's provider page was short, so no older runs
        * remain in the queried window. Absent means the caller may infer it
@@ -58,6 +64,11 @@ export type CiGateDefinitionObservation =
       readonly reason: "permission" | "not_found" | "error"
       readonly message: string
     }
+
+export interface CiGateFailedJobEvidence {
+  readonly runIdentity: string
+  readonly job: NonNullable<CiGateObservedRun["failedJob"]>
+}
 
 /**
  * Ordered observations for selected CI Gate Definitions on the current
@@ -107,6 +118,8 @@ export interface ObserveCiGateInput {
    * fetches one newest page, and catch-up uses `scope` bounds.
    */
   readonly lastRunIdentities: { readonly [definitionIdentity: string]: string }
+  /** Original incident attempts whose job details are still missing. */
+  readonly originalFailedRunIdentities?: Readonly<Record<string, string>>
   readonly scope?: CiGateObservationScope
 }
 
