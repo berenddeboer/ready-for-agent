@@ -277,6 +277,41 @@ const seedCiRepairReplay = (cwd: string) =>
   })
 
 describe("implement", () => {
+  it.each([
+    { mode: "start", sessionId: null },
+    { mode: "continue", sessionId: "ses_implement_decision" },
+  ])("isolates the final decision on $mode", ({ sessionId }) => {
+    const replySessionId = "ses_implement_decision"
+    const request = "Should implementation use the smaller scope?"
+    return withOpenCodeHandoffReplay(
+      {
+        sessionId: replySessionId,
+        toolStepText: "READY_FOR_AGENT_RESULT: PROCESSED",
+        reply: [request, "READY_FOR_AGENT_RESULT: DECISION_NEEDED"],
+        backgroundReplies: [],
+      },
+      async ({ cwd, layer }) => {
+        const result = await run(
+          Effect.gen(function* () {
+            const repository = yield* seedRepository(cwd)
+            const context = baseContext(cwd, {
+              repositoryId: repository.id,
+              sessionId,
+            })
+            yield* seedWorkItem(context.workItemId, repository.id)
+            return yield* implement(context)
+          }),
+          layer,
+        )
+        expect(result).toEqual({
+          _tag: "decision_needed",
+          sessionId: replySessionId,
+          request,
+        })
+      },
+    )
+  })
+
   describe("OpenCode decision Resume", () => {
     const sessionId = "ses_decision_resume"
     const marker = "READY_FOR_AGENT_RESULT: DECISION_NEEDED"
@@ -290,48 +325,48 @@ describe("implement", () => {
         operatorReply,
         toolStepText: "Inspecting files.",
         reply: [request, marker],
+        outcome: "decision_needed",
       },
       { name: "uncontended", reply: ["Implemented the agreed change."] },
       {
         name: "mixed harness markers",
         operatorReply,
         reply: [request, "READY_FOR_AGENT_RESULT: PROCESSED", marker],
-        invalid: true,
+        outcome: "invalid",
       },
       {
         name: "duplicate harness markers",
         operatorReply,
         reply: [request, marker, marker],
-        invalid: true,
+        outcome: "invalid",
       },
       {
         name: "non-final harness marker",
         operatorReply,
         reply: [request, marker, "Tests passed."],
-        invalid: true,
+        outcome: "invalid",
       },
       {
-        name: "non-final tool-step marker before an empty final reply",
+        name: "ignores a tool-step decision marker before an empty final reply",
         operatorReply,
         toolStepText: `${request}\n${marker}`,
         reply: [],
-        invalid: true,
       },
       {
         name: "marker-only final reply after tool narration",
         operatorReply,
         toolStepText: "Inspecting files.",
         reply: [marker],
-        invalid: true,
+        outcome: "invalid",
       },
       {
-        name: "conflicting tool-step marker before a valid final decision",
+        name: "accepts a valid final decision after a conflicting tool-step marker",
         operatorReply,
         toolStepText: "READY_FOR_AGENT_RESULT: PROCESSED",
         reply: [request, marker],
-        invalid: true,
+        outcome: "decision_needed",
       },
-    ])("$name", ({ operatorReply, reply, toolStepText, invalid }) =>
+    ])("$name", ({ operatorReply, reply, toolStepText, outcome }) =>
       withQueuedOpenCodeReplay(
         {
           sessionId,
@@ -360,7 +395,7 @@ describe("implement", () => {
             }),
             layer,
           )
-          if (invalid) {
+          if (outcome === "invalid") {
             expect(result).toMatchObject({
               _tag: "Failure",
               failure: {
@@ -370,9 +405,10 @@ describe("implement", () => {
           } else {
             expect(result).toMatchObject({
               _tag: "Success",
-              success: operatorReply
-                ? { _tag: "decision_needed", sessionId, request }
-                : sessionId,
+              success:
+                outcome === "decision_needed"
+                  ? { _tag: "decision_needed", sessionId, request }
+                  : sessionId,
             })
           }
           expect(prompts).toHaveLength(1)
