@@ -1,4 +1,6 @@
-import { readFileSync } from "node:fs"
+import { lstatSync, readFileSync } from "node:fs"
+import { homedir } from "node:os"
+import { isAbsolute, join } from "node:path"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import { z } from "zod"
@@ -20,14 +22,38 @@ const destinationsSchema = z.record(
 )
 type Destinations = z.infer<typeof destinationsSchema>
 
-export function readWebhookDestinations(path?: string): Destinations {
-  if (!path) return {}
+export function readWebhookDestinations(
+  environment: Partial<Record<string, string | undefined>>,
+): Destinations {
+  const override = environment.READY_FOR_AGENT_WEBHOOKS_FILE
+  const xdgConfigHome = environment.XDG_CONFIG_HOME
+  const path =
+    override ||
+    join(
+      xdgConfigHome && isAbsolute(xdgConfigHome)
+        ? xdgConfigHome
+        : join(environment.HOME || homedir(), ".config"),
+      "ready-for-agent",
+      "webhooks.json",
+    )
   try {
     return destinationsSchema.parse(JSON.parse(readFileSync(path, "utf8")))
-  } catch {
-    throw new Error(
-      "Cannot read paired destinations from READY_FOR_AGENT_WEBHOOKS_FILE",
-    )
+  } catch (error) {
+    if (
+      !override &&
+      error instanceof Error &&
+      "code" in error &&
+      error.code === "ENOENT"
+    ) {
+      try {
+        // A dangling symlink also yields ENOENT when read, but still exists.
+        if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return {}
+      } catch {
+        // If we cannot confirm the path is absent, report a configuration error.
+      }
+    }
+    const source = override ? "READY_FOR_AGENT_WEBHOOKS_FILE" : path
+    throw new Error(`Cannot read paired destinations from ${source}`)
   }
 }
 

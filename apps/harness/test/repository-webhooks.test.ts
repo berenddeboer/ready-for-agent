@@ -1,4 +1,11 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  rmdirSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Layer, ManagedRuntime } from "effect"
@@ -14,17 +21,93 @@ import { expect, test } from "bun:test"
 test("pairing accepts HTTPS and rejects invalid configuration without exposing its key", () => {
   const root = mkdtempSync(join(tmpdir(), "webhook-pairing-"))
   const path = join(root, "paired.json")
+  const environment = { READY_FOR_AGENT_WEBHOOKS_FILE: path }
   try {
     const destination = {
       routine: { url: "https://example.org/hook", bearerKey: "fixture-key" },
     }
     writeFileSync(path, JSON.stringify(destination), { mode: 0o600 })
-    expect(readWebhookDestinations(path)).toEqual(destination)
+    expect(readWebhookDestinations(environment)).toEqual(destination)
     destination.routine.url = "http://example.org"
     writeFileSync(path, JSON.stringify(destination))
-    expect(() => readWebhookDestinations(path)).toThrow(
+    expect(() => readWebhookDestinations(environment)).toThrow(
       /^Cannot read paired destinations from READY_FOR_AGENT_WEBHOOKS_FILE$/,
     )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("discovers webhook destinations from XDG or the harness user's home", () => {
+  const root = mkdtempSync(join(tmpdir(), "webhook-pairing-"))
+  const home = join(root, "home")
+  const xdg = join(root, "xdg")
+  const homeConfig = join(home, ".config", "ready-for-agent")
+  const xdgConfig = join(xdg, "ready-for-agent")
+  const destination = {
+    url: "https://example.org/hook",
+    bearerKey: "fixture-key",
+  }
+  try {
+    mkdirSync(homeConfig, { recursive: true })
+    writeFileSync(
+      join(homeConfig, "webhooks.json"),
+      JSON.stringify({ home: destination }),
+    )
+    expect(readWebhookDestinations({ HOME: home })).toEqual({
+      home: destination,
+    })
+    expect(
+      readWebhookDestinations({
+        HOME: home,
+        XDG_CONFIG_HOME: "relative",
+        READY_FOR_AGENT_WEBHOOKS_FILE: "",
+      }),
+    ).toEqual({ home: destination })
+
+    const environment = { HOME: home, XDG_CONFIG_HOME: xdg }
+    expect(readWebhookDestinations(environment)).toEqual({})
+    mkdirSync(xdgConfig, { recursive: true })
+    writeFileSync(
+      join(xdgConfig, "webhooks.json"),
+      JSON.stringify({ xdg: destination }),
+    )
+    expect(readWebhookDestinations(environment)).toEqual({ xdg: destination })
+
+    const override = join(root, "paired.json")
+    const explicit = { ...environment, READY_FOR_AGENT_WEBHOOKS_FILE: override }
+    expect(() => readWebhookDestinations(explicit)).toThrow(
+      /^Cannot read paired destinations from READY_FOR_AGENT_WEBHOOKS_FILE$/,
+    )
+    writeFileSync(override, JSON.stringify({ custom: destination }))
+    expect(readWebhookDestinations(explicit)).toEqual({ custom: destination })
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("reports unreadable or invalid default webhook configuration without exposing its contents", () => {
+  const root = mkdtempSync(join(tmpdir(), "webhook-pairing-"))
+  const path = join(root, "ready-for-agent", "webhooks.json")
+  const readDefault = () => readWebhookDestinations({ XDG_CONFIG_HOME: root })
+  const error = new Error(`Cannot read paired destinations from ${path}`)
+  try {
+    expect(readDefault()).toEqual({})
+    mkdirSync(path, { recursive: true })
+    expect(readDefault).toThrow(error)
+    rmdirSync(path)
+    writeFileSync(path, '{"bearerKey":"fixture-key",')
+    expect(readDefault).toThrow(error)
+    rmSync(path)
+
+    const target = join(root, "mounted-webhooks.json")
+    symlinkSync(target, path)
+    expect(readDefault).toThrow(error)
+    const destinations = {
+      routine: { url: "https://example.org/hook", bearerKey: "fixture-key" },
+    }
+    writeFileSync(target, JSON.stringify(destinations))
+    expect(readDefault()).toEqual(destinations)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
