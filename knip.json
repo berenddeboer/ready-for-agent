@@ -1,5 +1,5 @@
 {
-  "$schema": "https://unpkg.com/knip@5/schema.json",
+  "$schema": "https://unpkg.com/knip@6/schema.json",
   "ignoreDependencies": [
     "@swc/helpers",
     "effect-solutions",
@@ -20,6 +20,7 @@
       "project": ["scripts/**/*.{ts,mjs}"]
     },
     "apps/harness": {
+      "ignoreUnresolved": ["src/main.ts", "e2e/support/start-live-harness.ts"],
       "entry": [
         "src/router.tsx",
         "src/server.ts",
@@ -41,6 +42,7 @@
       "project": ["src/**/*.ts", "test/**/*.ts"]
     },
     "apps/ready-for-agent": {
+      "ignoreUnresolved": ["src/main.ts", "scripts/update-usage-docs.ts"],
       "entry": [
         "src/**/*.test.ts",
         "src/main.ts",
@@ -54,6 +56,7 @@
       "project": ["src/**/*.ts", "bin/**/*.{js,ts}", "scripts/**/*.ts"]
     },
     "packages/github-service": {
+      "ignoreUnresolved": ["src/bin/get-open-pr-number.ts"],
       "entry": [
         "src/bin/get-open-pr-number.ts",
         "src/bin/get-pr-check-status.ts",

@@ -16,12 +16,12 @@
     }
   },
   "dependencies": {
-    "effect": "4.0.6",
-    "tslib": "^2.8.1"
+    "effect": "4.1.7",
+    "tslib": "^2.9.1"
   },
   "devDependencies": {
-    "@types/n3": "^1.26.5",
+    "@types/n3": "^1.26.6",
     "n3": "^2.13.12",
-    "rdf-validate-shacl": "^0.6.5"
+    "rdf-validate-shacl": "^0.7.0"
   }
 }

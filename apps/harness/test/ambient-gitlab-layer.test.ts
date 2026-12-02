@@ -80,6 +80,9 @@ const glabProcessLayer = (options: {
       if (!ChildProcess.isStandardCommand(command)) {
         throw new Error("expected standard command")
       }
+      if (!command.args.every((arg) => typeof arg === "string")) {
+        throw new Error("expected plain string arguments for glab")
+      }
       const args = [command.command, ...command.args]
       commands.push(args)
       const hostIndex = command.args.indexOf("--hostname")
