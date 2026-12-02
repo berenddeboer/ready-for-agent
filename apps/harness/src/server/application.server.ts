@@ -235,9 +235,7 @@ export const createApplication = async (
   options: CreateApplicationOptions = {},
 ): Promise<Application> => {
   const configLayer = environmentConfigLayer(environment)
-  const destinations = readWebhookDestinations(
-    environment.READY_FOR_AGENT_WEBHOOKS_FILE,
-  )
+  const destinations = readWebhookDestinations(environment)
   const config = await Effect.runPromise(loadApplicationConfig(environment))
   const sidecarUrl = config.keymaxxerSidecarUrl
   const databaseLayer = DbServiceLive.pipe(Layer.provideMerge(DatabaseLive))

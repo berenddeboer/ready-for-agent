@@ -307,16 +307,23 @@ clients write access.
 ### Wake a Grok Bot routine on repository events
 
 Create a [webhook trigger in Grok](https://docs.grok.com/grok-bot/routine-triggers#webhooks).
-On the harness host, save the routine URL and bearer key in a private JSON file
-outside the repository (readable only by the harness user). For example:
+On the harness host, save the routine URL and bearer key in
+`$XDG_CONFIG_HOME/ready-for-agent/webhooks.json` if `XDG_CONFIG_HOME` is an
+absolute path, or `~/.config/ready-for-agent/webhooks.json` in the harness user's
+home otherwise. Keep the file outside the repository and readable only by the
+harness user. For example:
 
 ```json
 {"grok-work":{"url":"https://example.org/replace-with-routine-url","bearerKey":"<routine-bearer-key>"}}
 ```
 
-Set `READY_FOR_AGENT_WEBHOOKS_FILE` to the file's absolute path in the harness
-environment and restart the harness. One destination can serve multiple repositories.
-Over the existing MCP connection, ask the Bot to call `subscribe`:
+To use a different file, set `READY_FOR_AGENT_WEBHOOKS_FILE` to its path in the
+harness environment. The harness reads the selected file at startup; restart it
+after making changes. If the default file is absent, the harness starts with no
+webhook destinations.
+
+One destination can serve multiple repositories. Over the existing MCP
+connection, ask the Bot to call `subscribe`:
 
 ```json
 {"repository":"github.com://acme/widgets","destination":"grok-work","events":["work_available","attention_needed","pr_merged"]}
