@@ -130,6 +130,13 @@ test("paired filters survive restart and retry only matching observations", asyn
     })
     expect(received[0]?.authorization).toBe("Bearer fixture-key")
     expect(received[0]?.body).not.toContain("fixture-key")
+    // Removing the blocker changes issue 3's action, but it was already
+    // announced as a candidate. Neither action change is a new intake entry.
+    await issue(watched.id, 3)
+    await reconcile(watched.id)
+    await issue(watched.id, 3, true)
+    await reconcile(watched.id)
+    expect(await runtime.runPromise(hooks.deliverNext)).toBe(false)
     await runtime.runPromise(sql`INSERT INTO work_item
       (id,repository_id,issue_number,issue_native_id,issue_display_id,pull_request_number,state,state_ready_at,created_at,updated_at)
       VALUES ('wi-test',${watched.id},2,'2','2',42,'implement',0,0,0)`)
