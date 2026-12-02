@@ -1,4 +1,13 @@
-import { Clock, Context, Effect, Layer, PubSub, Schema, Stream } from "effect"
+import {
+  Clock,
+  Context,
+  Effect,
+  Layer,
+  PubSub,
+  Queue,
+  Schema,
+  Stream,
+} from "effect"
 import { SqlClient } from "effect/sql"
 import type { SqlError } from "effect/sql/SqlError"
 import { ulid } from "ulidx"
@@ -22,6 +31,7 @@ import {
   RepositoryIdentityChangeBlockedError,
   RepositoryNotFoundError,
 } from "./errors.js"
+import { repositorySubscriptions } from "./repository-subscriptions.js"
 import {
   type AddRepositoryInput,
   type BackendModelPrefs,
@@ -482,6 +492,10 @@ export interface DbServiceShape {
    */
   readonly notifyIssuesChanged: (repositoryId: string) => Effect.Effect<void>
   readonly notifyWorkItemsChanged: (repositoryId: string) => Effect.Effect<void>
+  readonly recordConfirmedMerge: (
+    workItemId: string,
+    observedPr: number,
+  ) => Effect.Effect<void, DatabaseError>
   readonly getConfig: Effect.Effect<ConfigRecord, DatabaseError>
   /**
    * Nullable maximum Provider Recovery wait in milliseconds. Null means keep
@@ -2939,23 +2953,56 @@ export const DbServiceLive = Layer.effect(
       },
     )
 
+    const subscriptions = repositorySubscriptions(sql, listIssues)
+    const observationRetries = yield* Queue.unbounded<string>()
+    const observeWorkItems = (repositoryId: string) =>
+      subscriptions.observeWorkItems(repositoryId).pipe(
+        Effect.catch(() =>
+          Effect.gen(function* () {
+            yield* Effect.logWarning("Retrying Work Item observation", {
+              repositoryId,
+            })
+            yield* Queue.offer(observationRetries, repositoryId)
+          }),
+        ),
+      )
+
+    // Reconcile the last durable baselines before exposing DbService to the
+    // lifecycle worker. No HTTP calls or replay of existing subscriptions.
+    const watchedRepositories = yield* sql<{ repositoryId: string }>`
+      SELECT DISTINCT repository_id AS repositoryId FROM repository_subscription`.pipe(
+      Effect.mapError(toDatabaseError),
+    )
+    for (const { repositoryId } of watchedRepositories)
+      yield* observeWorkItems(repositoryId)
+    yield* Effect.gen(function* () {
+      const pending = yield* Queue.takeAll(observationRetries)
+      yield* Effect.sleep("1 second")
+      for (const repositoryId of new Set(pending))
+        yield* observeWorkItems(repositoryId)
+    }).pipe(Effect.forever, Effect.forkScoped)
     const markIssuesReconciled = Effect.fn("DbService.markIssuesReconciled")(
       function* (repositoryId: string, reconciledAt: Date) {
         const now = yield* Clock.currentTimeMillis
-        const result = yield* sql
-          .unsafe(
-            `UPDATE repository
+        const result = yield* sql.unsafe(
+          `UPDATE repository
              SET issues_reconciled_at = ?, updated_at = ?
              WHERE id = ?
              RETURNING id`,
-            [reconciledAt.getTime(), now, repositoryId],
-          )
-          .pipe(Effect.mapError(toDatabaseError))
+          [reconciledAt.getTime(), now, repositoryId],
+        )
 
         if (!result[0]) {
           return yield* new RepositoryNotFoundError({ repositoryId })
         }
+        yield* subscriptions.refreshReconciledIssues(repositoryId)
       },
+      sql.withTransaction,
+      (commit, repositoryId) =>
+        commit.pipe(Effect.andThen(observeWorkItems(repositoryId))),
+      Effect.mapError((error) =>
+        error._tag === "SqlError" ? toDatabaseError(error) : error,
+      ),
     )
 
     const notifyIssuesChanged = Effect.fn("DbService.notifyIssuesChanged")(
@@ -2968,9 +3015,24 @@ export const DbServiceLive = Layer.effect(
       "DbService.notifyWorkItemsChanged",
     )(function* (repositoryId: string) {
       yield* publishWorkItemsChanged(repositoryId)
+      yield* observeWorkItems(repositoryId)
     })
 
     return DbService.of({
+      recordConfirmedMerge: Effect.fn(function* (
+        workItemId: string,
+        observedPr: number,
+      ) {
+        const rows = yield* sql<{
+          repositoryId: string
+        }>`UPDATE work_item SET confirmed_merge_pr_number=${observedPr}
+            WHERE id=${workItemId} AND pull_request_number=${observedPr}
+              AND confirmed_merge_pr_number IS NOT ${observedPr}
+            RETURNING repository_id AS repositoryId`.pipe(
+          Effect.mapError(toDatabaseError),
+        )
+        if (rows[0]) yield* observeWorkItems(rows[0].repositoryId)
+      }),
       repositoryChanges: repositoryChangesStream,
       issueChanges: issueChangesStream,
       workItemChanges: workItemChangesStream,

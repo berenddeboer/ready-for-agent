@@ -319,6 +319,7 @@ interface GitHubApiPullRequest {
 }
 
 interface GitHubMergePullRequestSnapshot {
+  readonly number: number
   readonly state: unknown
   readonly merged: unknown
   readonly headRefOid: unknown
@@ -2272,6 +2273,7 @@ const makeGitHubApiService = (
                   headRefName,
                 },
                 nodes: {
+                  number: true,
                   state: true,
                   merged: true,
                 },
@@ -2289,7 +2291,7 @@ const makeGitHubApiService = (
       return { _tag: "not_found" as const }
     }
     if (pullRequest.merged === true || pullRequest.state === "MERGED") {
-      return { _tag: "merged" as const }
+      return { _tag: "merged" as const, number: pullRequest.number }
     }
     if (pullRequest.state === "CLOSED") {
       return { _tag: "closed" as const }
@@ -2825,6 +2827,7 @@ const makeGitHubApiService = (
                       id: true,
                       state: true,
                       merged: true,
+                      number: true,
                       mergeable: true,
                       headRefOid: true,
                       statusCheckRollup: {
@@ -2858,7 +2861,7 @@ const makeGitHubApiService = (
         })
       }
       if (pullRequest.merged === true || pullRequest.state === "MERGED") {
-        return { _tag: "merged" } as const
+        return { _tag: "merged", number: pullRequest.number } as const
       }
       if (pullRequest.state === "CLOSED") {
         return {
@@ -2941,6 +2944,7 @@ const makeGitHubApiService = (
                     },
                   },
                   pullRequest: {
+                    number: true,
                     merged: true,
                     state: true,
                     headRefOid: true,
@@ -2989,7 +2993,7 @@ const makeGitHubApiService = (
         mergedPullRequest.merged === true ||
         mergedPullRequest.state === "MERGED"
       ) {
-        return { _tag: "merged" } as const
+        return { _tag: "merged", number: mergedPullRequest.number } as const
       }
       if (mergedPullRequest.state === "CLOSED") {
         return {

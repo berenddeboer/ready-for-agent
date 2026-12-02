@@ -1,22 +1,21 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js"
 import { z } from "zod"
-import {
-  type GraphqlApi,
-  isSameOriginRequest,
-} from "@ready-for-agent/graphql-api"
+import { repositoryEventTypes } from "@ready-for-agent/db-service"
+import { isSameOriginRequest } from "@ready-for-agent/graphql-api"
 import { GenqlError, createClient } from "@ready-for-agent/graphql-client"
 import {
   describeRepositoryIdentityFailure,
   resolveRepositoryIdentity,
 } from "@ready-for-agent/graphql-client/repository-identity"
 import { resolveAgentModelSelection } from "@ready-for-agent/work-item-lifecycle"
+import type { ApplicationRequestContext } from "../application-request-context.js"
 import { canShowWorkItemResetAction } from "../work-item-job-actions.js"
 import { operatorResults } from "./operator-mcp-results.js"
 
 const text = z.string().trim().min(1)
 const repository = text.describe(
-  "CLI Repository selector, e.g. host://owner/project or unique project name",
+  "Repository selector, e.g. host://owner/project, unique project name, or repositoryId from a webhook",
 )
 const issue = text.describe(
   "Tracker-native issue identity (nativeId from candidates)",
@@ -129,7 +128,13 @@ async function result(operation: () => Promise<object>) {
 }
 
 /** Stateless calls share the application's GraphQL runtime, never a network callback. */
-export async function handleOperatorMcp(request: Request, api: GraphqlApi) {
+export async function handleOperatorMcp(
+  request: Request,
+  {
+    graphqlApi: api,
+    webhookSubscriptions: subscriptions,
+  }: ApplicationRequestContext,
+) {
   if (!isSameOriginRequest(request))
     return new Response("Invalid Origin", { status: 403 })
   if (request.method !== "POST")
@@ -141,6 +146,8 @@ export async function handleOperatorMcp(request: Request, api: GraphqlApi) {
   })
   async function selected(selector: string) {
     const { repositories } = await client.query({ repositories: identity })
+    const byId = repositories.find(({ id }) => id === selector)
+    if (byId) return byId
     const match = resolveRepositoryIdentity(selector, repositories)
     if (match._tag === "matched") return match.repository
     const { code, message } = describeRepositoryIdentityFailure(match)
@@ -171,6 +178,61 @@ export async function handleOperatorMcp(request: Request, api: GraphqlApi) {
   }
 
   const server = new McpServer({ name: "ready-for-agent", version: "1" })
+  if (subscriptions) {
+    server.registerTool(
+      "subscribe",
+      {
+        description:
+          "Watch future Repository events at a paired destination. Repeating a filter keeps the existing subscription.",
+        annotations: write,
+        inputSchema: z.strictObject({
+          repository,
+          destination: text,
+          events: z.array(z.enum(repositoryEventTypes)).min(1),
+        }),
+      },
+      (args) =>
+        result(async () => ({
+          subscriptions: await subscriptions.subscribe(
+            (await selected(args.repository)).id,
+            args.destination,
+            args.events,
+          ),
+        })),
+    )
+    server.registerTool(
+      "list-subscriptions",
+      {
+        description:
+          "List paired destination names and active event filters for a Repository.",
+        annotations: read,
+        inputSchema: z.strictObject({ repository }),
+      },
+      (args) =>
+        result(async () => ({
+          destinations: subscriptions.destinations,
+          subscriptions: await subscriptions.list(
+            (await selected(args.repository)).id,
+          ),
+        })),
+    )
+    server.registerTool(
+      "cancel-subscription",
+      {
+        description:
+          "Cancel a Repository event filter by subscription ID and discard its pending deliveries.",
+        annotations: write,
+        inputSchema: z.strictObject({ repository, subscriptionId: text }),
+      },
+      (args) =>
+        result(async () =>
+          subscriptions.cancel(
+            (await selected(args.repository)).id,
+            args.subscriptionId,
+          ),
+        ),
+    )
+  }
   server.registerTool(
     "candidates",
     {

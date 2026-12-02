@@ -51,7 +51,7 @@ export default createServerEntry({
         : (await getApplication()).context)
 
     if (new URL(request.url).pathname === "/mcp") {
-      return handleOperatorMcp(request, context.graphqlApi)
+      return handleOperatorMcp(request, context)
     }
 
     return handler.fetch(request, { ...options, context })

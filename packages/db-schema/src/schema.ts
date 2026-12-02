@@ -325,6 +325,7 @@ export const workItem = snakeCase.table(
     issueUrl: text(),
     issueTitle: text(),
     pullRequestNumber: integer(),
+    confirmedMergePrNumber: integer(),
     /** Active Agent Backend captured at Work Item creation (provenance). */
     agentBackend: text().notNull().default("opencode"),
     /**
@@ -1085,4 +1086,69 @@ export const automatedReviewRerun = snakeCase.table(
       t.workflowRunId,
     ),
   ],
+)
+
+export const repositorySubscription = snakeCase.table(
+  "repository_subscription",
+  {
+    id: text().primaryKey().notNull(),
+    repositoryId: text()
+      .notNull()
+      .references(() => repository.id, { onDelete: "cascade" }),
+    destination: text().notNull(),
+    eventType: text().notNull(),
+    observed: text().notNull().default("[]"),
+  },
+  (t) => [
+    uniqueIndex("repository_subscription_filter").on(
+      t.repositoryId,
+      t.destination,
+      t.eventType,
+    ),
+  ],
+)
+
+export const confirmedWorkItemMerge = snakeCase.table(
+  "confirmed_work_item_merge",
+  {
+    id: integer().primaryKey(),
+    repositoryId: text()
+      .notNull()
+      .references(() => repository.id, { onDelete: "cascade" }),
+    workItemId: text().notNull(),
+    issueNativeId: text(),
+    pullRequestNumber: integer().notNull(),
+  },
+  (t) => [
+    uniqueIndex("confirmed_work_item_merge_identity").on(
+      t.repositoryId,
+      t.workItemId,
+      t.pullRequestNumber,
+    ),
+  ],
+)
+
+export const webhookDelivery = snakeCase.table(
+  "webhook_delivery",
+  {
+    id: text().primaryKey().notNull(),
+    subscriptionId: text()
+      .notNull()
+      .references(() => repositorySubscription.id, { onDelete: "cascade" }),
+    payload: text().notNull(),
+    attempts: integer().notNull().default(0),
+    availableAt: integer().notNull().default(0),
+  },
+  (t) => [index("webhook_delivery_due").on(t.availableAt)],
+)
+
+export const webhookIntakeProjection = snakeCase.table(
+  "webhook_intake_projection",
+  {
+    repositoryId: text()
+      .primaryKey()
+      .notNull()
+      .references(() => repository.id, { onDelete: "cascade" }),
+    issues: text().notNull(),
+  },
 )

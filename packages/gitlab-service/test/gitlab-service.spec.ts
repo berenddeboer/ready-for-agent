@@ -1932,7 +1932,7 @@ describe("GitLab PR status checks and ready-for-review", () => {
       await Effect.runPromise(
         mergedService.getPullRequestLifecycleStatus(repository, "rfa/branch"),
       ),
-    ).toEqual({ _tag: "merged" })
+    ).toEqual({ _tag: "merged", number: 12 })
 
     const closedService = makeGitLabServiceFromToken(
       "test-token",
@@ -2048,7 +2048,7 @@ describe("GitLab PR status checks and ready-for-review", () => {
     const result = await Effect.runPromise(
       service.mergePullRequest(repository, "rfa/branch"),
     )
-    expect(result).toEqual({ _tag: "merged" })
+    expect(result).toEqual({ _tag: "merged", number: 12 })
     expect(mutations).toEqual([{ sha: "abc123" }])
     // Jobs listed for pre-check; open list used once before merge.
     expect(openUrl).toContain("source_branch=rfa%2Fbranch")
@@ -2120,7 +2120,7 @@ describe("GitLab PR status checks and ready-for-review", () => {
     const result = await Effect.runPromise(
       service.mergePullRequest(repository, "rfa/branch"),
     )
-    expect(result).toEqual({ _tag: "merged" })
+    expect(result).toEqual({ _tag: "merged", number: 17 })
     expect(putCount).toBe(1)
   })
 
@@ -2160,7 +2160,7 @@ describe("GitLab PR status checks and ready-for-review", () => {
       await Effect.runPromise(
         service.mergePullRequest(repository, "rfa/branch"),
       ),
-    ).toEqual({ _tag: "merged" })
+    ).toEqual({ _tag: "merged", number: 12 })
     expect(putCount).toBe(0)
   })
 
@@ -2332,7 +2332,7 @@ describe("GitLab PR status checks and ready-for-review", () => {
           acceptNoChecks: true,
         }),
       ),
-    ).toEqual({ _tag: "merged" })
+    ).toEqual({ _tag: "merged", number: 12 })
     expect(putCount).toBe(1)
   })
 
@@ -2386,7 +2386,7 @@ describe("GitLab PR status checks and ready-for-review", () => {
           acceptNoChecks: true,
         }),
       ),
-    ).toEqual({ _tag: "merged" })
+    ).toEqual({ _tag: "merged", number: 12 })
     expect(putCount).toBe(1)
   })
 

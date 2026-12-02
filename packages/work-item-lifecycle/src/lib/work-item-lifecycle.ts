@@ -5008,6 +5008,7 @@ export const makeWorkItemLifecycleLive = (
       type OwnedPrIssueStop =
         | {
             readonly _tag: "merged"
+            readonly observedNumber: number | undefined
             readonly reasonCode: StepRunReasonCode
             readonly reasonMessage: string
           }
@@ -5035,9 +5036,13 @@ export const makeWorkItemLifecycleLive = (
             }
           }
           const status = yield* inspectOwnedPrLifecycleStatus(row)
-          if (status !== null && status._tag === "merged") {
+          if (
+            status?._tag === "merged" &&
+            (status.number === undefined || status.number === pullRequestNumber)
+          ) {
             return {
               _tag: "merged" as const,
+              observedNumber: status.number,
               reasonCode: STEP_RUN_REASON.prMerged,
               reasonMessage: formatIssueClosedPrMergedMessage(
                 issueNumber,
@@ -5418,6 +5423,7 @@ export const makeWorkItemLifecycleLive = (
                        publication_body = ?,
                        session_id = ?,
                        pull_request_number = ?,
+                       confirmed_merge_pr_number = coalesce(?, confirmed_merge_pr_number),
                        waiting_since = NULL,
                        waiting_for_blockers = 0, waiting_for_ci_repair = 0,
                        updated_at = ?
@@ -5432,6 +5438,7 @@ export const makeWorkItemLifecycleLive = (
                       publicationBody,
                       sessionId,
                       pullRequestNumber,
+                      ownedPrIssueStop.observedNumber ?? null,
                       now,
                       workItem.id,
                     ],

@@ -43,6 +43,7 @@ import {
   resolveBrowserOpenUrl,
   resolveListenHost,
 } from "./listen-host.js"
+import { handleOperatorMcp } from "./operator-mcp.js"
 import {
   type EmbeddedClientAssets,
   type StartHandler,
@@ -506,16 +507,18 @@ const defaultServeHttp = async (input: {
     port: input.port,
     idleTimeout: PRODUCTION_HTTP_IDLE_TIMEOUT_SECONDS,
     async fetch(request) {
-      const requestHostname = new URL(request.url).hostname
+      const url = new URL(request.url)
       if (
         !isRequestHostAdmitted({
-          requestHostname,
+          requestHostname: url.hostname,
           bindHostname: input.hostname,
         })
       ) {
         return new Response("Invalid Host", { status: 421 })
       }
 
+      if (url.pathname === "/mcp")
+        return handleOperatorMcp(request, input.context)
       const assetResponse =
         input.embeddedClientAssets !== undefined
           ? await serveStaticAssetFromEmbed(request, input.embeddedClientAssets)

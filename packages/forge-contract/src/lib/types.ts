@@ -273,7 +273,7 @@ export type GitHubPullRequestLifecycleState = "OPEN" | "MERGED" | "CLOSED"
  */
 export type PullRequestLifecycleStatus =
   | { readonly _tag: "open" }
-  | { readonly _tag: "merged" }
+  | { readonly _tag: "merged"; readonly number?: number }
   | { readonly _tag: "closed" }
   | { readonly _tag: "not_found" }
 
@@ -314,7 +314,7 @@ export interface UpdateDraftPullRequestCopyInput {
 
 /** Domain result of a merge attempt; request/response failures remain errors. */
 export type MergePullRequestResult =
-  | { readonly _tag: "merged" }
+  | { readonly _tag: "merged"; readonly number?: number }
   | {
       readonly _tag: "revalidation"
       readonly reason: MergeRevalidationReason

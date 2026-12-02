@@ -2482,7 +2482,10 @@ export const makeAzureDevOpsService = (options: {
         return { _tag: "not_found" } satisfies PullRequestLifecycleStatus
       }
       if (pr.status === "completed") {
-        return { _tag: "merged" } satisfies PullRequestLifecycleStatus
+        return {
+          _tag: "merged",
+          number: pr.pullRequestId,
+        } satisfies PullRequestLifecycleStatus
       }
       if (pr.status === "abandoned") {
         return { _tag: "closed" } satisfies PullRequestLifecycleStatus
@@ -2534,7 +2537,7 @@ export const makeAzureDevOpsService = (options: {
         > =>
           Effect.gen(function* () {
             if (pr.status === "completed") {
-              return { _tag: "merged" } as const
+              return { _tag: "merged", number: pr.pullRequestId } as const
             }
             if (pr.status === "abandoned") {
               return {
@@ -2671,7 +2674,7 @@ export const makeAzureDevOpsService = (options: {
         if (Result.isSuccess(mergeResult)) {
           const merged = mergeResult.success
           if (merged.status === "completed") {
-            return { _tag: "merged" } as const
+            return { _tag: "merged", number: merged.pullRequestId } as const
           }
           if (merged.status === "abandoned") {
             return {
@@ -2685,7 +2688,10 @@ export const makeAzureDevOpsService = (options: {
               merged.pullRequestId,
             )
             if (queuedObservation.status === "completed") {
-              return { _tag: "merged" } as const
+              return {
+                _tag: "merged",
+                number: queuedObservation.pullRequestId,
+              } as const
             }
             if (queuedObservation.status === "abandoned") {
               return {
@@ -2726,7 +2732,7 @@ export const makeAzureDevOpsService = (options: {
           })
         }
         if (refreshed.status === "completed") {
-          return { _tag: "merged" } as const
+          return { _tag: "merged", number: refreshed.pullRequestId } as const
         }
         if (refreshed.status === "abandoned") {
           return {
