@@ -31,7 +31,7 @@
     "ready-for-agent-win32-x64": "0.0.0"
   },
   "dependencies": {
-    "@effect/platform-bun": "4.0.6",
+    "@effect/platform-bun": "4.1.7",
     "@ready-for-agent/agent-backend": "workspace:*",
     "@ready-for-agent/azure-devops-service": "workspace:*",
     "@ready-for-agent/github-service": "workspace:*",
@@ -41,13 +41,13 @@
     "@ready-for-agent/linear-service": "workspace:*",
     "@ready-for-agent/lifecycle-model": "workspace:*",
     "@ready-for-agent/local-git": "workspace:*",
-    "effect": "4.0.6"
+    "effect": "4.1.7"
   },
   "devDependencies": {
-    "@effect/vitest": "4.0.6",
+    "@effect/vitest": "4.1.7",
     "@ready-for-agent/release-versioning": "workspace:*",
-    "@types/bun": "^1.4.4",
-    "vitest": "^5.0.5"
+    "@types/bun": "^1.4.5",
+    "vitest": "^5.1.2"
   },
   "engines": {
     "node": ">=20"

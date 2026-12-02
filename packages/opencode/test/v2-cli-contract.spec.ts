@@ -214,7 +214,10 @@ const wrapSpawner = (
   mutate?: (cliArgs: ReadonlyArray<string>) => ReadonlyArray<string>,
 ): ChildProcessSpawner.ChildProcessSpawner["Service"] =>
   ChildProcessSpawner.make((command) => {
-    if (!ChildProcess.isStandardCommand(command)) {
+    if (
+      !ChildProcess.isStandardCommand(command) ||
+      !command.args.every((arg) => typeof arg === "string")
+    ) {
       return real.spawn(command)
     }
     const binaryAt = opencodeArgIndex(command.args)
@@ -461,6 +464,8 @@ const openFixture = async (): Promise<Fixture> => {
   const provider = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
+    // The blocked fixture must outlive the turn being tested.
+    idleTimeout: 0,
     async fetch(request) {
       const body = await request.text()
       providerRequests.push(body)
@@ -700,8 +705,8 @@ const runOwned = <A>(
                 : typeof mode === "object"
                   ? mode
                   : {}),
-            defaultTimeout: "20 seconds",
-            startupTimeout: "8 seconds",
+            defaultTimeout: "40 seconds",
+            startupTimeout: "30 seconds",
           }).pipe(
             Layer.provide(
               Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),

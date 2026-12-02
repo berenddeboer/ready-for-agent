@@ -12,7 +12,7 @@ import {
   writeFile,
 } from "node:fs/promises"
 import { delimiter, isAbsolute, join, resolve } from "node:path"
-import { Duration, Effect, Exit } from "effect"
+import { Duration, Effect, Exit, Redacted } from "effect"
 import { PlatformError, systemError } from "effect/PlatformError"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 
@@ -367,10 +367,12 @@ const releaseInvocation = (
     ),
   )
 
-export const invocationCommand = (
+export const invocationCommand = <
+  Arg extends ChildProcess.StandardCommand["args"][number],
+>(
   membership: string,
   command: string,
-  args: readonly string[],
+  args: readonly Arg[],
 ) => ({
   command: "/bin/sh",
   args: [
@@ -390,13 +392,14 @@ const resolveExecutable = async (command: ChildProcess.StandardCommand) => {
       ? command.options.env
       : { ...process.env, ...command.options.env }
   const cwd = command.options.cwd ?? process.cwd()
+  const path = env?.PATH ?? "/usr/local/bin:/usr/bin:/bin"
   const candidates = command.command.includes("/")
     ? [
         isAbsolute(command.command)
           ? command.command
           : resolve(cwd, command.command),
       ]
-    : (env?.PATH ?? "/usr/local/bin:/usr/bin:/bin")
+    : (typeof path === "string" ? path : Redacted.value(path))
         .split(delimiter)
         .map((dir) => resolve(cwd, dir, command.command))
   let denied: PlatformError | undefined

@@ -1,5 +1,5 @@
 {
-  "$schema": "https://biomejs.dev/schemas/2.5.15/schema.json",
+  "$schema": "https://biomejs.dev/schemas/2.6.9/schema.json",
   "vcs": {
     "enabled": true,
     "clientKind": "git",
@@ -10,13 +10,14 @@
     "includes": [
       "**",
       "!!.agents/skills",
+      "!!.claude/skills",
       "!!**/dist",
       "!!**/out-tsc",
       "!!**/.nx",
       "!!**/generated",
       "!!**/routeTree.gen.ts",
       "!!**/drizzle",
-      "!!**/prototypes/**",
+      "!!**/prototypes",
       "!!**/*.kdl"
     ]
   },
@@ -68,6 +69,16 @@
       "allowComments": true
     }
   },
+  "markdown": {
+    "formatter": {
+      "enabled": false
+    }
+  },
+  "yaml": {
+    "formatter": {
+      "enabled": false
+    }
+  },
   "css": {
     "parser": {
       "cssModules": true,
@@ -97,6 +108,16 @@
     }
   },
   "overrides": [
+    {
+      "includes": ["apps/harness/src/server/**"],
+      "linter": {
+        "rules": {
+          "correctness": {
+            "noComponentHookFactories": "off"
+          }
+        }
+      }
+    },
     {
       "includes": [
         "**/test/**",

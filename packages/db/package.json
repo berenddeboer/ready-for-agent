@@ -22,12 +22,12 @@
     }
   },
   "dependencies": {
-    "@effect/sql-sqlite-bun": "4.0.6",
+    "@effect/sql-sqlite-bun": "4.1.7",
     "@ready-for-agent/layer-turso-local": "workspace:*",
-    "effect": "4.0.6",
-    "tslib": "^2.8.1"
+    "effect": "4.1.7",
+    "tslib": "^2.9.1"
   },
   "devDependencies": {
-    "@types/bun": "^1.4.4"
+    "@types/bun": "^1.4.5"
   }
 }
