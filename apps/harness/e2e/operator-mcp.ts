@@ -23,6 +23,7 @@ import {
   stubLinearServiceLayer,
 } from "@ready-for-agent/work-item-lifecycle"
 import { startProductionLifecycle } from "../src/server/production-lifecycle.js"
+import { makeRepositoryWebhooks } from "../src/server/repository-webhooks.js"
 
 const question = "Should old profiles inherit the new setting?"
 const selections: string[] = []
@@ -130,6 +131,11 @@ const repo = await runtime.runPromise(
   }),
 )
 const graphqlApi = createGraphqlApi(runtime)
+const webhooks = await runtime.runPromise(
+  makeRepositoryWebhooks({
+    routine: { url: "https://example.org", bearerKey: "secret-fixture" },
+  }),
+)
 const reservation = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
@@ -146,7 +152,7 @@ const harness = await startProductionLifecycle({
   },
   applyMigrations: async () => {},
   createApplication: async () => ({
-    context: { graphqlApi },
+    context: { graphqlApi, webhookSubscriptions: webhooks.subscriptions },
     dispose: () => runtime.dispose(),
   }),
   argv: [],
@@ -221,20 +227,44 @@ try {
   const { tools } = await client.listTools()
   assert.deepEqual(tools.map((t) => t.name).sort(), [
     "cancel",
+    "cancel-subscription",
     "candidates",
     "intake",
+    "list-subscriptions",
     "models",
     "resume",
     "retry",
     "set-model",
     "status",
+    "subscribe",
   ])
   assert.deepEqual(
     tools
       .filter((t) => t.annotations?.readOnlyHint)
       .map((t) => t.name)
       .sort(),
-    ["candidates", "models", "status"],
+    ["candidates", "list-subscriptions", "models", "status"],
+  )
+  const filter = {
+    repository,
+    destination: "routine",
+    events: ["work_available"],
+  }
+  const watch = await call("subscribe", filter)
+  assert.deepEqual(await call("subscribe", filter), watch)
+  const listed = await call("list-subscriptions", { repository: repo.id })
+  const [subscription] = z
+    .array(z.object({ id: z.string() }))
+    .parse(listed.subscriptions)
+  assert.deepEqual(listed, { ...watch, destinations: ["routine"] })
+  assert(!JSON.stringify(listed).includes("secret-fixture"))
+  assert(subscription)
+  assert.deepEqual(
+    await call("cancel-subscription", {
+      repository,
+      subscriptionId: subscription.id,
+    }),
+    { cancelled: true },
   )
   const resumeTool = tools.find((tool) => tool.name === "resume")
   assert.deepEqual(resumeTool?.inputSchema.required, ["workItemId"])

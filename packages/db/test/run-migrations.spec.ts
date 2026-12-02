@@ -402,6 +402,8 @@ describe("runMigrations", () => {
           { name: "20261124170000_spec_validation" },
           { name: "20261201120000_work_item_resume_answer" },
           { name: "20261202120000_ci_failure_incident_job" },
+          { name: "20261202130000_repository_webhooks" },
+          { name: "20261202140000_confirmed_merge_observation" },
         ])
       }).pipe(Effect.provide(SqliteTest)),
     )

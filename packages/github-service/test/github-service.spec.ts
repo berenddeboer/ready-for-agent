@@ -1946,7 +1946,7 @@ describe("GitHubService live implementation", () => {
       {
         repository: {
           pullRequests: {
-            nodes: [{ state: "MERGED", merged: true }],
+            nodes: [{ number: 12, state: "MERGED", merged: true }],
           },
         },
       },
@@ -1976,7 +1976,7 @@ describe("GitHubService live implementation", () => {
       await Effect.runPromise(
         service.getPullRequestLifecycleStatus(repository, "branch"),
       ),
-    ).toEqual({ _tag: "merged" })
+    ).toEqual({ _tag: "merged", number: 12 })
     expect(
       await Effect.runPromise(
         service.getPullRequestLifecycleStatus(repository, "branch"),
@@ -3504,7 +3504,7 @@ describe("GitHubService live implementation", () => {
         mutations.push(request)
         return Promise.resolve({
           mergePullRequest: {
-            pullRequest: { merged: true, state: "MERGED" },
+            pullRequest: { number: 12, merged: true, state: "MERGED" },
           },
         }) as never
       },
@@ -3515,7 +3515,7 @@ describe("GitHubService live implementation", () => {
         acceptNoChecks: true,
       }),
     )
-    expect(result).toEqual({ _tag: "merged" })
+    expect(result).toEqual({ _tag: "merged", number: 12 })
     expect(mutations).toHaveLength(1)
   })
 

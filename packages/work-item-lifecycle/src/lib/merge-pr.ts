@@ -77,6 +77,9 @@ export const mergePr = (context: LifecycleStepContext) =>
       branch,
       options,
     )
+    if (result._tag === "merged" && result.number !== undefined) {
+      yield* db.recordConfirmedMerge(context.workItemId, result.number)
+    }
     if (mutations.forge !== "azure-devops") {
       return result
     }

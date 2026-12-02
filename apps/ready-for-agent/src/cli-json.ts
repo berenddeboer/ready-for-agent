@@ -97,13 +97,13 @@ type RetryWorkItemRef = {
 }
 
 type RetryRetriedResult = {
-  readonly issueNumber: number
+  readonly issueNumber: number | null
   readonly outcome: "RETRIED"
   readonly workItem: RetryWorkItemRef
 }
 
 type RetrySkippedResult = {
-  readonly issueNumber: number
+  readonly issueNumber: number | null
   readonly outcome: "SKIPPED"
   readonly workItem: RetryWorkItemRef
   readonly reason: {
@@ -113,7 +113,7 @@ type RetrySkippedResult = {
 }
 
 type RetryFailedResult = {
-  readonly issueNumber: number
+  readonly issueNumber: number | null
   readonly outcome: "FAILED"
   readonly workItem: RetryWorkItemRef
   readonly error: {
@@ -123,7 +123,7 @@ type RetryFailedResult = {
 }
 
 type RetryLimitReachedResult = {
-  readonly issueNumber: number
+  readonly issueNumber: number | null
   readonly outcome: "LIMIT_REACHED"
   readonly workItem: RetryWorkItemRef
   readonly reason: {
@@ -133,7 +133,7 @@ type RetryLimitReachedResult = {
 }
 
 type RetryDeferredResult = {
-  readonly issueNumber: number
+  readonly issueNumber: number | null
   readonly outcome: "DEFERRED"
   readonly workItem: RetryWorkItemRef
   readonly reason: {
@@ -219,7 +219,7 @@ export type StatusStepRunReason = {
 export type StatusWorkItemRow = {
   readonly repository: CanonicalRepositoryIdentity
   readonly id: string
-  readonly issueNumber: number
+  readonly issueNumber: number | null
   readonly issueTitle: string | null
   readonly state: string
   readonly status: string

@@ -1872,7 +1872,10 @@ export const makeGitLabService = (options: {
       }
       const mergeRequest = mergeRequestLoad.success
       if (mergeRequest.state === "merged") {
-        return { _tag: "merged" } satisfies PullRequestLifecycleStatus
+        return {
+          _tag: "merged",
+          number: mergeRequestIid,
+        } satisfies PullRequestLifecycleStatus
       }
       if (mergeRequest.state === "closed") {
         return { _tag: "closed" } satisfies PullRequestLifecycleStatus
@@ -2009,7 +2012,7 @@ export const makeGitLabService = (options: {
         > =>
           Effect.gen(function* () {
             if (mergeRequest.state === "merged") {
-              return { _tag: "merged" } as const
+              return { _tag: "merged", number: mergeRequest.iid } as const
             }
             if (mergeRequest.state === "closed") {
               return {
@@ -2106,7 +2109,7 @@ export const makeGitLabService = (options: {
             `GitLab returned an invalid merge request after merge for ${repository.projectPath}:${headRefName}`,
           )
           if (merged.state === "merged") {
-            return { _tag: "merged" } as const
+            return { _tag: "merged", number: merged.iid } as const
           }
           if (merged.state === "closed") {
             return {
@@ -2138,7 +2141,7 @@ export const makeGitLabService = (options: {
           })
         }
         if (refreshed.state === "merged") {
-          return { _tag: "merged" } as const
+          return { _tag: "merged", number: refreshed.iid } as const
         }
         if (refreshed.state === "closed") {
           return {

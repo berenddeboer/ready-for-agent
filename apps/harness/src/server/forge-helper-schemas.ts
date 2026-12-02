@@ -232,15 +232,21 @@ export const SerializedPullRequestCheckStatus = Schema.Union([
   }),
 ])
 
+const mergedPullRequest = Schema.TaggedStruct("merged", {
+  number: Schema.optionalKey(
+    Schema.Int.pipe(Schema.check(Schema.isGreaterThan(0))),
+  ),
+})
+
 export const SerializedPullRequestLifecycleStatus = Schema.Union([
   Schema.TaggedStruct("open", {}),
-  Schema.TaggedStruct("merged", {}),
+  mergedPullRequest,
   Schema.TaggedStruct("closed", {}),
   Schema.TaggedStruct("not_found", {}),
 ])
 
 export const SerializedMergePullRequestResult = Schema.Union([
-  Schema.TaggedStruct("merged", {}),
+  mergedPullRequest,
   Schema.TaggedStruct("revalidation", {
     reason: Schema.Literals([
       "head_changed",

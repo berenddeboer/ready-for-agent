@@ -939,7 +939,11 @@ describe("Azure DevOps getPullRequestLifecycleStatus", () => {
         Effect.runPromise(
           service.getPullRequestLifecycleStatus(repository, "feature"),
         ),
-      ).resolves.toEqual({ _tag: expected })
+      ).resolves.toEqual(
+        expected === "merged"
+          ? { _tag: expected, number: 1 }
+          : { _tag: expected },
+      )
     }
   })
 })
@@ -980,7 +984,7 @@ describe("Azure DevOps mergePullRequest", () => {
     const result = await Effect.runPromise(
       service.mergePullRequest(repository, "feature"),
     )
-    expect(result).toEqual({ _tag: "merged" })
+    expect(result).toEqual({ _tag: "merged", number: 42 })
     expect(patchBody).toEqual({
       status: "completed",
       lastMergeSourceCommit: { commitId: "sha-1" },
@@ -1040,7 +1044,7 @@ describe("Azure DevOps mergePullRequest", () => {
     const result = await Effect.runPromise(
       service.mergePullRequest(repository, "feature"),
     )
-    expect(result).toEqual({ _tag: "merged" })
+    expect(result).toEqual({ _tag: "merged", number: 42 })
     expect(patchBody).toEqual({
       status: "completed",
       lastMergeSourceCommit: { commitId: "sha-1" },
@@ -1125,7 +1129,7 @@ describe("Azure DevOps mergePullRequest", () => {
         }),
       ).pipe(Effect.provide(TestClock.layer())),
     )
-    expect(result).toEqual({ _tag: "merged" })
+    expect(result).toEqual({ _tag: "merged", number: 42 })
     expect(getByIdCalls).toBe(2)
   })
 
@@ -1408,7 +1412,7 @@ describe("Azure DevOps mergePullRequest", () => {
     const result = await Effect.runPromise(
       service.mergePullRequest(repository, "feature"),
     )
-    expect(result).toEqual({ _tag: "merged" })
+    expect(result).toEqual({ _tag: "merged", number: 42 })
     expect(patchAttempts).toBe(1)
     expect(pullRequestListCalls).toBe(2)
   })
@@ -2431,7 +2435,7 @@ describe("Azure DevOps: Git repository name differs from project name", () => {
     const result = await Effect.runPromise(
       service.mergePullRequest(repositoryWithDistinctRepoName, "feature"),
     )
-    expect(result).toEqual({ _tag: "merged" })
+    expect(result).toEqual({ _tag: "merged", number: 42 })
     expect(patchBody).toEqual({
       status: "completed",
       lastMergeSourceCommit: { commitId: "sha-1" },

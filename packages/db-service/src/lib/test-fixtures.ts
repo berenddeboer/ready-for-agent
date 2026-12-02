@@ -53,6 +53,7 @@ export const stubDbService = (
   workItemChanges: Stream.never,
   notifyIssuesChanged: () => Effect.void,
   notifyWorkItemsChanged: () => Effect.void,
+  recordConfirmedMerge: () => Effect.void,
   getConfig: Effect.succeed({
     selectedAgentBackend: "opencode",
     defaultModel: "opencode/deepseek-v4-flash-free",

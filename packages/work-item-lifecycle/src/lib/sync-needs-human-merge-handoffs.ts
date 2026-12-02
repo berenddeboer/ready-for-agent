@@ -107,6 +107,10 @@ export const syncNeedsHumanMergeHandoffs = (repositoryId: string) =>
       }
 
       if (status._tag === "merged") {
+        if (status.number !== undefined) {
+          if (status.number !== workItem.pullRequestNumber) continue
+          yield* db.recordConfirmedMerge(workItem.id, status.number)
+        }
         const didAdvance = yield* lifecycle
           .continueAfterHumanPrOutcome(workItem.id, "merged")
           .pipe(

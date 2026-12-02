@@ -304,6 +304,38 @@ Items; bulk intake and retry require `all: true`. `cancel` takes a
 There is no authentication or confirmation: binding remotely grants reachable
 clients write access.
 
+### Wake a Grok Bot routine on repository events
+
+Create a [webhook trigger in Grok](https://docs.grok.com/grok-bot/routine-triggers#webhooks).
+On the harness host, save the routine URL and bearer key in a private JSON file
+outside the repository (readable only by the harness user). For example:
+
+```json
+{"grok-work":{"url":"https://example.org/replace-with-routine-url","bearerKey":"<routine-bearer-key>"}}
+```
+
+Set `READY_FOR_AGENT_WEBHOOKS_FILE` to the file's absolute path in the harness
+environment and restart the harness. One destination can serve multiple repositories.
+Over the existing MCP connection, ask the Bot to call `subscribe`:
+
+```json
+{"repository":"github.com://acme/widgets","destination":"grok-work","events":["work_available","attention_needed","pr_merged"]}
+```
+
+`list-subscriptions` lists destination names and the ID for each repository/event
+filter. Re-registering preserves those IDs. `cancel-subscription` takes `repository`
+and `subscriptionId`; it discards pending deliveries for that filter (a POST
+already in flight may arrive).
+
+Only future observations are sent. Forge changes arrive **after the harness
+observes them**, e.g. during repository refresh. A `work_available` POST batches
+new Intake Candidates with `IMPLEMENT_NOW` or `QUEUE`; `attention_needed` includes
+the Work Item and reason; `pr_merged` identifies the Work Item and confirmed PR.
+The outbound HTTPS POST carries the routine's bearer authorization and JSON
+`id`, `type`, and `repositoryId`. Use `candidates` or `status` over MCP for details.
+Transient failures are retried with backoff across restarts; deduplicate on `id`.
+A 2xx response acknowledges receipt, not completion of the Bot's work.
+
 When adding a repo via the CLI against a non-default port or host (Harness must
 already be running):
 

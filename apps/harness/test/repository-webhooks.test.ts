@@ -1,0 +1,293 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { Layer, ManagedRuntime } from "effect"
+import { SqlClient } from "effect/sql"
+import { makeFileDatabaseTest } from "@ready-for-agent/db/test"
+import { DbService, DbServiceLive } from "@ready-for-agent/db-service"
+import {
+  makeRepositoryWebhooks,
+  readWebhookDestinations,
+} from "../src/server/repository-webhooks.js"
+import { expect, test } from "bun:test"
+
+test("pairing accepts HTTPS and rejects invalid configuration without exposing its key", () => {
+  const root = mkdtempSync(join(tmpdir(), "webhook-pairing-"))
+  const path = join(root, "paired.json")
+  try {
+    const destination = {
+      routine: { url: "https://example.org/hook", bearerKey: "fixture-key" },
+    }
+    writeFileSync(path, JSON.stringify(destination), { mode: 0o600 })
+    expect(readWebhookDestinations(path)).toEqual(destination)
+    destination.routine.url = "http://example.org"
+    writeFileSync(path, JSON.stringify(destination))
+    expect(() => readWebhookDestinations(path)).toThrow(
+      /^Cannot read paired destinations from READY_FOR_AGENT_WEBHOOKS_FILE$/,
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("paired filters survive restart and retry only matching observations", async () => {
+  const root = mkdtempSync(join(tmpdir(), "repository-webhooks-"))
+  const open = () =>
+    ManagedRuntime.make(
+      DbServiceLive.pipe(
+        Layer.provideMerge(makeFileDatabaseTest(join(root, "db"))),
+      ),
+    )
+  let runtime = open()
+  const received: { authorization: string | null; body: string }[] = []
+  const receiver = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      received.push({
+        authorization: request.headers.get("authorization"),
+        body: await request.text(),
+      })
+      return new Response(null, { status: received.length === 1 ? 503 : 202 })
+    },
+  })
+  const service = makeRepositoryWebhooks({
+    routine: { url: receiver.url.href, bearerKey: "fixture-key" },
+  })
+  try {
+    let hooks = await runtime.runPromise(service)
+    const db = await runtime.runPromise(DbService)
+    const sql = await runtime.runPromise(SqlClient.SqlClient)
+    const repo = (name: string) =>
+      runtime.runPromise(
+        db.addRepository({
+          forge: "github",
+          forgeHost: "github.com",
+          projectPath: `test/${name}`,
+          localPath: `/${name}`,
+          isBare: false,
+        }),
+      )
+    const [watched, other] = [await repo("watched"), await repo("other")]
+    const issue = (
+      repositoryId: string,
+      issueNumber: number,
+      blocked = false,
+    ) =>
+      runtime.runPromise(
+        db.storeIssue({
+          repositoryId,
+          issueNumber,
+          state: "OPEN",
+          title: `Issue ${issueNumber}`,
+          body: "",
+          url: `https://example.org/${issueNumber}`,
+          githubCreatedAt: new Date(),
+          issueAuthor: null,
+          parent: null,
+          parentPosition: null,
+          hasChildren: false,
+          blockedBy: blocked
+            ? [
+                {
+                  issueNumber: 1,
+                  nativeId: "1",
+                  displayId: "1",
+                  issueUrl: "https://example.org/1",
+                },
+              ]
+            : [],
+        }),
+      )
+    const reconcile = (repositoryId: string) =>
+      runtime.runPromise(db.markIssuesReconciled(repositoryId, new Date()))
+    await issue(watched.id, 1)
+    const watch = () =>
+      hooks.subscriptions.subscribe(watched.id, "routine", [
+        "work_available",
+        "pr_merged",
+        "attention_needed",
+      ])
+    expect(await watch()).toEqual(await watch())
+    await hooks.subscriptions.subscribe(other.id, "routine", ["pr_merged"])
+    await reconcile(watched.id)
+    await issue(other.id, 2)
+    await reconcile(other.id)
+    expect(await runtime.runPromise(hooks.deliverNext)).toBe(false)
+    await issue(watched.id, 2)
+    await issue(watched.id, 3, true)
+    await reconcile(watched.id)
+    await reconcile(watched.id)
+    expect(await runtime.runPromise(hooks.deliverNext)).toBe(true)
+    expect(await runtime.runPromise(hooks.deliverNext)).toBe(false)
+    expect(JSON.parse(received[0]!.body)).toMatchObject({
+      repositoryId: watched.id,
+      type: "work_available",
+      candidates: [
+        { issueNumber: 2, action: "IMPLEMENT_NOW" },
+        { issueNumber: 3, action: "QUEUE" },
+      ],
+    })
+    expect(received[0]?.authorization).toBe("Bearer fixture-key")
+    expect(received[0]?.body).not.toContain("fixture-key")
+    await runtime.runPromise(sql`INSERT INTO work_item
+      (id,repository_id,issue_number,issue_native_id,issue_display_id,pull_request_number,state,state_ready_at,created_at,updated_at)
+      VALUES ('wi-test',${watched.id},2,'2','2',42,'implement',0,0,0)`)
+    await runtime.runPromise(db.notifyWorkItemsChanged(watched.id))
+    await runtime.runPromise(db.recordConfirmedMerge("wi-test", 43))
+    await runtime.runPromise(db.recordConfirmedMerge("wi-test", 42))
+    await runtime.runPromise(db.recordConfirmedMerge("wi-test", 42))
+    await runtime.runPromise(
+      sql`UPDATE work_item SET state='failed', failure_message='Choose target' WHERE id='wi-test'`,
+    )
+    // Stop after the failure both enters Attention and releases issue 2,
+    // before the post-commit notification can record either event.
+    await runtime.dispose()
+    runtime = open()
+    hooks = await runtime.runPromise(service)
+    const reopened = await runtime.runPromise(SqlClient.SqlClient)
+    // Move the scheduled retry into the past without waiting on wall time.
+    await runtime.runPromise(
+      reopened`UPDATE webhook_delivery SET available_at=0 WHERE attempts=1`,
+    )
+    while (await runtime.runPromise(hooks.deliverNext)) {}
+    expect(received.map((r) => JSON.parse(r.body))).toEqual([
+      JSON.parse(received[0]!.body),
+      JSON.parse(received[0]!.body),
+      expect.objectContaining({
+        type: "pr_merged",
+        workItemId: "wi-test",
+        pullRequestNumber: 42,
+      }),
+      expect.objectContaining({
+        type: "attention_needed",
+        workItemId: "wi-test",
+        reason: "Choose target",
+      }),
+      expect.objectContaining({
+        type: "work_available",
+        candidates: [expect.objectContaining({ issueNumber: 2 })],
+      }),
+    ])
+    const subscriptions = await hooks.subscriptions.list(watched.id)
+    const attention = subscriptions.find(
+      (sub) => sub.eventType === "attention_needed",
+    )!
+    const live = await runtime.runPromise(DbService)
+    await runtime.runPromise(
+      reopened`UPDATE work_item SET state='implement' WHERE id='wi-test'`,
+    )
+    await runtime.runPromise(live.notifyWorkItemsChanged(watched.id))
+    await runtime.runPromise(
+      reopened`UPDATE work_item SET state='failed' WHERE id='wi-test'`,
+    )
+    await runtime.runPromise(live.notifyWorkItemsChanged(watched.id))
+    expect(await hooks.subscriptions.cancel(other.id, attention.id)).toEqual({
+      cancelled: false,
+    })
+    expect(await hooks.subscriptions.cancel(watched.id, attention.id)).toEqual({
+      cancelled: true,
+    })
+    // The failure also releases issue 2 for Intake again.
+    expect(await runtime.runPromise(hooks.deliverNext)).toBe(true)
+    expect(JSON.parse(received.at(-1)!.body)).toMatchObject({
+      type: "work_available",
+      candidates: [{ issueNumber: 2 }],
+    })
+    expect(await runtime.runPromise(hooks.deliverNext)).toBe(false)
+
+    // A transient enqueue failure must recover even if no more Work Items change.
+    const persistentWatch = await hooks.subscriptions.subscribe(
+      watched.id,
+      "routine",
+      ["attention_needed"],
+    )
+    expect(
+      persistentWatch.some((sub) => sub.eventType === "attention_needed"),
+    ).toBe(true)
+    await runtime.runPromise(
+      reopened`UPDATE work_item SET state='implement' WHERE id='wi-test'`,
+    )
+    await runtime.runPromise(live.notifyWorkItemsChanged(watched.id))
+    await runtime.runPromise(reopened`CREATE TEMP TRIGGER reject_webhook BEFORE INSERT ON webhook_delivery
+      BEGIN SELECT RAISE(ABORT, 'fixture observation failure'); END`)
+    await runtime.runPromise(
+      reopened`UPDATE work_item SET state='failed', failure_message='Retry observation' WHERE id='wi-test'`,
+    )
+    await runtime.runPromise(live.notifyWorkItemsChanged(watched.id))
+    expect(await runtime.runPromise(hooks.deliverNext)).toBe(false)
+    await runtime.runPromise(reopened`DROP TRIGGER reject_webhook`)
+    const deadline = Date.now() + 4000
+    const previousCount = received.length
+    while (received.length < previousCount + 2 && Date.now() < deadline) {
+      if (!(await runtime.runPromise(hooks.deliverNext))) await Bun.sleep(25)
+    }
+    expect(received.length).toBe(previousCount + 2)
+    expect(received.slice(-2).map((entry) => JSON.parse(entry.body))).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "work_available",
+          candidates: [expect.objectContaining({ issueNumber: 2 })],
+        }),
+        expect.objectContaining({
+          type: "attention_needed",
+          reason: "Retry observation",
+        }),
+      ]),
+    )
+
+    // Reject only delivery writes. The completed reconciliation and the exact
+    // forge confirmation must commit and survive a restart before any retry.
+    await runtime.runPromise(
+      reopened`UPDATE issue SET state='CLOSED' WHERE repository_id=${watched.id} AND issue_number=3`,
+    )
+    await runtime.runPromise(live.markIssuesReconciled(watched.id, new Date()))
+    await runtime.runPromise(reopened`CREATE TEMP TRIGGER reject_delivery BEFORE INSERT ON webhook_delivery
+      BEGIN SELECT RAISE(ABORT, 'outbox unavailable'); END`)
+    await runtime.runPromise(
+      reopened`UPDATE work_item SET pull_request_number=44 WHERE id='wi-test'`,
+    )
+    await runtime.runPromise(live.recordConfirmedMerge("wi-test", 44))
+    await runtime.runPromise(
+      reopened`UPDATE issue SET state='OPEN' WHERE repository_id=${watched.id} AND issue_number=3`,
+    )
+    const reconciledAt = new Date()
+    await runtime.runPromise(
+      live.markIssuesReconciled(watched.id, reconciledAt),
+    )
+    expect(
+      await runtime.runPromise(
+        reopened`SELECT issues_reconciled_at FROM repository WHERE id=${watched.id}`,
+      ),
+    ).toEqual([{ issues_reconciled_at: reconciledAt.getTime() }])
+    expect(await runtime.runPromise(hooks.deliverNext)).toBe(false)
+    await runtime.dispose()
+    runtime = open()
+    hooks = await runtime.runPromise(service)
+    const recoveryStart = received.length
+    while (await runtime.runPromise(hooks.deliverNext)) {}
+    const recovered = received
+      .slice(recoveryStart)
+      .map((entry) => JSON.parse(entry.body))
+    expect(recovered).toHaveLength(2)
+    expect(recovered).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "pr_merged",
+          workItemId: "wi-test",
+          pullRequestNumber: 44,
+        }),
+        expect.objectContaining({
+          type: "work_available",
+          candidates: [
+            expect.objectContaining({ issueNumber: 3, action: "QUEUE" }),
+          ],
+        }),
+      ]),
+    )
+  } finally {
+    await receiver.stop(true)
+    await runtime.dispose()
+    rmSync(root, { recursive: true, force: true })
+  }
+})

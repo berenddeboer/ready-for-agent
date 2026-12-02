@@ -4,6 +4,7 @@ import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import * as BunPath from "@effect/platform-bun/BunPath"
 import {
   Effect,
+  Fiber,
   type FileSystem,
   Layer,
   Logger,
@@ -71,6 +72,10 @@ import { keymaxxerAzureDevOpsLayer } from "./keymaxxer-azure-devops-layer.js"
 import { keymaxxerGitHubLayer } from "./keymaxxer-github-layer.js"
 import { keymaxxerGitLabLayer } from "./keymaxxer-gitlab-layer.js"
 import { keymaxxerLinearLayer } from "./keymaxxer-linear-layer.js"
+import {
+  makeRepositoryWebhooks,
+  readWebhookDestinations,
+} from "./repository-webhooks.js"
 import { inspectBackendsAtStartup } from "./startup-backend-inspection.js"
 
 export interface Application {
@@ -230,6 +235,9 @@ export const createApplication = async (
   options: CreateApplicationOptions = {},
 ): Promise<Application> => {
   const configLayer = environmentConfigLayer(environment)
+  const destinations = readWebhookDestinations(
+    environment.READY_FOR_AGENT_WEBHOOKS_FILE,
+  )
   const config = await Effect.runPromise(loadApplicationConfig(environment))
   const sidecarUrl = config.keymaxxerSidecarUrl
   const databaseLayer = DbServiceLive.pipe(Layer.provideMerge(DatabaseLive))
@@ -526,8 +534,16 @@ export const createApplication = async (
     throw error
   }
 
+  const webhooks = await runtime.runPromise(
+    makeRepositoryWebhooks(destinations),
+  )
+  const deliveries =
+    Object.keys(destinations).length && options.startWorker !== false
+      ? runtime.runFork(webhooks.worker)
+      : undefined
   return {
     context: {
+      webhookSubscriptions: webhooks.subscriptions,
       graphqlApi: createGraphqlApi(runtime, {
         agentBackendCwd: toolCwd,
         version: READY_FOR_AGENT_VERSION,
@@ -550,6 +566,7 @@ export const createApplication = async (
     },
     dispose: async () => {
       try {
+        if (deliveries) await Effect.runPromise(Fiber.interrupt(deliveries))
         await runtime.dispose()
       } finally {
         await disposeOwnedOpenCodeServer()

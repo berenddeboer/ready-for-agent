@@ -1,7 +1,11 @@
 import { Effect, Layer, Option } from "effect"
 import { SqlClient } from "effect/sql"
 import { DatabaseTest } from "@ready-for-agent/db/test"
-import { DbService, DbServiceLive } from "@ready-for-agent/db-service"
+import {
+  DbService,
+  DbServiceLive,
+  repositorySubscriptions,
+} from "@ready-for-agent/db-service"
 import type {
   PullRequestCheckStatus,
   PullRequestLifecycleStatus,
@@ -685,11 +689,32 @@ describe("syncNeedsHumanMergeHandoffs", () => {
   })
 
   it("advances a Watch PR Status Checks Work Item to local cleanup when Refresh sees a merge", async () => {
+    let observedNumber = 102
     await Effect.runPromise(
       Effect.gen(function* () {
         const { repository, created, lifecycle } =
           yield* driveToWatchPrStatusChecks
+        const sql = yield* SqlClient.SqlClient
+        const db = yield* DbService
+        yield* repositorySubscriptions(sql, db.listIssues).subscribe(
+          repository.id,
+          "routine",
+          ["pr_merged"],
+        )
+        expect(yield* syncNeedsHumanMergeHandoffs(repository.id)).toBe(0)
+        expect(yield* sql`SELECT id FROM webhook_delivery`).toHaveLength(0)
+        observedNumber = 101
         expect(yield* syncNeedsHumanMergeHandoffs(repository.id)).toBe(1)
+        const deliveries = yield* sql<{
+          payload: string
+        }>`SELECT payload FROM webhook_delivery`
+        expect(deliveries.map((row) => JSON.parse(row.payload))).toEqual([
+          {
+            workItemId: created.id,
+            issueNativeId: "42",
+            pullRequestNumber: 101,
+          },
+        ])
         const advanced = yield* lifecycle.getWorkItem(created.id)
         expect(advanced.state).toBe("local_cleanup")
         expect(advanced.failureCode).toBeNull()
@@ -699,7 +724,14 @@ describe("syncNeedsHumanMergeHandoffs", () => {
         )
         expect(cancelledWatch).toBeDefined()
         expect(cancelledWatch?.reasonCode).toBe("pr_merged")
-      }).pipe(Effect.provide(makeLayer({ _tag: "merged" }))),
+      }).pipe(
+        Effect.provide(
+          makeLayerWithStatus(() => ({
+            _tag: "merged",
+            number: observedNumber,
+          })),
+        ),
+      ),
     )
   })
 

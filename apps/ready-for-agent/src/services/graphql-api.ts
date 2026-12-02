@@ -189,7 +189,7 @@ type GraphqlStepRunReason = {
 
 type GraphqlStatusWorkItem = {
   readonly id: string
-  readonly issueNumber: number
+  readonly issueNumber: number | null
   readonly issueTitle: string | null
   readonly state: string
   readonly status: string
