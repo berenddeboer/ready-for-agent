@@ -2745,7 +2745,7 @@ const makeGitHubApiService = (
     )
     if (pullRequest === null || pullRequest === undefined) {
       return yield* new GitHubRequestError({
-        message: `No pull request found for ${repository.owner}/${repository.name}:${headRefName}`,
+        message: `No pull request found for ${repository.owner}/${repository.name}:${pullRequestNumber ?? headRefName}`,
       })
     }
     if (typeof pullRequest.id !== "string" || pullRequest.id.trim() === "") {
@@ -2834,7 +2834,7 @@ const makeGitHubApiService = (
       const pullRequest = yield* load()
       if (pullRequest === null || pullRequest === undefined) {
         return yield* new GitHubRequestError({
-          message: `No pull request found for ${repository.owner}/${repository.name}:${headRefName}`,
+          message: `No pull request found for ${repository.owner}/${repository.name}:${options?.pullRequestNumber ?? headRefName}`,
         })
       }
       if (typeof pullRequest.id !== "string" || pullRequest.id.trim() === "") {
