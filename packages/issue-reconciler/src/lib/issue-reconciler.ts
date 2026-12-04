@@ -163,6 +163,7 @@ const matches = (
     local.body === remote.body &&
     local.url === remote.url &&
     local.state === remote.state &&
+    local.isBacklog === remote.isBacklog &&
     local.githubCreatedAt.getTime() === remote.createdAt.getTime() &&
     local.issueAuthor === remote.author &&
     local.hasChildren === remote.hasChildren &&
@@ -198,7 +199,11 @@ export const IssueReconcilerLive = Layer.effect(
     ) {
       const issueTracker = repository.issueTracker
       const linearProjectId = repository.linearProjectId?.trim() ?? ""
-      const localIssues = yield* db.listIssues(repository.id)
+      // Keep otherwise relevant Backlog Issues current for existing Work Items.
+      // The Issue listing used for new intake excludes them.
+      const localIssues = yield* db.listIssues(repository.id, {
+        includeBacklog: true,
+      })
       const { authorScope, remoteIssues } = yield* (() => {
         if (issueTracker === "linear") {
           return Effect.gen(function* () {
@@ -392,6 +397,7 @@ export const IssueReconcilerLive = Layer.effect(
             body: issue.body,
             url: issue.url,
             state: issue.state,
+            ...(issue.isBacklog ? { isBacklog: true } : {}),
             githubCreatedAt: issue.createdAt,
             issueAuthor: issue.author,
             parentPosition: issue.parentPosition,

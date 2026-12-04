@@ -54,6 +54,7 @@ import {
   KeymaxxerError,
   KeymaxxerService,
 } from "@ready-for-agent/keymaxxer-service"
+import { classifyIntakeCandidates } from "@ready-for-agent/lifecycle-model"
 import {
   LinearService,
   defaultLinearServiceShape,
@@ -863,6 +864,20 @@ describe("Job worker", () => {
         Deferred.succeed(acknowledged, jobId),
       )
       const database = DbServiceLive.pipe(Layer.provideMerge(DatabaseTest))
+      let isBacklog = true
+      const readyIssue = {
+        title: "Execute queued Refresh Jobs in Harness",
+        body: "Worker acceptance criteria",
+        createdAt: new Date("2026-07-14T00:00:00.000Z"),
+        state: "OPEN" as const,
+        author: "test-operator",
+        parent: null,
+        parentPosition: null,
+        hasChildren: false,
+        hierarchySupported: true,
+        blockedBy: [],
+        closingPullRequests: [],
+      }
       const github = Layer.succeed(GitHubService, {
         readSpecBaseline: () => Effect.die("not used"),
         getOpenPullRequestNumber: () => Effect.succeed(1),
@@ -907,21 +922,19 @@ describe("Job worker", () => {
         listReadyIssues: () =>
           Effect.succeed([
             {
+              ...readyIssue,
               number: 57,
               nativeId: "57",
               displayId: "57",
-              title: "Execute queued Refresh Jobs in Harness",
-              body: "Worker acceptance criteria",
               url: "https://github.com/acme/widgets/issues/57",
-              createdAt: new Date("2026-07-14T00:00:00.000Z"),
-              state: "OPEN" as const,
-              author: "test-operator",
-              parent: null,
-              parentPosition: null,
-              hasChildren: false,
-              hierarchySupported: true,
-              blockedBy: [],
-              closingPullRequests: [],
+              ...(isBacklog ? { isBacklog: true as const } : {}),
+            },
+            {
+              ...readyIssue,
+              number: 58,
+              nativeId: "58",
+              displayId: "58",
+              url: "https://github.com/acme/widgets/issues/58",
             },
           ]),
       } satisfies GitHubServiceShape)
@@ -960,8 +973,29 @@ describe("Job worker", () => {
             Effect.forkScoped({ startImmediately: true }),
           )
           expect(yield* Deferred.await(acknowledged)).toBe(job.jobId)
-          const issues = yield* db.listIssues(added.id)
-          expect(issues.map(({ issueNumber }) => issueNumber)).toEqual([57])
+
+          const expectRelevantAndIntake = (numbers: number[]) =>
+            Effect.gen(function* () {
+              const issues = yield* db.listIssues(added.id)
+              expect(issues.map(({ issueNumber }) => issueNumber)).toEqual(
+                numbers,
+              )
+              expect(
+                classifyIntakeCandidates(issues, [], added.issueTracker).map(
+                  ({ issueNumber }) => issueNumber,
+                ),
+              ).toEqual(numbers)
+            })
+          yield* expectRelevantAndIntake([58])
+
+          const reconciler = yield* IssueReconciler
+          isBacklog = false
+          yield* reconciler.reconcile(added)
+          yield* expectRelevantAndIntake([57, 58])
+
+          isBacklog = true
+          yield* reconciler.reconcile(added)
+          yield* expectRelevantAndIntake([58])
         }),
         layer,
       )

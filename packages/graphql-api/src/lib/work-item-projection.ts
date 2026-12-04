@@ -65,6 +65,7 @@ export const workIssueProjection = (
     childrenByParent.set(parentKey, children)
   }
 
+  // Form the hierarchy before filtering so Backlog status applies to each Issue independently.
   return issues
     .filter((issue) => issue.parent === null)
     .sort(
@@ -82,6 +83,7 @@ export const workIssueProjection = (
       if (children.length === 0) return []
       return [issue, ...children.sort(compareChildIssues)]
     })
+    .filter((issue) => !issue.isBacklog)
 }
 
 export type WorkItemStatus =

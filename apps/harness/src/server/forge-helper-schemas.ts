@@ -73,6 +73,7 @@ const SerializedIssue = Schema.Struct({
   url: UrlString,
   createdAt: Schema.DateFromString,
   state: Schema.Literals(["OPEN", "CLOSED"]),
+  isBacklog: Schema.optionalKey(Schema.Literal(true)),
   author: Schema.NullOr(RequiredString),
   hierarchySupported: Schema.Boolean,
   hasChildren: Schema.Boolean,

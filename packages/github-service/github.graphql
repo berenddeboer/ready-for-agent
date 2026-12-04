@@ -348,6 +348,7 @@ type Issue implements Node & Labelable {
   url: URI!
   createdAt: DateTime!
   state: IssueState!
+  status: PlanningStatus
   stateReason: IssueStateReason
   closedAt: DateTime
   timelineItems(
@@ -367,6 +368,14 @@ type Issue implements Node & Labelable {
     after: String
     includeClosedPrs: Boolean
   ): PullRequestConnection!
+}
+
+type PlanningStatus {
+  category: PlanningStatusCategory!
+}
+
+type PlanningStatusCategory {
+  key: String!
 }
 
 enum IssueTimelineItemsItemType {

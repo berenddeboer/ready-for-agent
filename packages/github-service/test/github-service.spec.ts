@@ -4509,6 +4509,7 @@ describe("GitHubService live implementation", () => {
                 url: "https://github.com/acme/widgets/issues/9",
                 createdAt: "2026-07-09T12:00:00Z",
                 state: "OPEN",
+                status: { category: { key: "backlog" } },
                 parent: {
                   number: 1,
                   url: "https://github.com/acme/widgets/issues/1",
@@ -4612,6 +4613,7 @@ describe("GitHubService live implementation", () => {
       blockedBy: [],
       closingPullRequests: [],
     })
+    expect(result[1]?.isBacklog).toBe(true)
     expect(result[1]?.parent).toEqual({
       number: 1,
       url: "https://github.com/acme/widgets/issues/1",
@@ -4662,6 +4664,7 @@ describe("GitHubService live implementation", () => {
       url: true,
       createdAt: true,
       state: true,
+      status: { category: { key: true } },
       labels: {
         __args: { first: 100, after: null },
         nodes: { name: true },
@@ -5127,6 +5130,45 @@ describe("GitHubService live implementation", () => {
       first: 100,
       after: "sub-issue-page-2",
     })
+  })
+
+  it("does not mark Todo or unset GitHub Issue statuses as Backlog", async () => {
+    const emptyConnection = {
+      nodes: [],
+      pageInfo: { endCursor: null, hasNextPage: false },
+    }
+    const client = {
+      query: async () => ({
+        repository: {
+          issues: {
+            ...emptyConnection,
+            nodes: [{ category: { key: "planned" } }, null].map(
+              (status, index) => ({
+                number: index + 1,
+                title: "Ready issue",
+                body: "",
+                url: `https://github.com/acme/widgets/issues/${index + 1}`,
+                createdAt: "2026-07-01T12:00:00Z",
+                state: "OPEN",
+                status,
+                parent: null,
+                subIssuesSummary: { total: 0 },
+                subIssues: emptyConnection,
+                blockedBy: emptyConnection,
+              }),
+            ),
+          },
+        },
+      }),
+    } as GitHubGraphqlClient
+
+    const result = await Effect.runPromise(
+      makeGitHubService(client).listReadyIssues(repository),
+    )
+    expect(result.map((issue) => issue.isBacklog)).toEqual([
+      undefined,
+      undefined,
+    ])
   })
 
   it("fails when the Repository is missing or inaccessible", async () => {

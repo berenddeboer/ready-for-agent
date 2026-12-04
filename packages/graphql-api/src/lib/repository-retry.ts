@@ -403,7 +403,7 @@ export const retryWorkItems = (
 
     const issues =
       selector.kind === "all-retryable"
-        ? yield* db.listIssues(repository.id)
+        ? yield* db.listIssues(repository.id, { includeBacklog: true })
         : []
     const snapshot = snapshotRetryTargets({
       selector,

@@ -358,6 +358,8 @@ export interface ReadyLabeledIssue {
   readonly url: string
   readonly createdAt: Date
   readonly state: GitHubIssueState
+  /** An open GitHub Issue in the native Backlog category. */
+  readonly isBacklog?: true
   /** GitHub login of the Issue Author when provided; otherwise null. */
   readonly author: string | null
   readonly parent: GitHubIssueParent | null

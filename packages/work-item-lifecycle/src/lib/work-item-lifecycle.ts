@@ -3033,7 +3033,9 @@ export const makeWorkItemLifecycleLive = (
         }
 
         // One Issue-store snapshot per refresh release pass (not per held row).
-        const issues = yield* db.listIssues(repositoryId)
+        const issues = yield* db.listIssues(repositoryId, {
+          includeBacklog: true,
+        })
         let changed = 0
 
         for (const held of heldRows) {
@@ -3681,15 +3683,17 @@ export const makeWorkItemLifecycleLive = (
           return yield* new WorkItemNotFoundError({ workItemId })
         }
 
-        const issues = yield* db.listIssues(workItem.repository_id).pipe(
-          Effect.mapError(
-            (error) =>
-              new WorkItemLifecycleDatabaseError({
-                message: `Failed reading Issue store: ${String(error)}`,
-                cause: error,
-              }),
-          ),
-        )
+        const issues = yield* db
+          .listIssues(workItem.repository_id, { includeBacklog: true })
+          .pipe(
+            Effect.mapError(
+              (error) =>
+                new WorkItemLifecycleDatabaseError({
+                  message: `Failed reading Issue store: ${String(error)}`,
+                  cause: error,
+                }),
+            ),
+          )
         const latest = yield* loadLatestStepRunRow(workItemId)
         const hasActiveStepRun = yield* loadHasActiveStepRun(workItemId)
         if (
@@ -3715,7 +3719,7 @@ export const makeWorkItemLifecycleLive = (
               const currentLatest = yield* loadLatestStepRunRow(workItemId)
               const currentActive = yield* loadHasActiveStepRun(workItemId)
               const currentIssues = yield* db
-                .listIssues(current.repository_id)
+                .listIssues(current.repository_id, { includeBacklog: true })
                 .pipe(
                   Effect.mapError(
                     (error) =>
@@ -3838,7 +3842,9 @@ export const makeWorkItemLifecycleLive = (
         "WorkItemLifecycle.completeParkedAttentionWhenIssueNoLongerRelevant",
       )(function* (repositoryId: string) {
         const workItems = yield* listWorkItemsForRepository(repositoryId)
-        const issues = yield* db.listIssues(repositoryId)
+        const issues = yield* db.listIssues(repositoryId, {
+          includeBacklog: true,
+        })
         let advanced = 0
 
         for (const workItem of workItems) {
@@ -3908,7 +3914,9 @@ export const makeWorkItemLifecycleLive = (
         RepositoryNotFoundError | DatabaseError
       > =>
         Effect.gen(function* () {
-          const issues = yield* db.listIssues(repositoryId)
+          const issues = yield* db.listIssues(repositoryId, {
+            includeBacklog: true,
+          })
           const issue = findStoredIssueForWorkItem(issues, {
             issue_number: issueNumber,
             issue_native_id: nativeId,
@@ -7954,15 +7962,17 @@ export const makeWorkItemLifecycleLive = (
           })
         }
 
-        const startIssues = yield* db.listIssues(workItem.repository_id).pipe(
-          Effect.mapError(
-            (error) =>
-              new WorkItemLifecycleDatabaseError({
-                message: `Failed reading Issue store: ${String(error)}`,
-                cause: error,
-              }),
-          ),
-        )
+        const startIssues = yield* db
+          .listIssues(workItem.repository_id, { includeBacklog: true })
+          .pipe(
+            Effect.mapError(
+              (error) =>
+                new WorkItemLifecycleDatabaseError({
+                  message: `Failed reading Issue store: ${String(error)}`,
+                  cause: error,
+                }),
+            ),
+          )
         const startLatest = yield* loadLatestStepRunRow(workItemId)
         const startHasActive = yield* loadHasActiveStepRun(workItemId)
         if (
@@ -9658,7 +9668,9 @@ export const makeWorkItemLifecycleLive = (
           )
           .pipe(Effect.mapError(toDatabaseError))) as readonly StepRunRow[]
         const latest = latestRows[0]
-        const retryIssues = yield* db.listIssues(workItem.repository_id)
+        const retryIssues = yield* db.listIssues(workItem.repository_id, {
+          includeBacklog: true,
+        })
         const retryHasActive = yield* loadHasActiveStepRun(workItemId)
         if (
           yield* parkedAttentionEligibilityFromRow(
