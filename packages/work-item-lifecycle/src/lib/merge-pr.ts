@@ -75,7 +75,9 @@ export const mergePr = (context: LifecycleStepContext) =>
     const result = yield* mutations.mergePullRequest(
       forgeRepository,
       branch,
-      options,
+      context.pullRequestNumber !== undefined && repository.forge === "github"
+        ? { ...options, pullRequestNumber: context.pullRequestNumber }
+        : options,
     )
     if (result._tag === "merged" && result.number !== undefined) {
       yield* db.recordConfirmedMerge(context.workItemId, result.number)

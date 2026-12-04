@@ -4990,7 +4990,11 @@ export const makeWorkItemLifecycleLive = (
             github,
             gitlab,
             azureDevOps,
-          }).getPullRequestLifecycleStatus(repository, headRefName)
+          }).getPullRequestLifecycleStatus(
+            repository,
+            headRefName,
+            row.pull_request_number ?? undefined,
+          )
         }).pipe(
           Effect.catch((error) =>
             isGitHubThrottledError(error)
@@ -7187,6 +7191,7 @@ export const makeWorkItemLifecycleLive = (
                   >[0]
                 | undefined
               const context: LifecycleStepContext = {
+                pullRequestNumber: workItem.pull_request_number ?? undefined,
                 workItemId: workItem.id as WorkItemId,
                 repositoryId: workItem.repository_id,
                 issueNumber: origin === "issue" ? workItem.issue_number : null,

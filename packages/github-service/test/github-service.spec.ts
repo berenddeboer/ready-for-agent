@@ -1989,6 +1989,71 @@ describe("GitHubService live implementation", () => {
     ).toEqual({ _tag: "not_found" })
   })
 
+  it("tracks the recorded PR when an older PR merged from the same branch", async () => {
+    const older = { number: 4515, merged: true, state: "MERGED" }
+    const current = {
+      id: "PR_4518",
+      number: 4518,
+      merged: false,
+      state: "OPEN",
+      isDraft: true,
+      mergeable: "MERGEABLE",
+      baseRefName: "trunk",
+      headRefOid: "shared-head",
+      statusCheckRollup: { state: "SUCCESS" },
+    }
+    const service = makeGitHubService({
+      query: (request) => {
+        expect(request.repository?.pullRequest?.__args.number).toBe(4518)
+        return Promise.resolve({
+          repository: {
+            pullRequest: current,
+            pullRequests: { nodes: [older] },
+          },
+        }) as never
+      },
+      mutation: (request) => {
+        expect(
+          request.markPullRequestReadyForReview?.__args.input.pullRequestId,
+        ).toBe("PR_4518")
+        return Promise.resolve({
+          markPullRequestReadyForReview: { pullRequest: { isDraft: false } },
+        }) as never
+      },
+    })
+    expect(
+      await Effect.runPromise(
+        service.getPullRequestCheckStatus(repository, "branch", 4518),
+      ),
+    ).toMatchObject({
+      _tag: "succeeded",
+      isDraft: true,
+      mergeability: "mergeable",
+    })
+    expect(
+      await Effect.runPromise(
+        service.getPullRequestLifecycleStatus(repository, "branch", 4518),
+      ),
+    ).toEqual({ _tag: "open" })
+    await Effect.runPromise(
+      service.markPullRequestReadyForReview(repository, "branch", 4518),
+    )
+    current.merged = true
+    current.state = "MERGED"
+    expect(
+      await Effect.runPromise(
+        service.getPullRequestLifecycleStatus(repository, "branch", 4518),
+      ),
+    ).toEqual({ _tag: "merged", number: 4518 })
+    expect(
+      await Effect.runPromise(
+        service.mergePullRequest(repository, "branch", {
+          pullRequestNumber: 4518,
+        }),
+      ),
+    ).toEqual({ _tag: "merged", number: 4518 })
+  })
+
   it("distinguishes closed and merged PRs from a not-yet-visible PR", async () => {
     const responses = [
       {

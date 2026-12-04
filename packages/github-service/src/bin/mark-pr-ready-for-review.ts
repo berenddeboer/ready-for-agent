@@ -2,6 +2,7 @@ import { Effect } from "effect"
 import { GitHubService } from "../lib/github-service.js"
 import {
   decodeArgument,
+  decodeOptionalPullRequestNumber,
   githubRepository,
   runGitHubCli,
   writeStandardOutput,
@@ -17,6 +18,7 @@ export const markPrReadyForReviewProgram = (args: ReadonlyArray<string>) =>
     yield* github.markPullRequestReadyForReview(
       githubRepository(forge, forgeHost, projectPath),
       headRefName,
+      yield* decodeOptionalPullRequestNumber(args[4]),
     )
     yield* writeStandardOutput(JSON.stringify({ _tag: "ready" }))
   })

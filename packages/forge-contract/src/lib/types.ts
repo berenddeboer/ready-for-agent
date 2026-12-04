@@ -288,6 +288,7 @@ export type MergeRevalidationReason =
  * block. Classify and omitted options stay fail-closed on `no_checks`.
  */
 export type MergePullRequestOptions = {
+  readonly pullRequestNumber?: number
   readonly acceptNoChecks?: boolean
 }
 

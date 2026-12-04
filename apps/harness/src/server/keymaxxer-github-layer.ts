@@ -150,6 +150,11 @@ const permissionError = (
 const repositoryUnavailable = (repository: GitHubRepository) =>
   new GitHubRepositoryUnavailableError(repository)
 
+const pullRequestArgs = (branch: string, number?: number) =>
+  number === undefined
+    ? [encodeArgument(branch)]
+    : [encodeArgument(branch), encodeArgument(String(number))]
+
 const parseIssues = parseSerializedIssues(requestError)
 
 /** Decode a positive integer from helper stdout (trimmed). */
@@ -756,12 +761,12 @@ export const keymaxxerGitHubLayer = (options: {
         countOpenNonDraftPullRequests: countOpenNonDraftPullRequestsCoalesced,
         getPullRequestCheckStatus: Effect.fn(
           "KeymaxxerGitHub.getPullRequestCheckStatus",
-        )((repository, headRefName) =>
+        )((repository, headRefName, pullRequestNumber) =>
           callHelper({
             operation: "get-pr-check-status",
             repository,
             describe: "get pull request check status",
-            args: [encodeArgument(headRefName)],
+            args: pullRequestArgs(headRefName, pullRequestNumber),
             decode: decodeJson(
               SerializedPullRequestCheckStatus,
               repository,
@@ -824,12 +829,12 @@ export const keymaxxerGitHubLayer = (options: {
         ),
         getPullRequestLifecycleStatus: Effect.fn(
           "KeymaxxerGitHub.getPullRequestLifecycleStatus",
-        )((repository, headRefName) =>
+        )((repository, headRefName, pullRequestNumber) =>
           callHelper({
             operation: "get-pr-lifecycle-status",
             repository,
             describe: "get pull request lifecycle status",
-            args: [encodeArgument(headRefName)],
+            args: pullRequestArgs(headRefName, pullRequestNumber),
             decode: decodeJson(
               SerializedPullRequestLifecycleStatus,
               repository,
@@ -839,12 +844,12 @@ export const keymaxxerGitHubLayer = (options: {
         ),
         markPullRequestReadyForReview: Effect.fn(
           "KeymaxxerGitHub.markPullRequestReadyForReview",
-        )((repository, headRefName) =>
+        )((repository, headRefName, pullRequestNumber) =>
           callHelper({
             operation: "mark-pr-ready-for-review",
             repository,
             describe: "mark pull request ready for review",
-            args: [encodeArgument(headRefName)],
+            args: pullRequestArgs(headRefName, pullRequestNumber),
             decode: decodeVoid,
           }),
         ),
@@ -856,8 +861,8 @@ export const keymaxxerGitHubLayer = (options: {
               describe: "merge pull request",
               args: [
                 encodeArgument(headRefName),
-                ...(options?.acceptNoChecks === true
-                  ? [encodeArgument(JSON.stringify({ acceptNoChecks: true }))]
+                ...(options !== undefined
+                  ? [encodeArgument(JSON.stringify(options))]
                   : []),
               ],
               decode: decodeJson(

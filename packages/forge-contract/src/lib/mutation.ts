@@ -41,6 +41,7 @@ export interface ForgePullRequestMutations<E = unknown> {
   readonly markPullRequestReadyForReview: (
     repository: ForgeRepository,
     headRefName: string,
+    pullRequestNumber?: number,
   ) => Effect.Effect<void, E>
   /**
    * Merge the open pull/merge request on the exact head/source branch with

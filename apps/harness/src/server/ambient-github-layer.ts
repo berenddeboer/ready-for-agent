@@ -329,9 +329,13 @@ export const ambientGitHubLayer = (options: {
         ),
         getPullRequestCheckStatus: Effect.fn(
           "AmbientGitHub.getPullRequestCheckStatus",
-        )((repository, headRefName) =>
+        )((repository, headRefName, pullRequestNumber) =>
           authenticated("lifecycle", repository, (service) =>
-            service.getPullRequestCheckStatus(repository, headRefName),
+            service.getPullRequestCheckStatus(
+              repository,
+              headRefName,
+              pullRequestNumber,
+            ),
           ),
         ),
         getPrStatusCheckDiagnostics: Effect.fn(
@@ -358,16 +362,24 @@ export const ambientGitHubLayer = (options: {
         ),
         getPullRequestLifecycleStatus: Effect.fn(
           "AmbientGitHub.getPullRequestLifecycleStatus",
-        )((repository, headRefName) =>
+        )((repository, headRefName, pullRequestNumber) =>
           authenticated("lifecycle", repository, (service) =>
-            service.getPullRequestLifecycleStatus(repository, headRefName),
+            service.getPullRequestLifecycleStatus(
+              repository,
+              headRefName,
+              pullRequestNumber,
+            ),
           ),
         ),
         markPullRequestReadyForReview: Effect.fn(
           "AmbientGitHub.markPullRequestReadyForReview",
-        )((repository, headRefName) =>
+        )((repository, headRefName, pullRequestNumber) =>
           authenticated("lifecycle", repository, (service) =>
-            service.markPullRequestReadyForReview(repository, headRefName),
+            service.markPullRequestReadyForReview(
+              repository,
+              headRefName,
+              pullRequestNumber,
+            ),
           ),
         ),
         mergePullRequest: Effect.fn("AmbientGitHub.mergePullRequest")(
