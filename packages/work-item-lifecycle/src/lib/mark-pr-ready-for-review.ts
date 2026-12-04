@@ -129,9 +129,9 @@ const checkReadyForReview = (
   })
 
 const attemptNativeMarkReady = (
-  pullRequestNumber: number | undefined,
   repository: RepositoryRecord,
   branch: string,
+  pullRequestNumber: number | undefined,
 ): Effect.Effect<
   NativeAttemptOutcome,
   GitHubThrottledError,
@@ -244,9 +244,9 @@ export const markPrReadyForReview = (context: LifecycleStepContext) =>
     >({
       checkAlreadySatisfied: checkReadyForReview(context, repository, branch),
       attemptNative: attemptNativeMarkReady(
-        context.pullRequestNumber,
         repository,
         branch,
+        context.pullRequestNumber,
       ),
       checkAfterNative: () => checkReadyForReview(context, repository, branch),
       buildDiagnosticsAfterNative: (native) =>

@@ -2081,7 +2081,8 @@ type GitHubApiServiceShape = Omit<
   ) => Effect.Effect<SpecCloseResult, GitHubRequestFailure>
 }
 
-// Branch discovery is only for callers that do not yet own a numbered PR.
+// The repository and recorded number identify the PR even if its branch is
+// renamed or reused. Only use branch discovery before a PR number is known.
 const loadPullRequest = <const Fields extends PullRequestGenqlSelection>(
   client: GitHubGraphqlClient,
   repository: GitHubApiRepository,

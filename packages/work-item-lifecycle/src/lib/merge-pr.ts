@@ -72,6 +72,8 @@ export const mergePr = (context: LifecycleStepContext) =>
       effectivePolicy === "always" ? { acceptNoChecks: true } : undefined
     const mutations = yield* forgePullRequestMutations(repository)
     const forgeRepository = toForgeRepository(repository)
+    // Only GitHub's merge helper accepts a recorded PR number in its options.
+    // Keep the existing options payload for the other forge helpers.
     const result = yield* mutations.mergePullRequest(
       forgeRepository,
       branch,
