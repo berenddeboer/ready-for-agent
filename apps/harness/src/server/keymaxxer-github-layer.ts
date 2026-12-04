@@ -935,6 +935,14 @@ export const keymaxxerGitHubLayer = (options: {
             ],
             decode: decodeVoid,
           }),
+        advanceTodoIssueToInProgress: (repository, issueNumber) =>
+          callHelper({
+            operation: "advance-todo-issue-to-in-progress",
+            repository,
+            describe: "set native issue status to In progress",
+            args: [encodeArgument(String(issueNumber))],
+            decode: decodeVoid,
+          }),
         closePassingSpec: Effect.fn("KeymaxxerGitHub.closePassingSpec")(
           (repository, issueNumber, verdictId, summary, guard) =>
             callHelper({

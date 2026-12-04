@@ -81,6 +81,11 @@ export interface GitHubServiceShape
     repository: GitHubRepository,
     options?: GitHubOperationOptions,
   ) => Effect.Effect<readonly ReadyLabeledIssue[], GitHubServiceError>
+  /** Move an open Issue from native Todo to In progress, if available. */
+  readonly advanceTodoIssueToInProgress?: (
+    repository: GitHubRepository,
+    issueNumber: number,
+  ) => Effect.Effect<void, GitHubServiceError>
   /** Read the original Issue hierarchy for scheduling, not delivery evidence. */
   readonly observeSpecs: (
     repository: GitHubRepository,

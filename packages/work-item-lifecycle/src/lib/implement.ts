@@ -25,6 +25,7 @@ import {
   forgeDisplayName,
   resolveAgentTurnForgeAuth,
 } from "./agent-turn-forge-auth.js"
+import { OnAgentTurnAdmitted } from "./agent-turn-limiter.js"
 import {
   CI_REPAIR_RETRY_POLL_MS,
   loadCiRepairRetryRequest,
@@ -302,6 +303,7 @@ const runImplementTurn = (
   worktreePath: string,
   promptBody: string,
   failureMessage: string,
+  onTurnAdmitted: Effect.Effect<void> = Effect.void,
 ) =>
   Effect.gen(function* () {
     const db = yield* DbService
@@ -356,6 +358,7 @@ const runImplementTurn = (
           })
 
     const result = yield* run.pipe(
+      Effect.provideService(OnAgentTurnAdmitted, onTurnAdmitted),
       Effect.mapError(
         (cause) =>
           new ImplementOpenCodeError({
@@ -640,11 +643,31 @@ const runIssueImplementTurn = (
       context.issueSource,
       isLinearIssueSource(context.issueSource) ? liveIssue : null,
     )
+    const github = issueForge === "github" ? yield* GitHubService : null
+    const updateIssueStatus = github?.advanceTodoIssueToInProgress?.(
+      gitRepository,
+      issueNumber,
+    )
     return yield* runImplementTurn(
       context,
       worktreePath,
       `${implementationPrompt}\nBefore requesting a rebase for a merged prerequisite, run \`git merge-base --is-ancestor <landed-oid> HEAD\` in this worktree and inspect the changed paths at HEAD. If missing ancestry is the only blocker, write \`Missing prerequisite commit: <full landed OID>\` immediately before the decision marker.`,
       failureMessage,
+      updateIssueStatus?.pipe(
+        Effect.timeout("5 seconds"),
+        Effect.catch((error) =>
+          Effect.logWarning("Could not advance GitHub issue to In progress", {
+            workItemId: context.workItemId,
+            repository: repository.projectPath,
+            issueNumber,
+            error: error.message,
+            ...("statusCode" in error ? { statusCode: error.statusCode } : {}),
+          }),
+        ),
+        // Status updates must not consume the admitted Build's time budget.
+        Effect.forkDetach({ startImmediately: true }),
+        Effect.asVoid,
+      ),
     )
   })
 

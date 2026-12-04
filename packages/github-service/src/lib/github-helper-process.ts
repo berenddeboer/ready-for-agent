@@ -1,4 +1,5 @@
 import type { Effect } from "effect"
+import { advanceTodoIssueToInProgressProgram } from "../bin/advance-todo-issue-to-in-progress.js"
 import { runGitHubCli } from "../bin/cli.js"
 import { closeOpenPullRequestsAndDeleteBranchProgram } from "../bin/close-open-pull-requests-and-delete-branch.js"
 import { closePassingSpecProgram } from "../bin/close-passing-spec.js"
@@ -63,6 +64,7 @@ export const GITHUB_HELPER_OPERATIONS = [
   "upload-user-attachment",
   "ensure-issue-completed-with-summary",
   "ensure-issue-comment",
+  "advance-todo-issue-to-in-progress",
   "close-passing-spec",
 ] as const
 
@@ -188,6 +190,7 @@ const programs: Record<
   "upload-user-attachment": uploadUserAttachmentProgram,
   "ensure-issue-completed-with-summary": ensureIssueCompletedWithSummaryProgram,
   "ensure-issue-comment": ensureIssueCommentProgram,
+  "advance-todo-issue-to-in-progress": advanceTodoIssueToInProgressProgram,
   "close-passing-spec": closePassingSpecProgram,
 }
 

@@ -43,6 +43,12 @@ export const CurrentStepRun = Context.Reference<CurrentStepRunValue>(
   { defaultValue: () => null },
 )
 
+/** Work to start immediately after an Agent Turn acquires its permit. */
+export const OnAgentTurnAdmitted = Context.Reference<Effect.Effect<void>>(
+  "@ready-for-agent/work-item-lifecycle/OnAgentTurnAdmitted",
+  { defaultValue: () => Effect.void },
+)
+
 /**
  * Captured Agent Backend id for the Work Item whose Step Run is executing.
  * Lifecycle sets this for the handler fiber so Agent Turns and Session ops
@@ -588,9 +594,10 @@ export const limitAgentTurns = (
     ): Effect.Effect<A, E, R> =>
       Effect.gen(function* () {
         const current = yield* CurrentStepRun
+        const onAdmitted = yield* OnAgentTurnAdmitted
         return yield* gate.withPermit(
           current?.repositoryId ?? NO_REPOSITORY,
-          effect,
+          onAdmitted.pipe(Effect.andThen(effect)),
         )
       })
     return AgentBackend.of({
