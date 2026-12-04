@@ -384,7 +384,7 @@ const issueSelectColumns = `id, repository_id, issue_number, issue_tracker,
                 issue_native_id, issue_display_id, title, body, url, state,
                 github_created_at, issue_author, parent_issue_number,
                 parent_issue_url, parent_native_id, parent_display_id,
-                parent_position, has_children`
+                parent_position, has_children, is_backlog`
 
 const completeIssueReference = (
   reference: IssueDependency,
@@ -463,6 +463,7 @@ const toIssueRecord = (
     body: row.body,
     url: row.url,
     state: row.state,
+    ...(row.isBacklog ? { isBacklog: true } : {}),
     githubCreatedAt: new Date(row.githubCreatedAt),
     issueAuthor: row.issueAuthor,
     parentPosition: row.parentPosition,
@@ -658,8 +659,13 @@ export interface DbServiceShape {
     IssueRecord,
     InvalidIssueInputError | RepositoryNotFoundError | DatabaseError
   >
+  /**
+   * Lists Relevant Issues by default. Reconciliation and existing Work Items
+   * can also read Backlog Issues.
+   */
   readonly listIssues: (
     repositoryId: string,
+    options?: { readonly includeBacklog: true },
   ) => Effect.Effect<
     readonly IssueRecord[],
     RepositoryNotFoundError | DatabaseError
@@ -2699,9 +2705,9 @@ export const DbServiceLive = Layer.effect(
                 issue_native_id, issue_display_id, title, body, url, state,
                 github_created_at, issue_author, parent_issue_number,
                  parent_issue_url, parent_native_id, parent_display_id,
-                 parent_position, has_children,
+                 parent_position, has_children, is_backlog,
                  created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT (repository_id, issue_tracker, issue_native_id) DO UPDATE SET
                issue_number = excluded.issue_number,
                issue_tracker = excluded.issue_tracker,
@@ -2719,6 +2725,7 @@ export const DbServiceLive = Layer.effect(
                  parent_display_id = excluded.parent_display_id,
                  parent_position = excluded.parent_position,
                  has_children = excluded.has_children,
+                 is_backlog = excluded.is_backlog,
                  updated_at = excluded.updated_at
               RETURNING ${issueSelectColumns}`,
                 [
@@ -2740,6 +2747,7 @@ export const DbServiceLive = Layer.effect(
                   parent?.displayId ?? null,
                   input.parentPosition,
                   input.hasChildren,
+                  input.isBacklog ?? false,
                   now,
                   now,
                 ],
@@ -2806,14 +2814,16 @@ export const DbServiceLive = Layer.effect(
 
     const listIssues = Effect.fn("DbService.listIssues")(function* (
       repositoryId: string,
+      options?: { readonly includeBacklog: true },
     ) {
       yield* ensureRepositoryExists(repositoryId)
 
       const issues = yield* sql
         .unsafe(
           `SELECT ${issueSelectColumns}
-             FROM issue WHERE repository_id = ? ORDER BY issue_number ASC`,
-          [repositoryId],
+             FROM issue WHERE repository_id = ? AND (is_backlog = 0 OR ?)
+             ORDER BY issue_number ASC`,
+          [repositoryId, options?.includeBacklog ?? false],
         )
         .pipe(Effect.mapError(toDatabaseError))
 

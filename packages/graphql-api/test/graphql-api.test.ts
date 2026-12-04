@@ -7233,6 +7233,11 @@ describe("GraphQL API", () => {
       ...overrides,
     })
     const parent = makeIssue(10, { hasChildren: true })
+    const backlogParent = {
+      ...makeIssue(5, { hasChildren: true }),
+      isBacklog: true as const,
+    }
+    const parentWithOnlyBacklogChild = makeIssue(7, { hasChildren: true })
     const parentReference = {
       issueNumber: 10,
       issueUrl: parent.url,
@@ -7250,8 +7255,33 @@ describe("GraphQL API", () => {
             state: "CLOSED",
           }),
           makeIssue(3),
+          backlogParent,
+          makeIssue(6, {
+            parent: {
+              issueNumber: backlogParent.issueNumber,
+              issueUrl: backlogParent.url,
+              nativeId: backlogParent.nativeId,
+              displayId: backlogParent.displayId,
+            },
+          }),
+          parentWithOnlyBacklogChild,
+          {
+            ...makeIssue(8, {
+              parent: {
+                issueNumber: parentWithOnlyBacklogChild.issueNumber,
+                issueUrl: parentWithOnlyBacklogChild.url,
+                nativeId: parentWithOnlyBacklogChild.nativeId,
+                displayId: parentWithOnlyBacklogChild.displayId,
+              },
+            }),
+            isBacklog: true,
+          },
           parent,
           makeIssue(11, { parent: parentReference, parentPosition: 3 }),
+          {
+            ...makeIssue(15, { parent: parentReference, parentPosition: 4 }),
+            isBacklog: true,
+          },
           makeIssue(13, {
             parent: parentReference,
             parentPosition: 1,
@@ -7297,6 +7327,8 @@ describe("GraphQL API", () => {
             hasChildren: false,
             parent: { issueNumber: 10 },
           },
+          { issueNumber: 7, hasChildren: true, parent: null },
+          { issueNumber: 6, hasChildren: false, parent: { issueNumber: 5 } },
           { issueNumber: 3, hasChildren: false, parent: null },
         ],
       },

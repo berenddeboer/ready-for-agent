@@ -104,7 +104,9 @@ export const closeIssue = (context: LifecycleStepContext) =>
       })
     }
 
-    const issues = yield* db.listIssues(context.repositoryId)
+    const issues = yield* db.listIssues(context.repositoryId, {
+      includeBacklog: true,
+    })
     const issue = findStoredIssue(issues, context)
     if (issue === undefined) {
       return yield* new CloseIssueEligibilityError({

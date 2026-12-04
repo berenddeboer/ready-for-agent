@@ -180,6 +180,7 @@ export const issue = snakeCase.table(
     parentDisplayId: text(),
     parentPosition: integer(),
     hasChildren: integer({ mode: "boolean" }).notNull().default(false),
+    isBacklog: integer({ mode: "boolean" }).notNull().default(false),
     createdAt: integer({ mode: "number" })
       .notNull()
       .$defaultFn(() => Date.now()),

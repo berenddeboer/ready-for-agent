@@ -1290,7 +1290,9 @@ export const createGraphqlApi = <R>(
             runGraphql(
               Effect.gen(function* () {
                 const db = yield* DbService
-                const issues = yield* db.listIssues(args.repositoryId)
+                const issues = yield* db.listIssues(args.repositoryId, {
+                  includeBacklog: true,
+                })
                 return workIssueProjection(issues)
               }).pipe(Effect.withSpan("graphql-api.issues")),
               context,
@@ -1383,7 +1385,9 @@ export const createGraphqlApi = <R>(
                         args.repositoryId,
                       )
                 if (args.nativeId === undefined && !args.includeOffBoard) {
-                  const issues = yield* db.listIssues(args.repositoryId)
+                  const issues = yield* db.listIssues(args.repositoryId, {
+                    includeBacklog: true,
+                  })
                   const relevantNativeIds = new Set(
                     issues.map(
                       (issue) => persistedIssueIdentity(issue).nativeId,
@@ -1648,7 +1652,7 @@ export const createGraphqlApi = <R>(
                     Effect.gen(function* () {
                       const [workItems, issues] = yield* Effect.all([
                         lifecycle.listWorkItemsForRepository(repository.id),
-                        db.listIssues(repository.id),
+                        db.listIssues(repository.id, { includeBacklog: true }),
                       ])
                       const relevantNativeIds = new Set(
                         issues.map(
@@ -2038,7 +2042,9 @@ export const createGraphqlApi = <R>(
                 }
                 const db = yield* DbService
                 const issues = workItem.waitingForBlockers
-                  ? yield* db.listIssues(workItem.repositoryId)
+                  ? yield* db.listIssues(workItem.repositoryId, {
+                      includeBacklog: true,
+                    })
                   : []
                 const issue =
                   workItem.origin === "issue"

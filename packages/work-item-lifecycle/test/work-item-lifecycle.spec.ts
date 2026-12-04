@@ -13751,6 +13751,44 @@ describe("WorkItemLifecycle", () => {
         }),
       ))
 
+    it("keeps an existing Work Item eligible for release after its Issue moves to Backlog", () =>
+      runTest(
+        Effect.gen(function* () {
+          const lifecycle = yield* WorkItemLifecycle
+          const db = yield* DbService
+          const { repository, issue } = yield* seedBlockedIssue
+          const held = yield* lifecycle.queue(repository.id, issue.nativeId)
+
+          yield* db.storeIssue({
+            ...issue,
+            isBacklog: true,
+          })
+          const error = yield* Effect.flip(
+            lifecycle.queue(repository.id, issue.nativeId),
+          )
+          expect(error).toBeInstanceOf(IssueNotFoundError)
+          expect(
+            yield* lifecycle.releaseWaitingForBlockers(repository.id),
+          ).toBe(0)
+          expect(
+            (yield* lifecycle.getWorkItem(held.id)).waitingForBlockers,
+          ).toBe(true)
+
+          yield* db.storeIssue({
+            ...issue,
+            isBacklog: true,
+            blockedBy: [],
+          })
+          expect(
+            yield* lifecycle.releaseWaitingForBlockers(repository.id),
+          ).toBe(1)
+          const released = yield* lifecycle.getWorkItem(held.id)
+          expect(released.state).toBe("create_worktree")
+          expect(released.waitingForBlockers).toBe(false)
+          expect(released.failureCode).toBeNull()
+        }),
+      ))
+
     it("fails terminally when a held Issue is no longer a valid open leaf", () =>
       runTest(
         Effect.gen(function* () {

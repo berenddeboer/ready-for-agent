@@ -603,6 +603,11 @@ const ReadyLabeledIssueFieldsSchema = Schema.Struct({
   url: HttpUrlString,
   createdAt: Schema.DateFromString,
   state: GitHubIssueStateSchema,
+  status: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({ category: Schema.Struct({ key: Schema.String }) }),
+    ),
+  ),
   author: Schema.optionalKey(
     Schema.NullOr(
       Schema.Struct({
@@ -884,6 +889,7 @@ interface GitHubApiIssue {
   readonly url: unknown
   readonly createdAt: unknown
   readonly state: unknown
+  readonly status?: unknown
   readonly author?: { readonly login: unknown } | null
   readonly parent: GitHubApiIssueParent | null
   readonly subIssuesSummary: { readonly total: unknown }
@@ -1087,16 +1093,7 @@ const toReadyLabeledIssue = (
   issue: GitHubApiIssue,
   repositoryName: string,
 ): InternalReadyLabeledIssue => {
-  const decoded = decodeSync(ReadyLabeledIssueFieldsSchema, {
-    number: issue.number,
-    title: issue.title,
-    body: issue.body,
-    url: issue.url,
-    createdAt: issue.createdAt,
-    state: issue.state,
-    ...(issue.author === undefined ? {} : { author: issue.author }),
-    subIssuesSummary: issue.subIssuesSummary,
-  })
+  const decoded = decodeSync(ReadyLabeledIssueFieldsSchema, issue)
 
   return {
     number: decoded.number,
@@ -1107,6 +1104,9 @@ const toReadyLabeledIssue = (
     url: decoded.url,
     createdAt: decoded.createdAt,
     state: decoded.state,
+    ...(decoded.state === "OPEN" && decoded.status?.category.key === "backlog"
+      ? { isBacklog: true }
+      : {}),
     author: toIssueAuthor(decoded.author),
     parent: issue.parent === null ? null : toIssueParent(issue.parent),
     hasChildren: decoded.subIssuesSummary.total > 0,
@@ -3625,6 +3625,7 @@ const makeGitHubApiService = (
                       url: true,
                       createdAt: true,
                       state: true,
+                      status: { category: { key: true } },
                       labels: issueLabelsSelection(null),
                       author: {
                         login: true,
@@ -3998,6 +3999,7 @@ const makeGitHubApiService = (
             url: issue.url,
             createdAt: issue.createdAt,
             state: issue.state,
+            ...(issue.isBacklog ? { isBacklog: true } : {}),
             author: issue.author,
             hasChildren: issue.hasChildren,
             parentPosition:

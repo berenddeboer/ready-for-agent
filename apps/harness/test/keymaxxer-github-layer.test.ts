@@ -730,6 +730,7 @@ describe("Keymaxxer-backed GitHub layer", () => {
                   url: "https://github.com/acme/widgets/issues/7",
                   createdAt: "2026-07-07T12:00:00.000Z",
                   state: "OPEN",
+                  isBacklog: true,
                   author: "octocat",
                   hierarchySupported: true,
                   closingPullRequests: [],
@@ -783,6 +784,7 @@ describe("Keymaxxer-backed GitHub layer", () => {
         expect(results[0]?.[0]?.createdAt).toEqual(
           new Date("2026-07-07T12:00:00.000Z"),
         )
+        expect(results[0]?.[0]?.isBacklog).toBe(true)
         expect(results[0]?.[0]?.blockedBy).toEqual([
           {
             number: 3,
