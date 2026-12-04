@@ -56,6 +56,7 @@ import type {
   IssueGenqlSelection,
   Mutation,
   MutationGenqlSelection,
+  PullRequestGenqlSelection,
   Query,
   QueryGenqlSelection,
 } from "../internal/generated/schema.js"
@@ -2080,6 +2081,58 @@ type GitHubApiServiceShape = Omit<
   ) => Effect.Effect<SpecCloseResult, GitHubRequestFailure>
 }
 
+// The repository and recorded number identify the PR even if its branch is
+// renamed or reused. Only use branch discovery before a PR number is known.
+const loadPullRequest = <const Fields extends PullRequestGenqlSelection>(
+  client: GitHubGraphqlClient,
+  repository: GitHubApiRepository,
+  headRefName: string,
+  number: number | undefined,
+  fields: Fields,
+) =>
+  Effect.gen(function* () {
+    const result = yield* githubQuery(
+      `Failed to get pull request for ${repository.owner}/${repository.name}:${number ?? headRefName}`,
+      async (signal) => {
+        if (number !== undefined) {
+          const { repository: repo } = await client.query(
+            {
+              repository: {
+                __args: repository,
+                pullRequest: { __args: { number }, ...fields },
+              },
+            },
+            signal,
+          )
+          return repo === null ? null : { pullRequest: repo.pullRequest }
+        }
+        const { repository: repo } = await client.query(
+          {
+            repository: {
+              __args: repository,
+              pullRequests: {
+                __args: {
+                  first: 1,
+                  headRefName,
+                  states: ["OPEN", "CLOSED", "MERGED"],
+                },
+                nodes: fields,
+              },
+            },
+          },
+          signal,
+        )
+        return repo === null
+          ? null
+          : { pullRequest: repo.pullRequests.nodes?.[0] }
+      },
+    )
+    if (result === null) {
+      return yield* new GitHubApiRepositoryUnavailableError(repository)
+    }
+    return result.pullRequest
+  })
+
 const makeGitHubApiService = (
   client: GitHubGraphqlClient,
   listTerminalChecksForCommit?: ListTerminalChecksForCommit,
@@ -2119,52 +2172,35 @@ const makeGitHubApiService = (
   }),
   getPullRequestCheckStatus: Effect.fn(
     "GitHubService.getPullRequestCheckStatus",
-  )(function* (repository, headRefName) {
-    const result = yield* githubQuery(
-      `Failed to get pull request checks for ${repository.owner}/${repository.name}:${headRefName}`,
-      (signal) =>
-        client.query(
-          {
-            repository: {
-              __args: repository,
-              pullRequests: {
-                __args: {
-                  first: 1,
-                  headRefName,
-                },
-                nodes: {
-                  state: true,
-                  merged: true,
-                  isDraft: true,
-                  createdAt: true,
-                  headRefOid: true,
-                  baseRefName: true,
-                  mergeable: true,
-                  commits: {
-                    __args: { last: 1 },
-                    nodes: {
-                      commit: {
-                        oid: true,
-                        pushedDate: true,
-                      },
-                    },
-                  },
-                  // Rollup state only — CheckRun contexts need Checks API access
-                  // that fine-grained PATs cannot grant. Terminal details load via REST.
-                  statusCheckRollup: { state: true },
-                },
-              },
+  )(function* (repository, headRefName, pullRequestNumber) {
+    const pullRequest = yield* loadPullRequest(
+      client,
+      repository,
+      headRefName,
+      pullRequestNumber,
+      {
+        state: true,
+        merged: true,
+        isDraft: true,
+        createdAt: true,
+        headRefOid: true,
+        baseRefName: true,
+        mergeable: true,
+        commits: {
+          __args: { last: 1 },
+          nodes: {
+            commit: {
+              oid: true,
+              pushedDate: true,
             },
           },
-          signal,
-        ),
+        },
+        // Rollup state only — CheckRun contexts need Checks API access
+        // that fine-grained PATs cannot grant. Terminal details load via REST.
+        statusCheckRollup: { state: true },
+      },
     )
-    if (result.repository === null) {
-      return yield* new GitHubApiRepositoryUnavailableError(repository)
-    }
-    const pullRequest = (result.repository.pullRequests.nodes?.[0] ??
-      null) as GitHubApiPullRequest | null
-    if (pullRequest === null) {
+    if (pullRequest == null) {
       return {
         _tag: "pending",
         terminalChecks: emptyTerminalChecks,
@@ -2259,34 +2295,18 @@ const makeGitHubApiService = (
   }),
   getPullRequestLifecycleStatus: Effect.fn(
     "GitHubService.getPullRequestLifecycleStatus",
-  )(function* (repository, headRefName) {
-    const result = yield* githubQuery(
-      `Failed to get pull request lifecycle for ${repository.owner}/${repository.name}:${headRefName}`,
-      (signal) =>
-        client.query(
-          {
-            repository: {
-              __args: repository,
-              pullRequests: {
-                __args: {
-                  first: 1,
-                  headRefName,
-                },
-                nodes: {
-                  number: true,
-                  state: true,
-                  merged: true,
-                },
-              },
-            },
-          },
-          signal,
-        ),
+  )(function* (repository, headRefName, pullRequestNumber) {
+    const pullRequest = yield* loadPullRequest(
+      client,
+      repository,
+      headRefName,
+      pullRequestNumber,
+      {
+        number: true,
+        state: true,
+        merged: true,
+      },
     )
-    if (result.repository === null) {
-      return yield* new GitHubApiRepositoryUnavailableError(repository)
-    }
-    const pullRequest = result.repository.pullRequests.nodes?.[0]
     if (pullRequest === null || pullRequest === undefined) {
       return { _tag: "not_found" as const }
     }
@@ -2711,37 +2731,21 @@ const makeGitHubApiService = (
   }),
   markPullRequestReadyForReview: Effect.fn(
     "GitHubService.markPullRequestReadyForReview",
-  )(function* (repository, headRefName) {
-    const result = yield* githubQuery(
-      `Failed to find pull request for ${repository.owner}/${repository.name}:${headRefName}`,
-      (signal) =>
-        client.query(
-          {
-            repository: {
-              __args: repository,
-              pullRequests: {
-                __args: {
-                  first: 1,
-                  headRefName,
-                },
-                nodes: {
-                  id: true,
-                  isDraft: true,
-                  state: true,
-                },
-              },
-            },
-          },
-          signal,
-        ),
+  )(function* (repository, headRefName, pullRequestNumber) {
+    const pullRequest = yield* loadPullRequest(
+      client,
+      repository,
+      headRefName,
+      pullRequestNumber,
+      {
+        id: true,
+        isDraft: true,
+        state: true,
+      },
     )
-    if (result.repository === null) {
-      return yield* new GitHubApiRepositoryUnavailableError(repository)
-    }
-    const pullRequest = result.repository.pullRequests.nodes?.[0]
     if (pullRequest === null || pullRequest === undefined) {
       return yield* new GitHubRequestError({
-        message: `No pull request found for ${repository.owner}/${repository.name}:${headRefName}`,
+        message: `No pull request found for ${repository.owner}/${repository.name}:${pullRequestNumber ?? headRefName}`,
       })
     }
     if (typeof pullRequest.id !== "string" || pullRequest.id.trim() === "") {
@@ -2809,45 +2813,28 @@ const makeGitHubApiService = (
   }),
   mergePullRequest: Effect.fn("GitHubService.mergePullRequest")(
     function* (repository, headRefName, options) {
-      const loadPullRequest = () =>
-        githubQuery(
-          `Failed to find pull request for ${repository.owner}/${repository.name}:${headRefName}`,
-          (signal) =>
-            client.query(
-              {
-                repository: {
-                  __args: repository,
-                  pullRequests: {
-                    __args: {
-                      first: 1,
-                      headRefName,
-                      states: ["OPEN", "CLOSED", "MERGED"],
-                    },
-                    nodes: {
-                      id: true,
-                      state: true,
-                      merged: true,
-                      number: true,
-                      mergeable: true,
-                      headRefOid: true,
-                      statusCheckRollup: {
-                        state: true,
-                      },
-                    },
-                  },
-                },
-              },
-              signal,
-            ),
+      const load = () =>
+        loadPullRequest(
+          client,
+          repository,
+          headRefName,
+          options?.pullRequestNumber,
+          {
+            id: true,
+            state: true,
+            merged: true,
+            number: true,
+            mergeable: true,
+            headRefOid: true,
+            statusCheckRollup: {
+              state: true,
+            },
+          },
         )
-      const result = yield* loadPullRequest()
-      if (result.repository === null) {
-        return yield* new GitHubApiRepositoryUnavailableError(repository)
-      }
-      const pullRequest = result.repository.pullRequests.nodes?.[0]
+      const pullRequest = yield* load()
       if (pullRequest === null || pullRequest === undefined) {
         return yield* new GitHubRequestError({
-          message: `No pull request found for ${repository.owner}/${repository.name}:${headRefName}`,
+          message: `No pull request found for ${repository.owner}/${repository.name}:${options?.pullRequestNumber ?? headRefName}`,
         })
       }
       if (typeof pullRequest.id !== "string" || pullRequest.id.trim() === "") {
@@ -2968,11 +2955,7 @@ const makeGitHubApiService = (
         ) {
           return yield* mutationResult.failure
         }
-        const refreshed = yield* loadPullRequest()
-        if (refreshed.repository === null) {
-          return yield* new GitHubApiRepositoryUnavailableError(repository)
-        }
-        mergedPullRequest = refreshed.repository.pullRequests.nodes?.[0]
+        mergedPullRequest = yield* load()
       } else {
         mergedPullRequest = mutationResult.success.mergePullRequest?.pullRequest
       }

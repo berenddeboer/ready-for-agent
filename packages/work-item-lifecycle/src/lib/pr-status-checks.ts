@@ -306,6 +306,7 @@ export const watchPrStatusChecks = (context: LifecycleStepContext) =>
     const status = yield* observations.getPullRequestCheckStatus(
       repository,
       branch,
+      context.pullRequestNumber,
     )
     const evidence = timingEvidence(status)
     const terminalChecks =
@@ -950,7 +951,11 @@ export const investigatePrStatusChecks = (context: LifecycleStepContext) =>
             } satisfies PrStatusCheckInvestigationResult
           }
           const status = yield* github
-            .getPullRequestCheckStatus(repository, branch)
+            .getPullRequestCheckStatus(
+              repository,
+              branch,
+              context.pullRequestNumber,
+            )
             .pipe(
               Effect.mapError((cause) =>
                 isGitHubThrottledError(cause)
@@ -1219,7 +1224,11 @@ export const investigatePrStatusChecks = (context: LifecycleStepContext) =>
       )
       const github = yield* GitHubService
       const status = yield* github
-        .getPullRequestCheckStatus(repository, branch)
+        .getPullRequestCheckStatus(
+          repository,
+          branch,
+          context.pullRequestNumber,
+        )
         .pipe(
           Effect.mapError((cause) =>
             isGitHubThrottledError(cause)

@@ -211,6 +211,11 @@ export const decidePrMerge = (context: LifecycleStepContext) =>
       ...continuation,
       ...resumeAnswerPromptSections(context.resumeAnswer),
       "Assess whether this pull request is low enough risk for an automated agent (clanker) to merge, or whether a human must merge it.",
+      ...(context.pullRequestNumber === undefined
+        ? []
+        : [
+            `Assess ${repository.projectPath} pull/merge request #${context.pullRequestNumber}.`,
+          ]),
       "Base the decision on risk: blast radius, security or auth changes, data migrations, irreversible operations, ambiguous requirements, incomplete verification, or anything that needs human judgment.",
       "Inspect the PR and its checks if needed. Do not merge the pull request.",
       agentTurnForgeCredentialGuidance(repository, auth, accessScope),

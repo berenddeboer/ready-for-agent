@@ -87,6 +87,8 @@ import type { SpecValidationInput, validateSpec } from "./validate-spec.js"
 export interface LifecycleStepContext {
   readonly workItemId: WorkItemId
   readonly repositoryId: string
+  /** The PR recorded by Create PR, once available. */
+  readonly pullRequestNumber?: number
   /**
    * Positive Issue number for an Issue Work Item. Null for internal Work Items.
    */

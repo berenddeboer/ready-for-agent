@@ -125,6 +125,7 @@ export interface GitHubServiceShape
   readonly getPullRequestCheckStatus: (
     repository: GitHubRepository,
     headRefName: string,
+    pullRequestNumber?: number,
   ) => Effect.Effect<PullRequestCheckStatus, GitHubServiceError>
   /**
    * Load harness diagnostics (job metadata + bounded log excerpt) for red
@@ -150,6 +151,7 @@ export interface GitHubServiceShape
   readonly getPullRequestLifecycleStatus: (
     repository: GitHubRepository,
     headRefName: string,
+    pullRequestNumber?: number,
   ) => Effect.Effect<PullRequestLifecycleStatus, GitHubServiceError>
   readonly getOpenPullRequestNumber: (
     repository: GitHubRepository,
@@ -193,6 +195,7 @@ export interface GitHubServiceShape
   readonly markPullRequestReadyForReview: (
     repository: GitHubRepository,
     headRefName: string,
+    pullRequestNumber?: number,
   ) => Effect.Effect<void, GitHubServiceError>
   readonly mergePullRequest: (
     repository: GitHubRepository,

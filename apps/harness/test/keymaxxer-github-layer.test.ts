@@ -911,6 +911,7 @@ describe("Keymaxxer-backed GitHub layer", () => {
             projectPath: "acme/widgets",
           },
           "rfa/acme-widgets/42/wi-test",
+          4518,
         )
       }).pipe(Effect.provide(layer))
 
@@ -930,6 +931,9 @@ describe("Keymaxxer-backed GitHub layer", () => {
           },
         ],
       })
+      expect(runs[0]?.command).toContain(
+        Buffer.from("4518").toString("base64url"),
+      )
       expect(runs[0]?.command).toContain("get-pr-check-status.ts")
       expect(runs[0]?.command).toContain('"--conditions"')
       expect(runs[0]?.secrets).toEqual(["GITHUB_TOKEN_ACME_WIDGETS"])
@@ -1266,9 +1270,13 @@ describe("Keymaxxer-backed GitHub layer", () => {
               projectPath: "acme/widgets",
             },
             "rfa/acme-widgets/42/wi-test",
+            4518,
           )
         }).pipe(Effect.provide(layer))
 
+        expect(runs[0]?.command).toContain(
+          Buffer.from("4518").toString("base64url"),
+        )
         expect(runs[0]?.command).toContain("mark-pr-ready-for-review.ts")
         expect(runs[0]?.command).toContain('"--conditions"')
         expect(runs[0]?.secrets).toEqual(["GITHUB_TOKEN_ACME_WIDGETS"])

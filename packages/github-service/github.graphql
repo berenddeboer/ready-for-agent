@@ -196,6 +196,7 @@ type Repository {
     states: [IssueState!]
   ): IssueConnection!
   issue(number: Int!): Issue
+  pullRequest(number: Int!): PullRequest
   label(name: String!): Label
   pullRequests(
     first: Int

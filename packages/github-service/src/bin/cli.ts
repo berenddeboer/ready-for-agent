@@ -36,6 +36,18 @@ export const decodeArgument = (
     ? Effect.fail(new CliArgumentError({ message: `Missing ${name} argument` }))
     : Effect.succeed(Buffer.from(value, "base64url").toString("utf8"))
 
+export const decodeOptionalPullRequestNumber = (value: string | undefined) =>
+  Effect.gen(function* () {
+    if (value === undefined) return undefined
+    const number = Number(yield* decodeArgument(value, "pull request number"))
+    if (!Number.isSafeInteger(number) || number <= 0) {
+      return yield* new CliArgumentError({
+        message: "Invalid pull request number",
+      })
+    }
+    return number
+  })
+
 export const githubRepository = (
   forge: string,
   forgeHost: string,

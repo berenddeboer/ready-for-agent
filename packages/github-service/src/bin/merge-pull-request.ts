@@ -9,6 +9,7 @@ import {
 } from "./cli.js"
 
 const MergePullRequestOptionsPayload = Schema.Struct({
+  pullRequestNumber: Schema.optional(Schema.Int),
   acceptNoChecks: Schema.optional(Schema.Boolean),
 })
 

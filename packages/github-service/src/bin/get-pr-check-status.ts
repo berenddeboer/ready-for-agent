@@ -2,6 +2,7 @@ import { Effect } from "effect"
 import { GitHubService } from "../lib/github-service.js"
 import {
   decodeArgument,
+  decodeOptionalPullRequestNumber,
   githubRepository,
   runGitHubCli,
   writeStandardOutput,
@@ -17,6 +18,7 @@ export const getPrCheckStatusProgram = (args: ReadonlyArray<string>) =>
     const status = yield* github.getPullRequestCheckStatus(
       githubRepository(forge, forgeHost, projectPath),
       headRefName,
+      yield* decodeOptionalPullRequestNumber(args[4]),
     )
     yield* writeStandardOutput(JSON.stringify(status))
   })

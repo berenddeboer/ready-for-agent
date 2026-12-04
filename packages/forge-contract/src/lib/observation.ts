@@ -55,6 +55,7 @@ export interface ForgePullRequestObservation<E = unknown> {
   readonly getPullRequestLifecycleStatus: (
     repository: ForgeRepository,
     headRefName: string,
+    pullRequestNumber?: number,
   ) => Effect.Effect<PullRequestLifecycleStatus, E>
   /**
    * Observe PR Status Checks for the open pull/merge request on the exact
@@ -63,6 +64,7 @@ export interface ForgePullRequestObservation<E = unknown> {
   readonly getPullRequestCheckStatus: (
     repository: ForgeRepository,
     headRefName: string,
+    pullRequestNumber?: number,
   ) => Effect.Effect<PullRequestCheckStatus, E>
   /**
    * Load harness diagnostics for red PR Status Checks. GitHub prefers

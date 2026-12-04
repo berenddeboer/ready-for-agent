@@ -93,7 +93,11 @@ export const syncNeedsHumanMergeHandoffs = (repositoryId: string) =>
       const lifecycleLookup: Effect.Effect<
         PullRequestLifecycleStatus,
         unknown
-      > = observations.getPullRequestLifecycleStatus(repository, headRefName)
+      > = observations.getPullRequestLifecycleStatus(
+        repository,
+        headRefName,
+        workItem.pullRequestNumber,
+      )
 
       const status = yield* skipNonThrottleLookupFailure(lifecycleLookup, {
         message:
@@ -159,7 +163,11 @@ export const syncNeedsHumanMergeHandoffs = (repositoryId: string) =>
         const checkStatusLookup: Effect.Effect<
           PullRequestCheckStatus,
           unknown
-        > = observations.getPullRequestCheckStatus(repository, headRefName)
+        > = observations.getPullRequestCheckStatus(
+          repository,
+          headRefName,
+          workItem.pullRequestNumber,
+        )
 
         const checkStatus = yield* skipNonThrottleLookupFailure(
           checkStatusLookup,

@@ -108,7 +108,7 @@ const checkReadyForReview = (
   Effect.gen(function* () {
     const observations = yield* forgeObservation(repository)
     const status = yield* observations
-      .getPullRequestCheckStatus(repository, branch)
+      .getPullRequestCheckStatus(repository, branch, context.pullRequestNumber)
       .pipe(
         Effect.catch((cause) =>
           isGitHubThrottledError(cause)
@@ -131,6 +131,7 @@ const checkReadyForReview = (
 const attemptNativeMarkReady = (
   repository: RepositoryRecord,
   branch: string,
+  pullRequestNumber: number | undefined,
 ): Effect.Effect<
   NativeAttemptOutcome,
   GitHubThrottledError,
@@ -139,7 +140,11 @@ const attemptNativeMarkReady = (
   Effect.gen(function* () {
     const mutations = yield* forgePullRequestMutations(repository)
     return yield* mutations
-      .markPullRequestReadyForReview(toForgeRepository(repository), branch)
+      .markPullRequestReadyForReview(
+        toForgeRepository(repository),
+        branch,
+        pullRequestNumber,
+      )
       .pipe(
         Effect.map((): NativeAttemptOutcome => ({ ok: true })),
         Effect.catch((cause) =>
@@ -157,11 +162,15 @@ const attemptNativeMarkReady = (
 
 const buildMarkPrReadyForReviewFallbackPrompt = (input: {
   readonly branch: string
+  readonly pullRequestNumber?: number
   readonly diagnostics: string
 }): string =>
   [
     "The harness attempted to mark this Work Item's pull/merge request as ready for review (clear its draft flag) and failed.",
     `The current Work Item branch is ${input.branch}. Its status checks are already green, or it has no checks and is past the Check-Start Deadline, so the pull/merge request is ready to leave draft.`,
+    ...(input.pullRequestNumber === undefined
+      ? []
+      : [`The target is pull/merge request #${input.pullRequestNumber}.`]),
     "Repair the underlying problem and mark that exact pull/merge request ready for review yourself — for example `gh pr ready <number>`, `glab mr update <id> --ready`, or the Azure DevOps equivalent that clears the draft flag.",
     "Do not create a new pull/merge request, push new commits, or merge the pull/merge request.",
     "",
@@ -183,6 +192,7 @@ const askAgentToRepairMarkReady = (
         sessionId,
         prompt: buildMarkPrReadyForReviewFallbackPrompt({
           branch,
+          pullRequestNumber: context.pullRequestNumber,
           diagnostics,
         }),
         cwd: worktreePath,
@@ -233,7 +243,11 @@ export const markPrReadyForReview = (context: LifecycleStepContext) =>
       GitHubService | GitLabService | AzureDevOpsService | AgentBackend
     >({
       checkAlreadySatisfied: checkReadyForReview(context, repository, branch),
-      attemptNative: attemptNativeMarkReady(repository, branch),
+      attemptNative: attemptNativeMarkReady(
+        repository,
+        branch,
+        context.pullRequestNumber,
+      ),
       checkAfterNative: () => checkReadyForReview(context, repository, branch),
       buildDiagnosticsAfterNative: (native) =>
         Effect.succeed(
