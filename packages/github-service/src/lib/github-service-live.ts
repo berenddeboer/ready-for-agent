@@ -4205,6 +4205,78 @@ const readGitHubJson = async <A>(
   return (await response.json()) as A
 }
 
+const RestIssueStatusSchema = Schema.Struct({
+  state: Schema.Literals(["open", "closed"]),
+  status: Schema.optionalKey(
+    Schema.NullOr(Schema.Struct({ name: Schema.String })),
+  ),
+  pull_request: Schema.optionalKey(Schema.Unknown),
+})
+
+const makeAdvanceTodoIssueToInProgress = (
+  token: string,
+  fetchImpl: GitHubFetch,
+): NonNullable<GitHubServiceShape["advanceTodoIssueToInProgress"]> =>
+  Effect.fn("GitHubService.advanceTodoIssueToInProgress")(
+    function* (repository: GitHubRepository, issueNumber: number) {
+      const { owner, name } = toGitHubApiRepository(repository)
+      const issue = `${owner}/${name}#${issueNumber}`
+      const url = `${GITHUB_API_URL}/repos/${owner}/${name}/issues/${issueNumber}`
+      const headers = {
+        ...githubRestHeaders(token),
+        "X-GitHub-Api-Version": "2026-03-10",
+      }
+      const readMessage = `Failed to read native status of GitHub issue ${issue}`
+      const current = yield* githubRequest(readMessage, async (signal) =>
+        readGitHubJson<unknown>(
+          await fetchImpl(url, { headers, signal }),
+          readMessage,
+        ),
+      )
+      const decoded = yield* decodeGitHubResponse(
+        RestIssueStatusSchema,
+        current,
+        `GitHub returned invalid issue data for ${issue}`,
+      )
+      if (
+        decoded.state !== "open" ||
+        decoded.status?.name !== "Todo" ||
+        decoded.pull_request !== undefined
+      ) {
+        return
+      }
+
+      const updateMessage = `Failed to set GitHub issue ${issue} to In progress`
+      const updated = yield* githubRequest(updateMessage, async (signal) =>
+        readGitHubJson<unknown>(
+          await fetchImpl(url, {
+            method: "PATCH",
+            headers: { ...headers, "Content-Type": "application/json" },
+            body: JSON.stringify({ status: "In progress" }),
+            signal,
+          }),
+          updateMessage,
+        ),
+      )
+      const result = yield* decodeGitHubResponse(
+        RestIssueStatusSchema,
+        updated,
+        `GitHub returned invalid issue data after updating ${issue}`,
+      )
+      if (result.status?.name !== "In progress") {
+        return yield* new GitHubRequestError({
+          message: `GitHub did not set issue ${issue} to In progress`,
+        })
+      }
+    },
+    (effect, repository) =>
+      effect.pipe(
+        Effect.catchTag("GitHubApiRepositoryUnavailableError", () =>
+          Effect.fail(new GitHubRepositoryUnavailableError(repository)),
+        ),
+      ),
+  )
+
 const listTerminalChecksViaCheckRuns = async (
   token: string,
   repository: { owner: string; name: string },
@@ -5907,6 +5979,10 @@ export const makeGitHubServiceFromToken = (
     makeObserveCiGate(token, observingFetch, observeThrottle),
   )
   return Object.assign(service, {
+    advanceTodoIssueToInProgress: makeAdvanceTodoIssueToInProgress(
+      token,
+      observingFetch,
+    ),
     readCiRepairRun: (
       repository: GitHubRepository,
       runId: number,

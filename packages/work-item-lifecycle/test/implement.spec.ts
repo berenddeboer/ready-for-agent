@@ -2,9 +2,10 @@ import { chmod, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { BunServices } from "@effect/platform-bun"
-import { Duration, Effect, Fiber, Layer } from "effect"
+import { Deferred, Duration, Effect, Exit, Fiber, Layer, Logger } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import { SqlClient } from "effect/sql"
+import { TestClock } from "effect/testing"
 import {
   type ActiveAgentBackend,
   AgentBackend,
@@ -47,6 +48,10 @@ import {
   stubActiveAgentBackendLayer,
   stubLinearServiceLayer,
 } from "../src/index.js"
+import {
+  type AgentTurnAdmission,
+  limitAgentTurns,
+} from "../src/lib/agent-turn-limiter.js"
 import { loadCiRepairRetryRequest } from "../src/lib/ci-repair-retry.js"
 import {
   withOpenCodeHandoffReplay,
@@ -145,7 +150,10 @@ const run = <A, E>(
     never
   > = keymaxxerDisabled,
   linearLayer: Layer.Layer<LinearService> = stubLinearServiceLayer(),
-  ciRetry: Pick<GitHubServiceShape, "readCiRepairRun" | "rerunFailedJobs"> = {},
+  githubOverrides: Pick<
+    GitHubServiceShape,
+    "readCiRepairRun" | "rerunFailedJobs" | "advanceTodoIssueToInProgress"
+  > = {},
 ): Promise<A> =>
   Effect.runPromise(
     effect.pipe(
@@ -156,13 +164,30 @@ const run = <A, E>(
         ...makeGitHubServiceFromToken("fixture", () =>
           Promise.reject(new Error("unexpected GitHub call")),
         ),
-        ...ciRetry,
+        advanceTodoIssueToInProgress: () => Effect.void,
+        ...githubOverrides,
       } satisfies GitHubServiceShape),
       Effect.provide(DbServiceLive),
       Effect.provide(DatabaseTest),
       Effect.provide(PlatformLayer),
     ),
   )
+
+const implementWithAdmission = (
+  context: LifecycleStepContext,
+  admission?: AgentTurnAdmission,
+) =>
+  Effect.gen(function* () {
+    const backend = yield* limitAgentTurns(
+      yield* AgentBackend,
+      yield* DbService,
+      yield* SqlClient.SqlClient,
+      admission,
+    )
+    return yield* implement(context).pipe(
+      Effect.provideService(AgentBackend, backend),
+    )
+  })
 
 const seedWorkItem = (workItemId: string, repositoryId: string) =>
   Effect.gen(function* () {
@@ -277,6 +302,175 @@ const seedCiRepairReplay = (cwd: string) =>
   })
 
 describe("implement", () => {
+  it.each([
+    {
+      name: "advances an open Todo issue when the Build is admitted",
+      issue: { state: "open", status: { name: "Todo" } },
+      patch: true,
+    },
+    {
+      name: "continues in a repository without native statuses",
+      issue: { state: "open" },
+    },
+    {
+      name: "preserves an issue with no status",
+      issue: { state: "open", status: null },
+    },
+    {
+      name: "preserves Backlog",
+      issue: { state: "open", status: { name: "Backlog" } },
+    },
+    {
+      name: "preserves In progress on retry",
+      issue: { state: "open", status: { name: "In progress" } },
+      retry: true,
+    },
+    {
+      name: "preserves In review on retry",
+      issue: { state: "open", status: { name: "In review" } },
+      retry: true,
+    },
+    {
+      name: "preserves a closed issue on retry",
+      issue: { state: "closed", status: { name: "Todo" } },
+      retry: true,
+    },
+    {
+      name: "logs a rejected status update and continues",
+      issue: { state: "open", status: { name: "Todo" } },
+      patch: true,
+      reject: true,
+    },
+  ])("$name", ({ issue, patch, retry, reject }) =>
+    withTemp(async (cwd) => {
+      const requests: string[] = []
+      const completed = Deferred.makeUnsafe<Exit.Exit<void, unknown>>()
+      const warning = Deferred.makeUnsafe<unknown>()
+      const github = makeGitHubServiceFromToken(
+        "fixture",
+        async (url, init) => {
+          expect(url.toString()).toBe(
+            "https://api.github.com/repos/acme/widgets/issues/80",
+          )
+          expect(new Headers(init?.headers).get("X-GitHub-Api-Version")).toBe(
+            "2026-03-10",
+          )
+          if (init?.method !== "PATCH") {
+            requests.push("read")
+            return Response.json(issue)
+          }
+          requests.push("update")
+          expect(init.body).toBe(JSON.stringify({ status: "In progress" }))
+          return reject
+            ? Response.json({ message: "Forbidden" }, { status: 403 })
+            : Response.json({ state: "open", status: { name: "In progress" } })
+        },
+      )
+      const advance = github.advanceTodoIssueToInProgress
+      if (!advance) throw new Error("Missing native GitHub status operation")
+      const dispatch = () =>
+        Effect.succeed({ sessionId: "ses_fixture", assistantText: "" })
+      const logger = Logger.make(({ message }) =>
+        Deferred.doneUnsafe(warning, Effect.succeed(message)),
+      )
+
+      await run(
+        Effect.gen(function* () {
+          const repository = yield* seedRepository(cwd)
+          const context = baseContext(cwd, {
+            repositoryId: repository.id,
+            sessionId: retry ? "ses_previous" : null,
+            issueSource: forgeIssueSource({
+              tracker: "github",
+              issueNumber: 80,
+              url: "https://github.com/acme/widgets/issues/80",
+            }),
+          })
+          yield* seedWorkItem(context.workItemId, repository.id)
+          expect(requests).toEqual([])
+          expect(yield* implementWithAdmission(context)).toBe("ses_fixture")
+          const outcome = yield* Deferred.await(completed)
+          expect(Exit.isFailure(outcome)).toBe(reject === true)
+          expect(requests).toEqual(patch ? ["read", "update"] : ["read"])
+          if (reject) {
+            expect(yield* Deferred.await(warning)).toEqual([
+              "Could not advance GitHub issue to In progress",
+              expect.objectContaining({ issueNumber: 80, statusCode: 403 }),
+            ])
+          }
+        }).pipe(Effect.provide(Logger.layer([logger]))),
+        stubOpencode({ startTurn: dispatch, continueTurn: dispatch }),
+        keymaxxerDisabled,
+        stubLinearServiceLayer(),
+        {
+          advanceTodoIssueToInProgress: (repository, issueNumber) =>
+            advance(repository, issueNumber).pipe(
+              Effect.onExit((outcome) => Deferred.succeed(completed, outcome)),
+            ),
+        },
+      )
+    }),
+  )
+
+  it("starts the status update after agent admission without spending the Build budget", () =>
+    withTemp(async (cwd) => {
+      const updateStarted = Deferred.makeUnsafe<void>()
+      const warning = Deferred.makeUnsafe<unknown>()
+      const logger = Logger.make(({ message }) =>
+        Deferred.doneUnsafe(warning, Effect.succeed(message)),
+      )
+      await run(
+        Effect.gen(function* () {
+          const repository = yield* seedRepository(cwd)
+          const context = baseContext(cwd, { repositoryId: repository.id })
+          yield* seedWorkItem(context.workItemId, repository.id)
+
+          const queued = yield* Deferred.make<void>()
+          const admit = yield* Deferred.make<void>()
+          const build = yield* implementWithAdmission(context, {
+            withPermit: (_repositoryId, turn) =>
+              Deferred.succeed(queued, undefined).pipe(
+                Effect.andThen(Deferred.await(admit)),
+                Effect.andThen(turn),
+              ),
+          }).pipe(Effect.timeout("1 second"), Effect.timed, Effect.forkChild)
+          const first = yield* Effect.raceFirst(
+            Deferred.await(queued).pipe(Effect.as("queued")),
+            Deferred.await(updateStarted).pipe(Effect.as("update")),
+          )
+          expect(first).toBe("queued")
+          expect(yield* Deferred.isDone(updateStarted)).toBe(false)
+          yield* Deferred.succeed(admit, undefined)
+          yield* Deferred.await(updateStarted)
+          yield* TestClock.adjust("1 second")
+          const [elapsed, sessionId] = yield* Fiber.join(build)
+          expect(sessionId).toBe("ses_implement_default")
+          expect(Duration.toMillis(elapsed)).toBe(0)
+
+          yield* TestClock.adjust("10 seconds")
+          expect(yield* Deferred.await(warning)).toEqual([
+            "Could not advance GitHub issue to In progress",
+            expect.objectContaining({
+              issueNumber: 80,
+              error: expect.stringContaining("timed out"),
+            }),
+          ])
+        }).pipe(Effect.provide([Logger.layer([logger]), TestClock.layer()])),
+        stubOpencode({}),
+        keymaxxerDisabled,
+        stubLinearServiceLayer(),
+        {
+          // The GitHub coordinator lets an admitted operation finish.
+          advanceTodoIssueToInProgress: () =>
+            Effect.uninterruptible(
+              Deferred.succeed(updateStarted, undefined).pipe(
+                Effect.andThen(Effect.sleep("10 seconds")),
+              ),
+            ),
+        },
+      )
+    }))
+
   it.each([
     { mode: "start", sessionId: null },
     { mode: "continue", sessionId: "ses_implement_decision" },

@@ -429,6 +429,18 @@ export const ambientGitHubLayer = (options: {
                 }),
               ),
           ),
+        advanceTodoIssueToInProgress: (repository, issueNumber) =>
+          authenticated(
+            "lifecycle",
+            repository,
+            (service) =>
+              service.advanceTodoIssueToInProgress?.(repository, issueNumber) ??
+              Effect.fail(
+                new GitHubRequestError({
+                  message: "GitHub issue status updates are not configured",
+                }),
+              ),
+          ),
         closePassingSpec: Effect.fn("AmbientGitHub.closePassingSpec")(
           (repository, issueNumber, verdictId, summary, guard) =>
             authenticated(
