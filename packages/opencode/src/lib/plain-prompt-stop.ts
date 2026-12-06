@@ -68,7 +68,7 @@ export const runStoppablePlainPrompt = <A>(input: {
         }
         const failure = (cause: unknown) =>
           new AgentBackendConfigError({
-            message: `Could not confirm that OpenCode session ${sessionId} stopped. Check the original OpenCode server, stop the session if active, then retry Reset.`,
+            message: `Could not confirm that OpenCode session ${sessionId} stopped. Make sure OpenCode is reachable and wait for that session to finish, then retry Implement.`,
             cause,
           })
         yield* track.started(target).pipe(Effect.mapError(failure))

@@ -1,6 +1,7 @@
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { BunServices } from "@effect/platform-bun"
 import {
   Cause,
   Deferred,
@@ -17,6 +18,7 @@ import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import {
   type ActiveAgentBackend,
+  AgentBackend,
   AgentBackendConfigError,
   type PendingImplementStop,
 } from "@ready-for-agent/agent-backend"
@@ -31,6 +33,7 @@ import {
   GitHubThrottledError,
 } from "@ready-for-agent/github-service"
 import { disabledKeymaxxerLayer } from "@ready-for-agent/keymaxxer-service"
+import type { LinearService } from "@ready-for-agent/linear-service"
 import {
   EnqueueError,
   type JobId,
@@ -84,6 +87,7 @@ import {
   formatIssueClosedPrMergedMessage,
   formatIssueClosedPrStatusIndeterminateMessage,
   formatIssueClosedWhilePrOpenMessage,
+  implement,
   investigatePrStatusChecks,
   isTerminalWorkItemState,
   makeWorkItemLifecycleLive,
@@ -215,7 +219,17 @@ describe("WorkItemLifecycle", () => {
     )
 
   const makeRestartTestLayer = (
-    steps: LifecycleStepsShape,
+    steps:
+      | LifecycleStepsShape
+      | Layer.Layer<
+          LifecycleSteps,
+          never,
+          | DbService
+          | SqlClient.SqlClient
+          | ActiveAgentBackend
+          | GitHubService
+          | LinearService
+        >,
     filename: string,
     backend: Parameters<typeof stubActiveAgentBackendLayer>[0] = {},
   ) =>
@@ -226,7 +240,9 @@ describe("WorkItemLifecycle", () => {
       Layer.provideMerge(stubAzureDevOpsServiceLayer()),
       Layer.provideMerge(stubLinearServiceLayer()),
       Layer.provideMerge(
-        Layer.succeed(LifecycleSteps, LifecycleSteps.of(steps)),
+        Layer.isLayer(steps)
+          ? steps
+          : Layer.succeed(LifecycleSteps, LifecycleSteps.of(steps)),
       ),
       Layer.provideMerge(DbServiceLive),
       Layer.provideMerge(SqliteQueueServiceLive),
@@ -12079,7 +12095,9 @@ describe("WorkItemLifecycle", () => {
                     step.status === "failed" && step.step === "implement",
                 )?.reasonMessage,
               ).toContain(
-                "Use Reset and follow its recovery instructions if it cannot confirm the turn stopped.",
+                kind === "attached"
+                  ? "then retry Implement"
+                  : "Use Reset and follow its recovery instructions if it cannot confirm the turn stopped.",
               )
 
               serverActive = false
@@ -12875,6 +12893,169 @@ describe("WorkItemLifecycle", () => {
   })
 
   describe("Retry with a pending OpenCode Implement stop", () => {
+    const runJob = Effect.gen(function* () {
+      const lifecycle = yield* WorkItemLifecycle
+      const queue = yield* QueueService
+      const job = yield* queue.rawClaim(WORK_ITEM_LIFECYCLE_QUEUE)
+      if (Option.isNone(job))
+        return yield* Effect.die("Expected a queued Step Run")
+      return yield* lifecycle.runStep(
+        (job.value.payload as { stepRunId: string }).stepRunId,
+      )
+    })
+
+    it("rechecks a persisted plain prompt on each Retry and continues in the existing worktree", async () => {
+      const dir = await mkdtemp(join(tmpdir(), "rfa-plain-implement-stop-"))
+      const dbPath = join(dir, "restart.db")
+      const worktreePath = join(dir, "worktree")
+      const editedFile = join(worktreePath, "completed.txt")
+      const target = {
+        sessionId: "ses_saved_plain",
+        serverKey: "original",
+        localPid: 12345,
+      }
+      let implementCalls = 0
+      const turnBackend = AgentBackend.of({
+        inspect: () => Effect.die("Unexpected backend inspection"),
+        startTurn: (input) =>
+          Effect.gen(function* () {
+            const track = input.trackImplementStop
+            if (track === undefined)
+              return yield* Effect.die("Missing stop tracker")
+            yield* track.started(target).pipe(Effect.orDie)
+            implementCalls += 1
+            yield* Effect.promise(() => writeFile(editedFile, "first turn"))
+            return yield* new AgentBackendConfigError({
+              message:
+                "OpenCode API client was interrupted during stop confirmation",
+            })
+          }),
+        continueTurn: (input) =>
+          Effect.gen(function* () {
+            const track = input.trackImplementStop
+            if (track === undefined)
+              return yield* Effect.die("Missing stop tracker")
+            expect(input.sessionId).toBe(target.sessionId)
+            expect(input.cwd).toBe(worktreePath)
+            expect(
+              yield* Effect.promise(() => readFile(editedFile, "utf8")),
+            ).toBe("first turn")
+            yield* track.started(target).pipe(Effect.orDie)
+            implementCalls += 1
+            yield* track.stopped(target).pipe(Effect.orDie)
+            return { sessionId: target.sessionId, assistantText: "Done" }
+          }),
+      })
+      const steps = Layer.effect(
+        LifecycleSteps,
+        Effect.gen(function* () {
+          const services = yield* Effect.context<
+            | DbService
+            | SqlClient.SqlClient
+            | ActiveAgentBackend
+            | GitHubService
+            | LinearService
+          >()
+          return LifecycleSteps.of({
+            ...successfulSteps,
+            createWorktree: () =>
+              Effect.promise(async () => {
+                await mkdir(worktreePath)
+                return { worktreePath, startingCommitOid: "abc123" }
+              }),
+            implement: (context) =>
+              implement(context).pipe(
+                Effect.provideContext(services),
+                Effect.provideService(AgentBackend, turnBackend),
+                Effect.provide(disabledKeymaxxerLayer),
+                Effect.provide(BunServices.layer),
+              ),
+          })
+        }),
+      )
+      try {
+        const id = await Effect.runPromise(
+          Effect.gen(function* () {
+            const lifecycle = yield* WorkItemLifecycle
+            const { repository, issue } = yield* seedActionableIssue
+            const created = yield* lifecycle.implementNow(
+              repository.id,
+              issue.nativeId,
+            )
+            yield* runJob
+            yield* runJob
+            yield* runJob
+            const failed = yield* lifecycle.getWorkItem(created.id)
+            expect(failed.stepRuns.at(-1)).toMatchObject({
+              step: "implement",
+              status: "failed",
+            })
+            return created.id
+          }).pipe(Effect.provide(makeRestartTestLayer(steps, dbPath))),
+        )
+        let blocked: string | undefined
+        const backend = {
+          verifyImplementStopped: (backendId, input) =>
+            Effect.suspend(() => {
+              expect(backendId).toBe("opencode")
+              expect(input).toEqual({
+                ...target,
+                cwd: worktreePath,
+                forRetry: true,
+              })
+              return blocked === undefined
+                ? Effect.void
+                : Effect.fail(new AgentBackendConfigError({ message: blocked }))
+            }),
+        } satisfies Parameters<typeof stubActiveAgentBackendLayer>[0]
+        await Effect.runPromise(
+          Effect.gen(function* () {
+            const lifecycle = yield* WorkItemLifecycle
+            const sql = yield* SqlClient.SqlClient
+            const pending = sql.unsafe<{
+              pending_implement_stop: string | null
+            }>("SELECT pending_implement_stop FROM work_item WHERE id = ?", [
+              id,
+            ])
+            for (const condition of ["still active", "server unreachable"]) {
+              blocked = condition
+              yield* lifecycle.retry(id)
+              yield* runJob
+              const item = yield* lifecycle.getWorkItem(id)
+              expect(item.state).toBe("implement")
+              const latest = item.stepRuns.at(-1)
+              expect(latest?.status).toBe("failed")
+              expect(latest?.reasonMessage).toContain(condition)
+              expect(latest?.reasonMessage).toContain("then retry Implement")
+              expect(implementCalls).toBe(1)
+              expect((yield* pending)[0]?.pending_implement_stop).toBe(
+                JSON.stringify(target),
+              )
+            }
+            blocked = undefined
+            yield* lifecycle.retry(id)
+            yield* runJob
+            const recovered = yield* lifecycle.getWorkItem(id)
+            expect(recovered).toMatchObject({
+              state: "assess_changes",
+              sessionId: target.sessionId,
+              worktreePath,
+            })
+            expect(
+              recovered.stepRuns.filter(
+                (step) =>
+                  step.step === "implement" && step.status === "succeeded",
+              ),
+            ).toHaveLength(1)
+            expect(implementCalls).toBe(2)
+            expect((yield* pending)[0]?.pending_implement_stop).toBeNull()
+          }).pipe(Effect.provide(makeRestartTestLayer(steps, dbPath, backend))),
+        )
+      } finally {
+        await rm(dir, { recursive: true, force: true })
+      }
+    })
+
     it.each(["reply", "stopped"] as const)(
       "recovers a persisted %s across concurrent Retry and interruption",
       async (outcome) => {
@@ -12959,16 +13140,6 @@ describe("WorkItemLifecycle", () => {
                   )
             }),
         }
-        const runJob = Effect.gen(function* () {
-          const lifecycle = yield* WorkItemLifecycle
-          const queue = yield* QueueService
-          const job = yield* queue.rawClaim(WORK_ITEM_LIFECYCLE_QUEUE)
-          if (Option.isNone(job))
-            return yield* Effect.die("Expected a queued Step Run")
-          return yield* lifecycle.runStep(
-            (job.value.payload as { stepRunId: string }).stepRunId,
-          )
-        })
         try {
           const id = await Effect.runPromise(
             Effect.gen(function* () {

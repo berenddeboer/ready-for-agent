@@ -45,9 +45,15 @@ export class AgentBackend extends Context.Service<
     readonly continueTurn: (
       input: ContinueTurnInput,
     ) => Effect.Effect<AgentTurnResult, AgentBackendError>
-    /** Recover only the recorded invocation or verify the original attached session. */
+    /**
+     * Recover only the recorded invocation or verify the original attached session.
+     * Retry also checks the current session if the original local server exited.
+     */
     readonly verifyImplementStopped?: (
-      input: PendingImplementStop & { readonly cwd: string },
+      input: PendingImplementStop & {
+        readonly cwd: string
+        readonly forRetry?: boolean
+      },
     ) => Effect.Effect<void, AgentBackendError>
     /** Read-only recovery. No reply means the original prompt can no longer execute. */
     readonly reconcileQueuedImplementStop?: (
