@@ -2314,6 +2314,164 @@ describe("installed OpenCode V2 production CLI contract", () => {
   )
 
   test(
+    "a replacement OpenCode server can continue an in-flight plain Implement after the old server exits",
+    async () => {
+      await exclusive(async () => {
+        const current = requireFixture()
+        const serverOptions = {
+          keymaxxerMcpUrl: KEYMAXXER_URL,
+          environment: {
+            ...current.env,
+            XDG_DATA_HOME: join(current.root, "replacement-data"),
+          },
+          cwd: current.cwd,
+        }
+        const initialPrompt = "BER-95 plain Implement in flight"
+        const retryPrompt = "BER-95 continue Implement after replacement"
+        const records: LaunchRecord[] = []
+        const original = await startOwnedOpenCodeServer(serverOptions)
+        let pending: PendingImplementStop | undefined
+        const track = {
+          started: (target: PendingImplementStop) =>
+            Effect.sync(() => {
+              pending = target
+            }),
+          stopped: () =>
+            Effect.sync(() => {
+              pending = undefined
+            }),
+        }
+        const input = {
+          cwd: current.cwd,
+          thinkingLevel: null,
+          trackImplementStop: track,
+        }
+        try {
+          await runOwned({ dedicatedServer: original }, records, (backend) =>
+            Effect.gen(function* () {
+              const turn = yield* backend
+                .startTurn({
+                  ...input,
+                  prompt: initialPrompt,
+                  model: BLOCKED_MODEL,
+                  // Keep the incident's saved record even if this process
+                  // observes the server exit before the harness restarts.
+                  trackImplementStop: {
+                    ...track,
+                    stopped: () => Effect.fail("Stop confirmation was lost"),
+                  },
+                })
+                .pipe(Effect.exit, Effect.forkChild)
+              while (
+                !current.providerRequests.some((body) =>
+                  body.includes(initialPrompt),
+                )
+              ) {
+                yield* Effect.sleep("25 millis")
+              }
+              const target = pending
+              if (target === undefined) throw new Error("Missing pending stop")
+              expect(target).toEqual({
+                sessionId: target.sessionId,
+                serverKey: expectedServerKey(original.baseUrl, original.pid),
+                localPid: original.pid,
+              })
+              expect(
+                yield* Effect.promise(() => activeSessions(original)),
+              ).toContain(target.sessionId)
+              yield* Effect.promise(() => original.dispose())
+              expect((yield* Fiber.join(turn))._tag).toBe("Failure")
+              expect(pending).toEqual(target)
+            }).pipe(Effect.timeout("20 seconds")),
+          )
+        } finally {
+          await original.dispose()
+        }
+        const saved = pending
+        if (saved === undefined) throw new Error("Missing saved stop")
+
+        const replacement = await startOwnedOpenCodeServer(serverOptions)
+        try {
+          expect(replacement.pid).not.toBe(original.pid)
+          await runOwned({ dedicatedServer: replacement }, records, (backend) =>
+            Effect.gen(function* () {
+              const verify = backend.verifyImplementStopped
+              if (verify === undefined)
+                throw new Error("Missing Implement recovery")
+              const operatorPrompt = "BER-95 active session on replacement"
+              const operator = yield* backend
+                .continueTurn({
+                  ...input,
+                  sessionId: saved.sessionId,
+                  prompt: operatorPrompt,
+                  model: BLOCKED_MODEL,
+                  trackImplementStop: {
+                    started: () => Effect.void,
+                    stopped: () => Effect.void,
+                  },
+                })
+                .pipe(Effect.forkChild)
+              while (
+                !current.providerRequests.some((body) =>
+                  body.includes(operatorPrompt),
+                )
+              ) {
+                yield* Effect.sleep("25 millis")
+              }
+              const recoveryInput = {
+                ...saved,
+                cwd: current.cwd,
+                forRetry: true,
+              }
+              const before = records.length
+              const blocked = yield* verify(recoveryInput).pipe(Effect.flip)
+              expect(blocked.message).toContain(
+                `did not confirm that session ${saved.sessionId} is idle`,
+              )
+              expect(
+                records.slice(before).map((record) => record.args),
+              ).toEqual([
+                [
+                  "api",
+                  "--server",
+                  replacement.baseUrl,
+                  "get",
+                  "/api/session/active",
+                ],
+              ])
+              expect(
+                yield* Effect.promise(() => activeSessions(replacement)),
+              ).toContain(saved.sessionId)
+              yield* Fiber.interrupt(operator)
+              yield* verify(recoveryInput)
+              const result = yield* backend.continueTurn({
+                ...input,
+                sessionId: saved.sessionId,
+                prompt: retryPrompt,
+                model: REPLY_MODEL,
+              })
+              expect(result.sessionId).toBe(saved.sessionId)
+              expect(result.assistantText).toContain(
+                "READY_FOR_AGENT_RESULT: PROCESSED",
+              )
+              expect(pending).toBeUndefined()
+              const history = yield* Effect.promise(() =>
+                sessionMessages(replacement, saved.sessionId),
+              )
+              assertStoredOnce(history, initialPrompt)
+              assertStoredOnce(history, retryPrompt)
+            }).pipe(Effect.timeout("20 seconds")),
+          )
+          logCase("plain prompt server replacement", records)
+        } finally {
+          await replacement.dispose()
+        }
+      })
+    },
+    CASE_TIMEOUT_MS,
+  )
+
+  test(
     "owned Implement identity verifies the original process without a CLI identity read or fallback",
     async () => {
       await exclusive(async () => {
@@ -2388,15 +2546,21 @@ describe("installed OpenCode V2 production CLI contract", () => {
               throw new Error("Missing Implement recovery")
             // The saved PID must still be live to exercise the comparison,
             // not the separate "original process has exited" shortcut.
-            const error = yield* verify({
-              cwd: current.cwd,
-              sessionId: "ses_owned_identity_contract",
-              serverKey: expectedServerKey(current.owned.baseUrl, process.pid),
-              localPid: process.pid,
-            }).pipe(Effect.flip)
-            expect(error.message).toContain(
-              "belongs to a different server process",
-            )
+            for (const forRetry of [false, true]) {
+              const error = yield* verify({
+                cwd: current.cwd,
+                sessionId: "ses_owned_identity_contract",
+                serverKey: expectedServerKey(
+                  current.owned.baseUrl,
+                  process.pid,
+                ),
+                localPid: process.pid,
+                forRetry,
+              }).pipe(Effect.flip)
+              expect(error.message).toContain(
+                "belongs to a different server process",
+              )
+            }
             expect(records.length).toBe(0)
             yield* verify({
               cwd: current.cwd,

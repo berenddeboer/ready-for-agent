@@ -41,6 +41,9 @@ stays blocked. The Implement
 interruption case holds a real turn open with a streaming
 loopback provider, checks that the server reports it active before interrupt,
 then checks that only the target becomes inactive and its history remains.
+A replacement case stops the server during an in-flight plain prompt, checks
+that Retry leaves an active replacement session alone, then continues the
+saved session on the replacement using the same session history.
 No case calls a cloud model.
 
 `--help`, an unreachable server, a generic nonzero exit, malformed
@@ -213,7 +216,7 @@ the parser misses fails the case instead of being treated as compatibility.
 | Implement prompt admission | `AgentBackend.startTurn` / `continueTurn` with stop confirmation | `GET /api/session/{id}/message?limit=20&order=desc&type=user`, both modes | plain prompt interrupt | filter to user messages before pagination so later assistant output cannot hide the submitted prompt; previous user messages do not count during resume |
 | Implement prompt interrupt | abort or timeout of an admitted Implement plain prompt | `POST /api/session/{id}/interrupt`, both modes | plain prompt interrupt | `interrupted: true` for the active target, then idle on the server with its history intact. Another session in the same worktree stays active. An acknowledged `false` is the idle no-op, not a substitute for proving prompt admission |
 | Implement server identity, non-owned | tracked Implement start/resume and `verifyImplementStopped` | `api get /api/info` for shared discovery/startup; `api get /api/info` with `--server` for shared or non-owned explicit identity | plain prompt interrupt | discovery still launches the CLI; persist the pinned target before running and verify the same process before accepting an idle read |
-| Verify pending Implement stop | `AgentBackend.verifyImplementStopped` | `GET /api/session/active` pinned to the original server, both modes | plain prompt interrupt | refuses an active target; accepts an idle target; recovery does not send an interrupt |
+| Verify pending Implement stop | `AgentBackend.verifyImplementStopped` | `GET /api/session/active` pinned to the original server in both modes, or for Retry to the current server after the recorded local process exits | plain prompt interrupt; plain prompt server replacement | refuses an active target; accepts an idle target; recovery does not send an interrupt |
 | Reconcile queued Implement stop | `AgentBackend.reconcileQueuedImplementStop` | authenticated HTTP reads of server identity, inbox, session export, running sessions, and cancellation log if the prompt never appears in history | queued Implement Resume | observes the exact prompt's queue and turn outcome; absence without a cancellation record is unverifiable; sends no prompt or interrupt |
 | `serve` | `startOwnedOpenCodeServer` | `--hostname 127.0.0.1`, ephemeral `--port`, `OPENCODE_SERVER_PASSWORD`, no `--service` | owned server | authenticated config contains the Keymaxxer URL; missing auth is 401; process cmdline matches; operator service URL unchanged |
 | `service status` | `readOpenCodeServiceStatus` | isolated stopped service; isolated registration of the ephemeral server | service discovery | exact `stopped` text, then the ephemeral URL; does not print the operator URL |
@@ -241,11 +244,18 @@ including rejection of invalid auth, an unreachable endpoint, and a saved
 identity for another process at the same address.
 
 A later Reset checks the original attached server without sending another
-interrupt. For a standalone turn, it stops and verifies only the recorded
-process boundary before removing the worktree.
-If the session is still active, the operator can stop it in OpenCode and retry
-Reset. OpenCode v2 interrupts by session, so concurrent use of that same
-session by another OpenCode client during Implement or Reset is not covered.
+interrupt. If the session is still active, the operator can stop it in
+OpenCode and retry Reset. For a standalone turn, Reset stops and verifies
+only the recorded process boundary before removing the worktree.
+Implement Retry also checks an attached plain prompt without sending an
+interrupt. It can continue when the original server reports the session idle
+or when the recorded local server process is gone and the replacement
+reports the session idle. A different server identity alone does not prove
+that the original process exited.
+If the session is still active, the operator can wait for it to finish before
+retrying Implement. OpenCode v2 interrupts by session, so concurrent use of
+that same session by another OpenCode client during Implement or Reset is
+not covered.
 
 For BER-57, OpenCode 2.0.32, 2.2.7, and 2.3.2 preserve user, assistant, and
 synthetic messages in projection order in `session export`. Assistant

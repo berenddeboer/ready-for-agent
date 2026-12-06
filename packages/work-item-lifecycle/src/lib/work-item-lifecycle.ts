@@ -2067,18 +2067,38 @@ export const makeWorkItemLifecycleLive = (
                 }),
             ),
           )
-          if ("invocation" in target || target.queuedPromptId === undefined) {
+          if ("invocation" in target) {
             return yield* new LifecycleStepFailedError({
               message:
                 "An earlier OpenCode Implement turn has not been confirmed stopped. Use Reset and follow its recovery instructions if it cannot confirm the turn stopped.",
             })
           }
+          const cwd = workItem.worktree_path
+          if (cwd === null || workItem.agent_backend !== "opencode") {
+            return yield* new LifecycleStepFailedError({
+              message: `Retry could not check OpenCode session ${target.sessionId}: the original worktree or OpenCode connection is unavailable.`,
+            })
+          }
+          if (target.queuedPromptId === undefined) {
+            // Retry needs an idle session even if the earlier server exited.
+            const verify = activeAgentBackend.verifyImplementStopped
+            if (verify === undefined) {
+              return yield* new LifecycleStepFailedError({
+                message: `Retry could not check OpenCode session ${target.sessionId}: stop verification is unavailable.`,
+              })
+            }
+            yield* verify("opencode", { ...target, cwd, forRetry: true }).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new LifecycleStepFailedError({
+                    message: `Retry could not confirm that OpenCode session ${target.sessionId} stopped. Make sure OpenCode is reachable and wait for that session to finish, then retry Implement.${cause.message ? ` ${cause.message}` : ""}`,
+                  }),
+              ),
+            )
+            return { sessionId: target.sessionId, reply: undefined }
+          }
           const reconcile = activeAgentBackend.reconcileQueuedImplementStop
-          if (
-            workItem.worktree_path === null ||
-            workItem.agent_backend !== "opencode" ||
-            reconcile === undefined
-          ) {
+          if (reconcile === undefined) {
             return yield* new LifecycleStepFailedError({
               message: `Retry could not verify queued OpenCode prompt ${target.queuedPromptId} in session ${target.sessionId}: the original worktree or OpenCode connection is unavailable.`,
             })
@@ -2086,7 +2106,7 @@ export const makeWorkItemLifecycleLive = (
           const reply = yield* reconcile("opencode", {
             ...target,
             queuedPromptId: target.queuedPromptId,
-            cwd: workItem.worktree_path,
+            cwd,
           }).pipe(
             Effect.mapError(
               (cause) =>
@@ -7003,8 +7023,8 @@ export const makeWorkItemLifecycleLive = (
                 return { _tag: "processed" as const, workItem: held }
               }
 
-              // Reconciliation only reads the original OpenCode server. A
-              // model catalog problem must not prevent recovering its reply.
+              // Stop recovery is read-only. A model catalog problem must not
+              // prevent recovering a queued prompt's reply.
               const pendingStop =
                 stepRun.step === "implement"
                   ? workItem.pending_implement_stop

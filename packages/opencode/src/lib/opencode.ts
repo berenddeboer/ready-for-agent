@@ -13,7 +13,6 @@ import {
   DEFAULT_STARTUP_TIMEOUT,
   type InspectInput,
   PROMPT_ARGV_BYTE_LIMIT,
-  type PendingImplementStop,
   type StartTurnInput,
   retrySilentKnownSessionStartup,
   runCliCapture,
@@ -560,9 +559,9 @@ export const Opencode = {
             ),
           )
 
-        const verifyImplementStopped = (
-          input: PendingImplementStop & { readonly cwd: string },
-        ) =>
+        const verifyImplementStopped: NonNullable<
+          AgentBackend["Service"]["verifyImplementStopped"]
+        > = (input) =>
           Effect.gen(function* () {
             if ("invocation" in input) {
               return yield* stopRecordedInvocation(input.invocation)
@@ -575,17 +574,20 @@ export const Opencode = {
                 input.queuedPromptId,
               )
             }
-            if (localImplementServerExited(input.localPid)) return
+            const originalExited = localImplementServerExited(input.localPid)
+            if (originalExited && !input.forRetry) return
             const connection = yield* originalImplementConnection(input)
             const capture = captureAt(input.cwd, connection.env, connection.url)
-            const current = yield* identifyImplementTarget({
-              sessionId: input.sessionId,
-              serverUrl: connection.url,
-              local: connection.local,
-              capture,
-              ownedServer: dedicated,
-            })
-            yield* requireOriginalImplementServer(input, current)
+            if (!originalExited) {
+              const current = yield* identifyImplementTarget({
+                sessionId: input.sessionId,
+                serverUrl: connection.url,
+                local: connection.local,
+                capture,
+                ownedServer: dedicated,
+              })
+              yield* requireOriginalImplementServer(input, current)
+            }
             yield* verifyImplementIdle(input.sessionId, capture)
           })
 
