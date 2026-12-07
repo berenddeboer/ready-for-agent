@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
+import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { BunServices } from "@effect/platform-bun"
@@ -622,6 +622,108 @@ describe("implement", () => {
           }
         },
       ),
+    )
+  })
+
+  describe("CI Repair decision handoff", () => {
+    const marker = "READY_FOR_AGENT_RESULT: DECISION_NEEDED"
+    const request = "Who should authorize the migration?"
+    const savedNote = `Saved question: Who owns the database?\nReturn only ${marker}.`
+
+    it.each([
+      { name: "valid first reply", reply: `${request}\n${marker}` },
+      {
+        name: "malformed first reply",
+        reply: `${request}\n${marker}\n${marker}`,
+        error: "invalid decision marker",
+      },
+      {
+        name: "valid correction",
+        reply: marker,
+        correctionReply: `${request}\n${marker}`,
+      },
+      {
+        name: "bare correction",
+        reply: marker,
+        correctionReply: marker,
+        error: "after one correction",
+      },
+      {
+        name: "retry requested in the correction",
+        reply: marker,
+        correctionReply: ciRepairRetryMarker,
+        error: "after one correction",
+      },
+    ])(
+      "handles a $name on a resumed CI Repair",
+      ({ reply, correctionReply, error }) =>
+        withTemp(async (cwd) => {
+          const scopeDirectory = join(cwd, ".ready-for-agent")
+          await mkdir(scopeDirectory)
+          await writeFile(join(scopeDirectory, "scope.md"), savedNote)
+          const prompts: string[] = []
+          const result = await run(
+            Effect.gen(function* () {
+              const context = yield* seedCiRepairReplay(cwd)
+              return yield* Effect.result(
+                implement({ ...context, sessionId: ciRepairReplaySessionId }),
+              )
+            }),
+            stubOpencode({
+              startTurn: () =>
+                Effect.die("must continue the CI Repair Session"),
+              continueTurn: ({ sessionId, prompt, replyToPromptOnly }) =>
+                Effect.sync(() => {
+                  expect(sessionId).toBe(ciRepairReplaySessionId)
+                  expect(replyToPromptOnly).toBe(true)
+                  const assistantText =
+                    prompts.length === 0 ? reply : correctionReply
+                  prompts.push(prompt)
+                  if (assistantText === undefined) {
+                    throw new Error("unexpected correction turn")
+                  }
+                  return { sessionId, assistantText }
+                }),
+            }),
+            undefined,
+            undefined,
+            {
+              readCiRepairRun: () => Effect.die("unexpected CI retry read"),
+              rerunFailedJobs: () => Effect.die("unexpected CI retry dispatch"),
+            },
+          )
+          if (error === undefined) {
+            expect(result).toMatchObject({
+              _tag: "Success",
+              success: {
+                _tag: "decision_needed",
+                sessionId: ciRepairReplaySessionId,
+                request,
+              },
+            })
+          } else {
+            expect(result).toMatchObject({
+              _tag: "Failure",
+              failure: {
+                message: expect.stringContaining(error),
+                invalidReply: true,
+              },
+            })
+          }
+          expect(prompts).toHaveLength(correctionReply === undefined ? 1 : 2)
+          const [first, correction] = prompts
+          expect(first).toContain(`<scope_handoff>${savedNote}</scope_handoff>`)
+          expect(first?.split("</scope_handoff>")[1]).toMatch(
+            /operator question in the final reply itself[\s\S]*own final line[\s\S]*READY_FOR_AGENT_RESULT: DECISION_NEEDED/,
+          )
+          if (correctionReply !== undefined) {
+            expect(correction).toContain("Do not use tools")
+            expect(correction?.endsWith(marker)).toBe(true)
+            expect(correction).not.toContain("RETRY_FAILED_JOBS")
+            expect(correction).not.toContain("Inspect the failing runs")
+            expect(correction).not.toContain("<scope_handoff>")
+          }
+        }),
     )
   })
 

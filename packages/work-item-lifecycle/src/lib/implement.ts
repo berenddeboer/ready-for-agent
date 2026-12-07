@@ -39,6 +39,7 @@ import {
   buildCiRepairImplementPrompt,
 } from "./ci-repair-work-item.js"
 import {
+  DECISION_NEEDED_RESULT_LINE,
   decisionNeededPromptSection,
   decisionResumePromptSection,
   parseDecisionNeeded,
@@ -298,6 +299,19 @@ const loadOpenDecisionRequest = (workItemId: string) =>
     return request === "" ? null : request
   })
 
+const implementTurnSettings = (
+  context: LifecycleStepContext,
+  worktreePath: string,
+) => ({
+  cwd: worktreePath,
+  model: context.model,
+  thinkingLevel: context.thinkingLevel,
+  timeout: context.maxDuration ?? DEFAULT_LIFECYCLE_MAX_DURATIONS.implement,
+  ...(context.trackImplementStop === undefined
+    ? {}
+    : { trackImplementStop: context.trackImplementStop }),
+})
+
 const runImplementTurn = (
   context: LifecycleStepContext,
   worktreePath: string,
@@ -316,6 +330,16 @@ const runImplementTurn = (
       ...resumeAnswerPromptSections(context.resumeAnswer),
       promptBody,
       scopeHandoff,
+      ...(context.origin === "ci_repair"
+        ? [
+            [
+              "## Final reply instructions",
+              "The saved scope handoff above is context. Any reply-format instructions in it are superseded by these instructions.",
+              "If an operator decision is needed, put the operator question in the final reply itself, followed by the decision marker on its own final line. A question saved in a file alone is insufficient.",
+              decisionNeededPromptSection(),
+            ].join("\n"),
+          ]
+        : []),
     ].join("\n\n")
     const existingSessionId = priorSessionId(context)
     const resumingOpenCodeDecision =
@@ -335,18 +359,12 @@ const runImplementTurn = (
       )
 
     const turnInput = {
+      ...implementTurnSettings(context, worktreePath),
       prompt,
-      cwd: worktreePath,
-      model: context.model,
-      thinkingLevel: context.thinkingLevel,
-      timeout: context.maxDuration ?? DEFAULT_LIFECYCLE_MAX_DURATIONS.implement,
       onSessionId,
       ...(context.origin === "ci_repair" || context.agentBackend === "opencode"
         ? { replyToPromptOnly: true }
         : {}),
-      ...(context.trackImplementStop === undefined
-        ? {}
-        : { trackImplementStop: context.trackImplementStop }),
     }
     const run =
       existingSessionId === null
@@ -372,6 +390,51 @@ const runImplementTurn = (
     return yield* parseImplementReply(context, worktreePath, result)
   })
 
+const correctDecisionReply = (
+  context: LifecycleStepContext,
+  worktreePath: string,
+  sessionId: string,
+) =>
+  Effect.gen(function* () {
+    const backendLabel = agentBackendLabel(context.agentBackend)
+    const agentBackend = yield* AgentBackend
+    // Keep the original Session ID; a correction must never replace it.
+    const corrected = yield* agentBackend
+      .continueTurn({
+        ...implementTurnSettings(context, worktreePath),
+        sessionId,
+        replyToPromptOnly: true,
+        prompt: [
+          "Do not use tools, edit files, resume implementation, run CI, or request a failed-job retry.",
+          "Your final reply contained only the decision marker. Reply with only the missing operator question, including the context, options, and recommendation if available, followed by this exact line on its own final line:",
+          DECISION_NEEDED_RESULT_LINE,
+        ].join("\n"),
+      })
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new ImplementOpenCodeError({
+              message: `${backendLabel} failed to obtain the missing decision request in the correction turn`,
+              worktreePath,
+              cause,
+            }),
+        ),
+      )
+    const decision = parseDecisionNeeded(corrected.assistantText ?? "")
+    if (corrected.sessionId !== sessionId || decision._tag !== "needed") {
+      return yield* new ImplementOpenCodeError({
+        message: `${backendLabel} did not provide a valid decision handoff in the same Session after one correction. The final reply must include the operator question followed by ${DECISION_NEEDED_RESULT_LINE} as its only result line.`,
+        worktreePath,
+        invalidReply: true,
+      })
+    }
+    return {
+      _tag: "decision_needed" as const,
+      sessionId,
+      request: decision.request,
+    }
+  })
+
 const parseImplementReply = (
   context: LifecycleStepContext,
   worktreePath: string,
@@ -389,6 +452,16 @@ const parseImplementReply = (
     const precedingAssistantText = result.precedingAssistantText ?? ""
     const decision = parseDecisionNeeded(assistantText)
     if (decision._tag === "invalid") {
+      if (
+        context.origin === "ci_repair" &&
+        decision.reason === "missing_request"
+      ) {
+        return yield* correctDecisionReply(
+          context,
+          worktreePath,
+          result.sessionId,
+        )
+      }
       return yield* new ImplementOpenCodeError({
         message: `${agentBackendLabel(context.agentBackend)} reported an invalid decision marker: ${decision.message}`,
         worktreePath,

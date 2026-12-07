@@ -22,7 +22,11 @@ const DECISION_RESULT_LINE = /^READY_FOR_AGENT_RESULT:\s*DECISION_NEEDED$/i
 export type DecisionNeededParse =
   | { readonly _tag: "absent" }
   | { readonly _tag: "needed"; readonly request: string }
-  | { readonly _tag: "invalid"; readonly message: string }
+  | {
+      readonly _tag: "invalid"
+      readonly reason: "malformed_marker" | "missing_request"
+      readonly message: string
+    }
 
 /**
  * Family A gate. Run this before ordinary classification.
@@ -53,6 +57,7 @@ export const parseDecisionNeeded = (
   ) {
     return {
       _tag: "invalid",
+      reason: "malformed_marker",
       message:
         "DECISION_NEEDED must be the unique final READY_FOR_AGENT_RESULT line, with no trailing content or other result markers",
     }
@@ -61,6 +66,7 @@ export const parseDecisionNeeded = (
   if (request === "") {
     return {
       _tag: "invalid",
+      reason: "missing_request",
       message:
         "DECISION_NEEDED requires a non-blank decision request before the result line",
     }

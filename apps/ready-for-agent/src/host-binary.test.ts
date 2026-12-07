@@ -71,30 +71,6 @@ const workspaceBun = (): string => {
   return process.execPath
 }
 
-const waitForHttp = async (
-  url: string,
-  timeoutMs: number,
-): Promise<Response> => {
-  const deadline = Date.now() + timeoutMs
-  let lastError: unknown
-  while (Date.now() < deadline) {
-    try {
-      const response = await fetch(url, { redirect: "manual" })
-      if (response.status > 0) {
-        return response
-      }
-    } catch (error) {
-      lastError = error
-    }
-    await sleep(200)
-  }
-  throw new Error(
-    `Timed out waiting for ${url}: ${
-      lastError instanceof Error ? lastError.message : String(lastError)
-    }`,
-  )
-}
-
 const killTree = async (child: ChildProcess) => {
   if (child.pid === undefined) return
   try {
@@ -119,10 +95,8 @@ describe("compiled host binary ambient-auth smoke", () => {
   let runCwd = ""
   let databasePath = ""
   let restrictedBin = ""
-  let port = 0
   let firstRunDatabasePath = ""
   let firstRunBin = ""
-  let firstRunPort = 0
 
   beforeAll(async () => {
     if (!hostSelection.ok) {
@@ -197,9 +171,6 @@ describe("compiled host binary ambient-auth smoke", () => {
     )
     // Explicitly leave `aws` off PATH even when installed on the host.
     expect(Bun.which("aws", { PATH: restrictedBin })).toBeNull()
-
-    port = 18_000 + Math.floor(Math.random() * 1000)
-    firstRunPort = port + 1_000
   }, 600_000)
 
   afterAll(() => {
@@ -233,7 +204,6 @@ describe("compiled host binary ambient-auth smoke", () => {
     const env: NodeJS.ProcessEnv = {
       HOME: process.env.HOME,
       PATH: restrictedBin,
-      PORT: String(port),
       SQLITE_DATABASE_PATH: databasePath,
       KEYMAXXER_ENABLED: "false",
       NO_BROWSER: "1",
@@ -275,7 +245,6 @@ describe("compiled host binary ambient-auth smoke", () => {
     const env: NodeJS.ProcessEnv = {
       HOME: process.env.HOME,
       PATH: restrictedBin,
-      PORT: String(port),
       SQLITE_DATABASE_PATH: databasePath,
       KEYMAXXER_ENABLED: "false",
       NO_BROWSER: "1",
@@ -350,7 +319,6 @@ describe("compiled host binary ambient-auth smoke", () => {
     const env: NodeJS.ProcessEnv = {
       HOME: process.env.HOME,
       PATH: restrictedBin,
-      PORT: String(port),
       SQLITE_DATABASE_PATH: databasePath,
       KEYMAXXER_ENABLED: "false",
       NO_BROWSER: "1",
@@ -383,15 +351,22 @@ describe("compiled host binary ambient-auth smoke", () => {
     const startOnce = async ({
       binPath = restrictedBin,
       dbPath = databasePath,
-      serverPort = port,
     }: {
       readonly binPath?: string
       readonly dbPath?: string
-      readonly serverPort?: number
     } = {}) => {
+      const hostname = "127.0.0.1"
+      const reservation = Bun.serve({
+        hostname,
+        port: 0,
+        fetch: () => new Response(null, { status: 503 }),
+      })
+      const serverPort = reservation.port
+      await reservation.stop(true)
       const startEnv: NodeJS.ProcessEnv = {
         ...env,
         PATH: binPath,
+        HOST: hostname,
         PORT: String(serverPort),
         SQLITE_DATABASE_PATH: dbPath,
       }
@@ -411,9 +386,25 @@ describe("compiled host binary ambient-auth smoke", () => {
       child.stderr?.on("data", (chunk: string) => {
         stderr += chunk
       })
-      const base = `http://127.0.0.1:${serverPort}`
+      const base = `http://${hostname}:${serverPort}`
+      const output = () => `${stdout}\n${stderr}`
       try {
-        const root = await waitForHttp(`${base}/`, 60_000)
+        // A successful HTTP probe alone could be from another process.
+        const listening = `listening on ${base}`
+        const deadline = Date.now() + 60_000
+        while (!output().includes(listening)) {
+          if (
+            child.exitCode !== null ||
+            child.signalCode !== null ||
+            Date.now() >= deadline
+          ) {
+            throw new Error(
+              `Host binary did not start at ${base}:\n${output()}`,
+            )
+          }
+          await sleep(200)
+        }
+        const root = await fetch(`${base}/`, { redirect: "manual" })
         expect(root.status).toBe(200)
         const htmlBytes = new Uint8Array(await root.arrayBuffer())
         const html = new TextDecoder("utf-8", { fatal: false }).decode(
@@ -460,9 +451,7 @@ describe("compiled host binary ambient-auth smoke", () => {
         }
         expect(payload.data?.health).toBe(true)
 
-        const combinedOutput = `${stdout}\n${stderr}`
-        expect(combinedOutput).toContain(`v${packageVersion}`)
-        expect(combinedOutput).toContain(`listening on ${base}`)
+        expect(output()).toContain(`v${packageVersion}`)
         expect(stderr).not.toContain("monorepo root")
         expect(stderr).not.toContain("Could not find the ready-for-agent")
       } finally {
@@ -476,7 +465,6 @@ describe("compiled host binary ambient-auth smoke", () => {
     await startOnce({
       binPath: firstRunBin,
       dbPath: firstRunDatabasePath,
-      serverPort: firstRunPort,
     })
 
     // Model an existing installation whose OpenCode selection was explicitly
@@ -496,7 +484,6 @@ describe("compiled host binary ambient-auth smoke", () => {
     await startOnce({
       binPath: firstRunBin,
       dbPath: firstRunDatabasePath,
-      serverPort: firstRunPort,
     })
 
     await startOnce()
