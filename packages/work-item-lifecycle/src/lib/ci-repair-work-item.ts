@@ -161,7 +161,7 @@ export const buildCiRepairImplementPrompt = (
       : []),
     "Do not create or close an Issue. Keep the completion summary on this Work Item.",
     "Make the implementation in this worktree and run appropriate verification.",
-    "Deliver the smallest change that fixes the failing CI. Existing upstream limitations and speculative hardening are follow-up observations, not new requirements. If a genuine operator decision is unresolved, write the request and end with READY_FOR_AGENT_RESULT: DECISION_NEEDED. Do not combine that marker with another result line.",
+    "Deliver the smallest change that fixes the failing CI. Existing upstream limitations and speculative hardening are follow-up observations, not new requirements.",
     "Run appropriate verification; the harness owns the full review cycle. Do not launch your own full-worktree reviews.",
   ].join("\n")
 }
