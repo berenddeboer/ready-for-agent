@@ -33,6 +33,7 @@ import {
 } from "@ready-for-agent/keymaxxer-service"
 import { ambientGitHubLayer } from "../src/server/ambient-github-layer.js"
 import { encodeArgument } from "../src/server/forge-helper-schemas.js"
+import { githubCredentialRecoveryLayer } from "../src/server/github-credential-recovery.js"
 import {
   GitHubOperationCoordinator,
   GitHubOperationCoordinatorLive,
@@ -43,11 +44,14 @@ import {
   keymaxxerGitHubLayer as makeKeymaxxerGitHubLayer,
 } from "../src/server/keymaxxer-github-layer.js"
 
+const idleRecoveryLayer = githubCredentialRecoveryLayer(Effect.void)
+
 const keymaxxerGitHubLayer = (
   options: Parameters<typeof makeKeymaxxerGitHubLayer>[0],
 ) =>
   makeKeymaxxerGitHubLayer(options).pipe(
     Layer.provide(GitHubOperationCoordinatorLive),
+    Layer.provide(idleRecoveryLayer),
   )
 
 const processLayer = BunChildProcessSpawner.layer.pipe(
@@ -71,6 +75,98 @@ const successfulHelperControl = serializeGitHubHelperControl(
 )
 
 describe("Keymaxxer-backed GitHub layer", () => {
+  it.effect(
+    "probes multiple failing Keymaxxer credentials in turn and clears cached identities after rotation",
+    () =>
+      Effect.gen(function* () {
+        const healthy = { ...acmeWidgets, projectPath: "acme/healthy" }
+        const expired = new Set<string>()
+        let login = "old"
+        let recovered = 0
+        const lookups: string[] = []
+        const keymaxxerLayer = Layer.succeed(KeymaxxerService, {
+          initialize: Effect.void,
+          findSecret: ({ account }) =>
+            Effect.sync(() => {
+              lookups.push(account)
+              return account
+            }),
+          findSecrets: () => Effect.die("not used"),
+          hasSecret: () => Effect.die("not used"),
+          addSecret: () => Effect.die("not used"),
+          runWithSecrets: ({ secrets: [secret] }) =>
+            Effect.succeed(
+              secret !== undefined && expired.has(secret)
+                ? {
+                    exitCode: GITHUB_HELPER_AUTHENTICATION_EXIT_CODE,
+                    stdout: "",
+                    stderr: "",
+                  }
+                : {
+                    exitCode: 0,
+                    stdout: login,
+                    stderr: successfulHelperControl,
+                  },
+            ),
+        })
+        const layer = makeKeymaxxerGitHubLayer({
+          workspaceRoot: "/workspace",
+        }).pipe(
+          Layer.provide(keymaxxerLayer),
+          Layer.provide(GitHubOperationCoordinatorLive),
+          Layer.provide(
+            githubCredentialRecoveryLayer(
+              Effect.sync(() => {
+                recovered += 1
+              }),
+            ),
+          ),
+        )
+        yield* Effect.gen(function* () {
+          const github = yield* GitHubService
+          expect(yield* github.getAuthenticatedUserLogin(healthy)).toBe("old")
+          yield* TestClock.adjust("10 minutes")
+          expect(lookups).toEqual([healthy.projectPath])
+
+          expired.add(acmeWidgets.projectPath)
+          expired.add(acmeGadgets.projectPath)
+          const failure = yield* Effect.flip(
+            github.listReadyIssues(acmeWidgets),
+          )
+          expect(failure).toMatchObject({
+            statusCode: 401,
+            authenticationSource: "keymaxxer",
+          })
+          yield* Effect.flip(github.listReadyIssues(acmeGadgets))
+          yield* TestClock.adjust("2 minutes")
+          expect(lookups).toEqual([
+            healthy.projectPath,
+            acmeWidgets.projectPath,
+            acmeGadgets.projectPath,
+            acmeWidgets.projectPath,
+          ])
+          expect(recovered).toBe(0)
+
+          expired.delete(acmeGadgets.projectPath)
+          login = "rotated"
+          yield* TestClock.adjust("2 minutes")
+          expect(lookups.at(-1)).toBe(acmeGadgets.projectPath)
+          expect(recovered).toBe(1)
+          expect(yield* github.getAuthenticatedUserLogin(healthy)).toBe(
+            "rotated",
+          )
+          expired.delete(acmeWidgets.projectPath)
+          yield* TestClock.adjust("2 minutes")
+          expect(lookups.at(-1)).toBe(acmeWidgets.projectPath)
+          expect(recovered).toBe(2)
+          const afterRecovery = lookups.length
+          yield* TestClock.adjust("10 minutes")
+          expect(lookups).toHaveLength(afterRecovery)
+          expect(recovered).toBe(2)
+        }).pipe(Effect.provide(layer))
+      }),
+  )
+
   it.effect(
     "marks a failed credential lookup as not sent but leaves helper failures ambiguous",
     () =>
@@ -1686,6 +1782,7 @@ describe("Keymaxxer-backed GitHub layer", () => {
     })
     const runtime = ManagedRuntime.make(
       makeKeymaxxerGitHubLayer({ workspaceRoot: "/workspace" }).pipe(
+        Layer.provide(idleRecoveryLayer),
         Layer.provide(keymaxxerLayer),
         Layer.provide(coordinatorLayer),
       ),
@@ -1775,10 +1872,11 @@ describe("Keymaxxer-backed GitHub layer", () => {
   )
 
   it.effect(
-    "closely spaced successful counts reuse the freshness window without a second helper",
+    "counts reuse the freshness window until an operation detects invalid credentials",
     () =>
       Effect.gen(function* () {
         const runs: RunWithSecretsInput[] = []
+        let expired = false
         const keymaxxerLayer = Layer.succeed(KeymaxxerService, {
           initialize: Effect.void,
           findSecret: () => Effect.succeed("GITHUB_TOKEN_ACME_WIDGETS"),
@@ -1787,6 +1885,13 @@ describe("Keymaxxer-backed GitHub layer", () => {
           addSecret: () => Effect.die("not used"),
           runWithSecrets: (input) => {
             runs.push(input)
+            if (expired) {
+              return Effect.succeed({
+                exitCode: GITHUB_HELPER_AUTHENTICATION_EXIT_CODE,
+                stdout: "",
+                stderr: "",
+              })
+            }
             return Effect.succeed({
               exitCode: 0,
               stdout: String(runs.length),
@@ -1802,17 +1907,26 @@ describe("Keymaxxer-backed GitHub layer", () => {
           Layer.provideMerge(TestClock.layer()),
         )
 
-        const counts = yield* Effect.gen(function* () {
+        yield* Effect.gen(function* () {
           const github = yield* GitHubService
           const first = yield* github.countOpenNonDraftPullRequests(acmeWidgets)
           yield* TestClock.adjust(1_000)
           const second =
             yield* github.countOpenNonDraftPullRequests(acmeWidgets)
-          return [first, second] as const
-        }).pipe(Effect.provide(layer))
+          expect([first, second]).toEqual([1, 1])
+          expect(runs).toHaveLength(1)
 
-        expect(counts).toEqual([1, 1])
-        expect(runs).toHaveLength(1)
+          expired = true
+          const catalogFailure = yield* Effect.flip(
+            github.listCiGateCatalog(acmeWidgets),
+          )
+          expect(catalogFailure).toMatchObject({ statusCode: 401 })
+          const countFailure = yield* Effect.flip(
+            github.countOpenNonDraftPullRequests(acmeWidgets),
+          )
+          expect(countFailure).toMatchObject({ statusCode: 401 })
+          expect(runs).toHaveLength(3)
+        }).pipe(Effect.provide(layer))
       }),
   )
 
@@ -2049,6 +2163,7 @@ describe("Keymaxxer-backed GitHub layer", () => {
         const scope = yield* Effect.scope
         const keymaxxerContext = yield* Layer.buildWithScope(
           makeKeymaxxerGitHubLayer({ workspaceRoot: "/workspace" }).pipe(
+            Layer.provide(idleRecoveryLayer),
             Layer.provide(keymaxxerLayer),
             Layer.provide(coordinatorLayer),
           ),
@@ -2062,7 +2177,11 @@ describe("Keymaxxer-backed GitHub layer", () => {
               return "ambient-token"
             },
             makeService: () => ambientService,
-          }).pipe(Layer.provide(coordinatorLayer), Layer.provide(processLayer)),
+          }).pipe(
+            Layer.provide(idleRecoveryLayer),
+            Layer.provide(coordinatorLayer),
+            Layer.provide(processLayer),
+          ),
           scope,
         )
         const keymaxxer = Context.get(keymaxxerContext, GitHubService)
@@ -2159,6 +2278,7 @@ describe("Keymaxxer-backed GitHub layer", () => {
         const scope = yield* Effect.scope
         const keymaxxerContext = yield* Layer.buildWithScope(
           makeKeymaxxerGitHubLayer({ workspaceRoot: "/workspace" }).pipe(
+            Layer.provide(idleRecoveryLayer),
             Layer.provide(keymaxxerLayer),
             Layer.provide(coordinatorLayer),
           ),
@@ -2172,7 +2292,11 @@ describe("Keymaxxer-backed GitHub layer", () => {
               return "ambient-token"
             },
             makeService: () => ambientService,
-          }).pipe(Layer.provide(coordinatorLayer), Layer.provide(processLayer)),
+          }).pipe(
+            Layer.provide(idleRecoveryLayer),
+            Layer.provide(coordinatorLayer),
+            Layer.provide(processLayer),
+          ),
           scope,
         )
         const keymaxxer = Context.get(keymaxxerContext, GitHubService)

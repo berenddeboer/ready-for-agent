@@ -4,20 +4,34 @@ import * as BunPath from "@effect/platform-bun/BunPath"
 import { expect, it } from "@effect/vitest"
 import { Deferred, Effect, Fiber, Layer, ManagedRuntime, Stream } from "effect"
 import { ChildProcessSpawner } from "effect/process"
+import { TestClock } from "effect/testing"
+import { RepositoryId } from "@ready-for-agent/db-service"
+import {
+  makeRepositoryRecord,
+  stubDbServiceLayer,
+} from "@ready-for-agent/db-service/test"
 import {
   GitHubRepositoryUnavailableError,
   GitHubRequestError,
   GitHubService,
   type GitHubServiceShape,
 } from "@ready-for-agent/github-service"
+import { QueueService, makeJobId } from "@ready-for-agent/queue-service"
+import { stubQueueService } from "@ready-for-agent/queue-service/test"
 import { ambientGitHubLayer as makeAmbientGitHubLayer } from "../src/server/ambient-github-layer.js"
+import { githubCredentialRecoveryLayer } from "../src/server/github-credential-recovery.js"
 import { GitHubOperationCoordinatorLive } from "../src/server/github-operation-coordinator.js"
+import {
+  ISSUE_REFRESH_QUEUE,
+  refreshAfterGitHubCredentialRecovery,
+} from "../src/server/job-worker.js"
 
 const ambientGitHubLayer = (
   options: Parameters<typeof makeAmbientGitHubLayer>[0],
 ) =>
   makeAmbientGitHubLayer(options).pipe(
     Layer.provide(GitHubOperationCoordinatorLive),
+    Layer.provide(githubCredentialRecoveryLayer(Effect.void)),
   )
 
 const processLayer = BunChildProcessSpawner.layer.pipe(
@@ -111,6 +125,172 @@ const listReadyIssues = Effect.gen(function* () {
   const github = yield* GitHubService
   return yield* github.listReadyIssues(repository)
 })
+
+it.effect(
+  "probes a terminal ambient outage and wakes GitHub repositories on recovery",
+  () =>
+    Effect.gen(function* () {
+      const first = makeRepositoryRecord({
+        ...repository,
+        id: RepositoryId.make("repo-01J00000000000000000000001"),
+      })
+      const second = makeRepositoryRecord({
+        ...repository,
+        id: RepositoryId.make("repo-01J00000000000000000000002"),
+        projectPath: "acme/gadgets",
+      })
+      const gitlab = makeRepositoryRecord({
+        id: RepositoryId.make("repo-01J00000000000000000000003"),
+        forge: "gitlab",
+      })
+      const notifications: string[] = []
+      const jobs: Array<{ queue: string; payload: unknown }> = []
+      const recoveryLayer = githubCredentialRecoveryLayer(
+        refreshAfterGitHubCredentialRecovery,
+      ).pipe(
+        Layer.provide(
+          stubDbServiceLayer({
+            listRepositories: Effect.succeed([first, gitlab, second]),
+            notifyIssuesChanged: (id) =>
+              Effect.sync(() => {
+                notifications.push(id)
+              }),
+          }),
+        ),
+        Layer.provide(
+          Layer.succeed(
+            QueueService,
+            stubQueueService({
+              enqueue: (queue, payload) =>
+                Effect.sync(() => {
+                  jobs.push({ queue, payload })
+                  return makeJobId()
+                }),
+            }),
+          ),
+        ),
+      )
+      const unauthorized = new GitHubRequestError({
+        message: "Unauthorized",
+        statusCode: 401,
+      })
+      let cliToken = "old"
+      let workingToken = "old"
+      let resolutions = 0
+      const identityRequests: string[] = []
+      const layer = makeAmbientGitHubLayer({
+        workspaceRoot: "/workspace",
+        resolveToken: async () => {
+          resolutions += 1
+          return cliToken
+        },
+        makeService: (token) =>
+          serviceWithAuthenticatedUser(
+            () =>
+              Effect.gen(function* () {
+                identityRequests.push(token)
+                if (token !== workingToken) return yield* unauthorized
+                return token
+              }),
+            () =>
+              token === workingToken
+                ? Effect.succeed([])
+                : Effect.fail(unauthorized),
+          ),
+      }).pipe(
+        Layer.provide(GitHubOperationCoordinatorLive),
+        Layer.provide(recoveryLayer),
+        Layer.provide(processLayer),
+      )
+
+      yield* Effect.gen(function* () {
+        const github = yield* GitHubService
+        expect(yield* github.getAuthenticatedUserLogin(first)).toBe("old")
+        yield* TestClock.adjust("10 minutes")
+        expect(identityRequests).toEqual(["old"])
+        expect(resolutions).toBe(1)
+
+        workingToken = "new"
+        expect(yield* Effect.flip(github.listReadyIssues(first))).toBe(
+          unauthorized,
+        )
+        expect(yield* Effect.flip(github.listReadyIssues(second))).toBe(
+          unauthorized,
+        )
+        yield* TestClock.adjust("119 seconds")
+        expect(identityRequests).toEqual(["old"])
+        yield* TestClock.adjust("1 second")
+        expect(identityRequests).toEqual(["old", "old"])
+        expect(jobs).toEqual([])
+        expect(notifications).toEqual([])
+
+        cliToken = "new"
+        yield* TestClock.adjust("2 minutes")
+        expect(identityRequests).toEqual(["old", "old", "new"])
+        expect(jobs).toEqual(
+          [first, second].map(({ id }) => ({
+            queue: ISSUE_REFRESH_QUEUE,
+            payload: { _tag: "refresh-repository", repositoryId: id },
+          })),
+        )
+        expect(notifications).toEqual([first.id, second.id])
+
+        const resolutionsAfterProbe = resolutions
+        expect(yield* github.getAuthenticatedUserLogin(first)).toBe("new")
+        // Neither the old token nor the successful probe result is cached.
+        expect(resolutions).toBe(resolutionsAfterProbe + 1)
+        expect(identityRequests).toEqual(["old", "old", "new", "new"])
+        yield* TestClock.adjust("10 minutes")
+        expect(resolutions).toBe(resolutionsAfterProbe + 1)
+        expect(notifications).toEqual([first.id, second.id])
+      }).pipe(Effect.provide(layer))
+    }),
+)
+
+it.effect("recovers when the GitHub CLI initially has no token", () =>
+  Effect.gen(function* () {
+    let token: string | undefined
+    let recoveries = 0
+    const checkedTokens: string[] = []
+    const layer = makeAmbientGitHubLayer({
+      workspaceRoot: "/workspace",
+      resolveToken: async () => {
+        if (token === undefined) throw new Error("No CLI credential")
+        return token
+      },
+      makeService: (token) =>
+        serviceWithAuthenticatedUser(() =>
+          Effect.sync(() => {
+            checkedTokens.push(token)
+            return "operator"
+          }),
+        ),
+    }).pipe(
+      Layer.provide(GitHubOperationCoordinatorLive),
+      Layer.provide(
+        githubCredentialRecoveryLayer(
+          Effect.sync(() => {
+            recoveries += 1
+          }),
+        ),
+      ),
+      Layer.provide(processLayer),
+    )
+
+    yield* Effect.gen(function* () {
+      const failure = yield* Effect.flip(listReadyIssues)
+      expect(failure.message).toBe(
+        "Failed to resolve GitHub CLI authentication",
+      )
+      expect(checkedTokens).toEqual([])
+
+      token = "new-token"
+      yield* TestClock.adjust("2 minutes")
+      expect(checkedTokens).toEqual(["new-token"])
+      expect(recoveries).toBe(1)
+    }).pipe(Effect.provide(layer))
+  }),
+)
 
 it.effect("ambient GitHub authentication is resolved once", () =>
   Effect.gen(function* () {
@@ -377,6 +557,7 @@ it.effect("ambient GitHub authentication refreshes once after a 401", () =>
         forgeHost: "github.com",
         projectPath: "acme/widgets",
       })
+      yield* TestClock.adjust("2 minutes")
     }).pipe(Effect.provide(layer.pipe(Layer.provide(processLayer))))
 
     expect(resolutions).toBe(2)
@@ -529,17 +710,14 @@ it.effect("ambient GitHub authentication is not refreshed after a 403", () =>
         ),
     })
 
-    yield* Effect.gen(function* () {
+    const result = yield* Effect.gen(function* () {
       const github = yield* GitHubService
-      return yield* Effect.exit(
-        github.listReadyIssues({
-          forge: "github",
-          forgeHost: "github.com",
-          projectPath: "acme/widgets",
-        }),
-      )
+      const error = yield* Effect.flip(github.listReadyIssues(repository))
+      yield* TestClock.adjust("2 minutes")
+      return error
     }).pipe(Effect.provide(layer.pipe(Layer.provide(processLayer))))
 
+    expect(result).toMatchObject({ statusCode: 403 })
     expect(resolutions).toBe(1)
   }),
 )

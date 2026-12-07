@@ -2,6 +2,7 @@ import { Banner } from "./banner.js"
 import { CI_GATE_DISABLED_LABEL } from "./ci-gate-status-label.js"
 import type { CiGateStoryInput } from "./ci-gate-status-story.js"
 import { CiGateStatusStory } from "./ci-gate-status-story-view.js"
+import { githubAuthenticationFailureFromError } from "./github-auth-errors.js"
 import { cx, ui } from "./ui.js"
 
 export const CI_GATE_DEFINITIONS_LOADING_LABEL = "Loading CI Gate Definitions…"
@@ -56,6 +57,7 @@ export type RepositorySettingsCiGateSectionProps = {
 
 export const ciGateCatalogViewFromQuery = (input: {
   readonly pending: boolean
+  readonly queryError?: unknown
   readonly catalog:
     | {
         readonly error: string | null
@@ -69,17 +71,20 @@ export const ciGateCatalogViewFromQuery = (input: {
     return { kind: "pending" }
   }
   const catalog = input.catalog
-  if (catalog === undefined) {
-    return { kind: "loaded", definitions: [], unavailable: [] }
-  }
-  if (catalog.error !== null) {
+  const message =
+    githubAuthenticationFailureFromError(input.queryError)?.message ??
+    catalog?.error
+  if (message != null) {
     return {
       kind: "error",
-      message: catalog.error,
+      message,
       persisted: input.savedDefinitions.filter((definition) =>
         input.selectedIdentities.includes(definition.identity),
       ),
     }
+  }
+  if (catalog === undefined) {
+    return { kind: "loaded", definitions: [], unavailable: [] }
   }
   return {
     kind: "loaded",

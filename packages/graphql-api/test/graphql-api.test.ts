@@ -5510,6 +5510,62 @@ describe("GraphQL API", () => {
     })
   })
 
+  test.each([
+    {
+      options: { message: "Unauthorized", statusCode: 401 },
+      fix: "run gh auth login.",
+    },
+    {
+      options: { message: "Failed to resolve GitHub CLI authentication" },
+      fix: "run gh auth login.",
+    },
+    {
+      options: {
+        message: "Unauthorized",
+        statusCode: 401,
+        authenticationSource: "keymaxxer" as const,
+      },
+      fix: "rotate the GitHub secret in Keymaxxer.",
+    },
+  ])(
+    "pullRequestCount and ciGateCatalog report GitHub authentication failures with recovery instructions ($options)",
+    async ({ options, fix }) => {
+      await runtime.dispose()
+      runtime = makeRuntime(
+        { listRepositories: Effect.succeed([repository]) },
+        {},
+        {},
+        {},
+        {},
+        {},
+        {
+          listCiGateCatalog: () => Effect.fail(new GitHubRequestError(options)),
+          countOpenNonDraftPullRequests: () =>
+            Effect.fail(new GitHubRequestError(options)),
+        },
+      )
+      const api = createGraphqlApi(runtime)
+      for (const query of [
+        `query { repositories { pullRequestCount } }`,
+        `query { ciGateCatalog(repositoryId: "${repository.id}") { error } }`,
+      ]) {
+        const response = await api.fetch(graphqlRequest({ query }))
+        expect(await response.json()).toMatchObject({
+          data: null,
+          errors: [
+            {
+              message: `GitHub authentication failed — ${fix}`,
+              extensions: {
+                code: "GITHUB_AUTH_FAILED",
+                authenticationSource: options.authenticationSource ?? "ambient",
+              },
+            },
+          ],
+        })
+      }
+    },
+  )
+
   test("lists multi-backend status and rechecks by backend id", async () => {
     const rechecked: string[] = []
     const opencodeStatus = readyRuntimeStatus(defaultModels, "opencode")
@@ -15298,79 +15354,114 @@ describe("GraphQL API", () => {
     })
   })
 
-  test("unavailable saved CI Gate Definitions do not block unrelated settings saves", async () => {
-    await runtime.dispose()
-    let persistedPaused: boolean | undefined
-    let persistedDefinitions:
-      | ReadonlyArray<{ readonly identity: string }>
-      | "unset" = "unset"
-    runtime = makeRuntime(
-      {
-        listCiGateDefinitions: () =>
-          Effect.succeed([
-            {
-              identity: "161335",
-              displayLabel: "CI",
-              kind: "workflow",
-              diagnosticMetadata: ".github/workflows/ci.yml",
-            },
-          ]),
-        updateRepositorySettings: (input) => {
-          persistedPaused = input.paused
-          persistedDefinitions =
-            input.selectedCiGateDefinitions === undefined
-              ? "unset"
-              : input.selectedCiGateDefinitions.map(({ identity }) => ({
-                  identity,
-                }))
-          return Effect.succeed({ ...repository, paused: input.paused })
-        },
-      },
-      {},
-      {},
-      {},
-      {},
-      {},
-      {
-        listCiGateCatalog: () =>
-          Effect.fail(
-            new GitHubRequestError({
-              message:
-                "Failed to list CI Gate Definitions for acme/widgets: Actions read required",
-              statusCode: 403,
-              retryable: false,
-            }),
-          ),
-      },
-    )
-
-    const response = await createGraphqlApi(runtime).fetch(
-      graphqlRequest({
-        query: `mutation UpdateRepositorySettings($input: UpdateRepositorySettingsInput!) {
-          updateRepositorySettings(input: $input) { paused }
-        }`,
-        variables: {
-          input: {
-            repositoryId: repository.id,
-            paused: false,
-            defaultModel: null,
-            defaultThinkingLevel: null,
-            reviewModel: null,
-            reviewThinkingLevel: null,
-            mergePolicy: "OFF",
-            includeAllIssueAuthors: false,
-            waitForReadyForReviewChecks: true,
-            selectedCiGateDefinitionIdentities: ["161335"],
+  test.each([401, 403])(
+    "unavailable CI Gate Definitions preserve saved settings and report errors for new selections (HTTP %i)",
+    async (statusCode) => {
+      await runtime.dispose()
+      let persistedPaused: boolean | undefined
+      let persistedDefinitions:
+        | ReadonlyArray<{ readonly identity: string }>
+        | "unset" = "unset"
+      runtime = makeRuntime(
+        {
+          listCiGateDefinitions: () =>
+            Effect.succeed([
+              {
+                identity: "161335",
+                displayLabel: "CI",
+                kind: "workflow",
+                diagnosticMetadata: ".github/workflows/ci.yml",
+              },
+            ]),
+          updateRepositorySettings: (input) => {
+            persistedPaused = input.paused
+            persistedDefinitions =
+              input.selectedCiGateDefinitions === undefined
+                ? "unset"
+                : input.selectedCiGateDefinitions.map(({ identity }) => ({
+                    identity,
+                  }))
+            return Effect.succeed({ ...repository, paused: input.paused })
           },
         },
-      }),
-    )
-    expect(await response.json()).toEqual({
-      data: { updateRepositorySettings: { paused: false } },
-    })
-    expect(persistedPaused).toBe(false)
-    expect(persistedDefinitions).toEqual([{ identity: "161335" }])
-  })
+        {},
+        {},
+        {},
+        {},
+        {},
+        {
+          listCiGateCatalog: () =>
+            Effect.fail(
+              new GitHubRequestError({
+                message: "Failed to list CI Gate Definitions for acme/widgets",
+                statusCode,
+                ...(statusCode === 401
+                  ? { authenticationSource: "keymaxxer" }
+                  : {}),
+                retryable: false,
+              }),
+            ),
+        },
+      )
+
+      const api = createGraphqlApi(runtime)
+      const saveSettings = (
+        selectedCiGateDefinitionIdentities: string[],
+        paused: boolean,
+      ) =>
+        api.fetch(
+          graphqlRequest({
+            query: `mutation UpdateRepositorySettings($input: UpdateRepositorySettingsInput!) {
+          updateRepositorySettings(input: $input) { paused }
+        }`,
+            variables: {
+              input: {
+                repositoryId: repository.id,
+                paused,
+                defaultModel: null,
+                defaultThinkingLevel: null,
+                reviewModel: null,
+                reviewThinkingLevel: null,
+                mergePolicy: "OFF",
+                includeAllIssueAuthors: false,
+                waitForReadyForReviewChecks: true,
+                selectedCiGateDefinitionIdentities,
+              },
+            },
+          }),
+        )
+      const saved = await saveSettings(["161335"], false)
+      expect(await saved.json()).toEqual({
+        data: { updateRepositorySettings: { paused: false } },
+      })
+      expect(persistedPaused).toBe(false)
+      expect(persistedDefinitions).toEqual([{ identity: "161335" }])
+
+      const rejected = await saveSettings(["161335", "999"], true)
+      expect(await rejected.json()).toMatchObject({
+        data: null,
+        errors: [
+          statusCode === 401
+            ? {
+                message:
+                  "GitHub authentication failed — rotate the GitHub secret in Keymaxxer.",
+                extensions: {
+                  code: "GITHUB_AUTH_FAILED",
+                  authenticationSource: "keymaxxer",
+                },
+              }
+            : {
+                extensions: {
+                  code: "INVALID_REPOSITORY_SETTINGS",
+                  field: "selectedCiGateDefinitionIdentities",
+                },
+              },
+        ],
+      })
+      expect(persistedPaused).toBe(false)
+      expect(persistedDefinitions).toEqual([{ identity: "161335" }])
+    },
+  )
 
   test("empty CI Gate selection disables the Repository CI Gate", async () => {
     await runtime.dispose()

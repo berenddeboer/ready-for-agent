@@ -113,6 +113,30 @@ export const enqueueRefreshRepositoryJob = Effect.fn(
   })
 })
 
+export const refreshAfterGitHubCredentialRecovery = Effect.gen(function* () {
+  const db = yield* DbService
+  const repositories = yield* db.listRepositories
+  for (const { id, forge } of repositories) {
+    if (forge !== "github") continue
+    yield* enqueueRefreshRepositoryJob(id).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning(
+          "Could not queue refresh after GitHub authentication recovery",
+          { repositoryId: id, error },
+        ),
+      ),
+    )
+    yield* db.notifyIssuesChanged(id)
+  }
+}).pipe(
+  Effect.catch((error) =>
+    Effect.logWarning(
+      "Could not list repositories after GitHub authentication recovery",
+      { error },
+    ),
+  ),
+)
+
 /** Move pre-split Refresh Jobs off the lifecycle queue into the polling lane. */
 export const transferPersistedRefreshJobs = Effect.gen(function* () {
   const queue = yield* QueueService
