@@ -51,6 +51,8 @@ import { Banner, BannerActionButton } from "../banner.js"
 import { CommittedPullRequestsDashboard } from "../committed-pr-dashboard.js"
 import { configSelection, createConfigQuery } from "../config-query.js"
 import { READY_FOR_AGENT_VERSION_LABEL } from "../generated/version"
+import { GitHubAuthBanner } from "../github-auth-banner.js"
+import { useGithubAuthFailureMessage } from "../github-auth-errors.js"
 import { GitHubThrottleBanner } from "../github-throttle-banner.js"
 import { useGithubThrottleRetryAt } from "../github-throttle-errors.js"
 import { createHarnessGraphqlClient } from "../harness-graphql.js"
@@ -416,6 +418,7 @@ function SettingsChrome() {
   const [autoOpenAttempted, setAutoOpenAttempted] = useState(false)
   const config = useQuery(configQuery)
   const backendStatus = useQuery(agentBackendStatusQuery)
+  const githubAuthFailureMessage = useGithubAuthFailureMessage()
   const githubThrottleRetryAt = useGithubThrottleRetryAt()
   // Do not treat pending/unknown as empty: hide the band only once membership
   // has loaded with zero repositories (matches HomeContent blank-slate gate).
@@ -1288,6 +1291,7 @@ function SettingsChrome() {
       </div>
 
       <div className={ui.pageShell}>
+        <GitHubAuthBanner message={githubAuthFailureMessage} />
         <GitHubThrottleBanner retryAt={githubThrottleRetryAt} />
         {showBackendBanner && !dialogOpen && (
           <Banner

@@ -2,6 +2,7 @@ import { Cache, Duration, Effect, Exit, Fiber, Layer, Option } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { extractErrorCode } from "@ready-for-agent/forge-contract"
 import {
+  GITHUB_CLI_AUTHENTICATION_ERROR_MESSAGE,
   type GitHubOperationOptions,
   type GitHubRepository,
   GitHubRequestError,
@@ -12,6 +13,7 @@ import {
   isGitHubThrottledError,
   makeGitHubServiceFromToken,
 } from "@ready-for-agent/github-service"
+import { GitHubCredentialRecovery } from "./github-credential-recovery.js"
 import {
   GitHubOperationCoordinator,
   type GitHubOperationOrigin,
@@ -53,7 +55,7 @@ const authenticatedUserCacheKey = (repository: {
 const authenticationError = (cause: unknown) => {
   const code = extractErrorCode(cause)
   return new GitHubRequestError({
-    message: "Failed to resolve GitHub CLI authentication",
+    message: GITHUB_CLI_AUTHENTICATION_ERROR_MESSAGE,
     cause,
     ...(code !== undefined ? { code } : {}),
   })
@@ -69,13 +71,16 @@ export const ambientGitHubLayer = (options: {
 }): Layer.Layer<
   GitHubService,
   never,
-  ChildProcessSpawner.ChildProcessSpawner | GitHubOperationCoordinator
+  | ChildProcessSpawner.ChildProcessSpawner
+  | GitHubOperationCoordinator
+  | GitHubCredentialRecovery
 > =>
   Layer.effect(
     GitHubService,
     Effect.gen(function* () {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
       const coordinator = yield* GitHubOperationCoordinator
+      const recovery = yield* GitHubCredentialRecovery
       const layerScope = yield* Effect.scope
       const makeService =
         options.makeService ??
@@ -157,15 +162,47 @@ export const ambientGitHubLayer = (options: {
       // when a different Repository observed the failure.
       let invalidateAuthenticatedUsers: Effect.Effect<void> = Effect.void
 
+      const coordinated = <A>(
+        origin: GitHubOperationOrigin,
+        operation: Effect.Effect<A, GitHubServiceError>,
+      ) =>
+        coordinator.execute({
+          origin,
+          operation: operation.pipe(
+            Effect.catchIf(isGitHubThrottledError, (throttle) =>
+              Effect.fail(coordinator.reportThrottle(throttle)),
+            ),
+          ),
+        })
+
+      const reportAuthenticationFailure = (repository: GitHubRepository) =>
+        recovery.reportFailure({
+          account: null,
+          probe: coordinated(
+            "polling",
+            Effect.gen(function* () {
+              // Bypass both caches: a probe must check the current CLI token
+              // with GitHub even if a previously cached login exists.
+              const token = yield* resolveToken().pipe(Effect.interruptible)
+              yield* makeService(
+                token,
+                coordinator.reportThrottle,
+              ).getAuthenticatedUserLogin(repository, { origin: "polling" })
+              yield* Cache.invalidate(tokenCache, TOKEN_CACHE_KEY)
+              yield* invalidateAuthenticatedUsers
+            }),
+          ),
+        })
+
       const run = Effect.fn("AmbientGitHub.runAuthenticated")(function* <A>(
-        _repository: Parameters<
-          GitHubServiceShape["getAuthenticatedUserLogin"]
-        >[0],
+        repository: GitHubRepository,
         operation: (
           service: GitHubServiceShape,
         ) => Effect.Effect<A, GitHubServiceError>,
       ) {
-        const token = yield* acquireToken()
+        const token = yield* acquireToken().pipe(
+          Effect.tapError(() => reportAuthenticationFailure(repository)),
+        )
         const first = yield* Effect.result(
           operation(makeService(token, coordinator.reportThrottle)),
         )
@@ -185,7 +222,9 @@ export const ambientGitHubLayer = (options: {
           TOKEN_CACHE_KEY,
           (cached) => cached === token,
         )
-        const refreshed = yield* acquireToken()
+        const refreshed = yield* acquireToken().pipe(
+          Effect.tapError(() => reportAuthenticationFailure(repository)),
+        )
         // A wrong-account token is not expired. Retry the operation only when
         // `gh auth token` actually returned a different credential; a genuine
         // missing repository keeps the original failure.
@@ -197,6 +236,12 @@ export const ambientGitHubLayer = (options: {
         }
         return yield* operation(
           makeService(refreshed, coordinator.reportThrottle),
+        ).pipe(
+          Effect.tapError((error) =>
+            isUnauthorizedRequest(error)
+              ? reportAuthenticationFailure(repository)
+              : Effect.void,
+          ),
         )
       })
 
@@ -209,14 +254,7 @@ export const ambientGitHubLayer = (options: {
           service: GitHubServiceShape,
         ) => Effect.Effect<A, GitHubServiceError>,
       ): Effect.Effect<A, GitHubServiceError> =>
-        coordinator.execute({
-          origin,
-          operation: run(repository, operation).pipe(
-            Effect.catchIf(isGitHubThrottledError, (throttle) =>
-              Effect.fail(coordinator.reportThrottle(throttle)),
-            ),
-          ),
-        })
+        coordinated(origin, run(repository, operation))
 
       const authenticatedUserLookupsByCacheKey = new Map<
         string,

@@ -1,0 +1,72 @@
+import { Context, Effect, Layer, Result } from "effect"
+import type { GitHubServiceError } from "@ready-for-agent/github-service"
+
+type RecoveryProbe = Effect.Effect<void, GitHubServiceError>
+
+export class GitHubCredentialRecovery extends Context.Service<
+  GitHubCredentialRecovery,
+  {
+    readonly reportFailure: (input: {
+      /** Null is the shared ambient credential; strings are Keymaxxer accounts. */
+      readonly account: string | null
+      readonly probe: RecoveryProbe
+    }) => Effect.Effect<void>
+  }
+>()("@ready-for-agent/harness/GitHubCredentialRecovery") {}
+
+const probeInterval = "2 minutes"
+
+/** One recovery loop per runtime, created only when a GitHub credential fails. */
+export const githubCredentialRecoveryLayer = <R>(
+  onRecovered: Effect.Effect<void, never, R>,
+) =>
+  Layer.effect(
+    GitHubCredentialRecovery,
+    Effect.gen(function* () {
+      const scope = yield* Effect.scope
+      const context = yield* Effect.context<R>()
+      const pending = new Map<string | null, RecoveryProbe>()
+      let running = false
+      const markIdle = () => {
+        running = false
+      }
+
+      const recover = Effect.gen(function* () {
+        for (;;) {
+          const next = pending.entries().next()
+          if (next.done) {
+            markIdle()
+            return
+          }
+
+          const [account, probe] = next.value
+          yield* Effect.sleep(probeInterval)
+          const result = yield* Effect.result(probe)
+          pending.delete(account)
+          if (Result.isFailure(result)) {
+            // Give every failed credential a turn without adding another timer.
+            pending.set(account, probe)
+          } else {
+            yield* Effect.provideContext(onRecovered, context)
+          }
+        }
+      }).pipe(Effect.onError(() => Effect.sync(markIdle)))
+
+      const reportFailure = Effect.fn("GitHubCredentialRecovery.reportFailure")(
+        function* ({
+          account,
+          probe,
+        }: Parameters<
+          GitHubCredentialRecovery["Service"]["reportFailure"]
+        >[0]) {
+          if (!pending.has(account)) pending.set(account, probe)
+          if (running) return
+          running = true
+          yield* Effect.forkIn(recover, scope)
+        },
+        Effect.uninterruptible,
+      )
+
+      return { reportFailure }
+    }),
+  )

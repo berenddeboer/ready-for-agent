@@ -1000,6 +1000,7 @@ function RepositoryCard({
   const ciGateCatalog = useQuery({
     ...ciGateCatalogQuery(repository.id),
     enabled: dialogOpen,
+    meta: { checksAmbientGitHubAuthentication: repository.forge === "github" },
   })
   const [issueTracker, setIssueTracker] = useState(repository.issueTracker)
   const [linearProjectId, setLinearProjectId] = useState(
@@ -1910,6 +1911,7 @@ function RepositoryCard({
 
   const ciGateCatalogView = ciGateCatalogViewFromQuery({
     pending: ciGateCatalog.isPending,
+    queryError: ciGateCatalog.error,
     catalog: ciGateCatalog.data,
     selectedIdentities: selectedCiGateIdentities,
     savedDefinitions: repository.selectedCiGateDefinitions,

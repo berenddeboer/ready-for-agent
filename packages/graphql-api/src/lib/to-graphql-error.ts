@@ -1,4 +1,5 @@
 import { GraphQLError } from "graphql"
+import { isGitHubAuthenticationError } from "@ready-for-agent/github-service"
 import { formatIssueDisplayId } from "@ready-for-agent/lifecycle-model"
 
 type TaggedError = {
@@ -23,6 +24,7 @@ type TaggedError = {
   readonly activeBackendId?: string
   readonly unfinishedWorkItemCount?: number
   readonly scope?: string
+  readonly authenticationSource?: string
   readonly retryAt?: number
   readonly sessionId?: string
   readonly used?: number
@@ -342,6 +344,17 @@ export const toGraphQLError = (error: unknown): GraphQLError => {
         "LINEAR_EXECUTION_NOT_SUPPORTED",
         { repositoryId: error.repositoryId },
       )
+    case "GitHubRequestError":
+      if (isGitHubAuthenticationError(error)) {
+        return gql(
+          error.authenticationSource === "keymaxxer"
+            ? "GitHub authentication failed — rotate the GitHub secret in Keymaxxer."
+            : "GitHub authentication failed — run gh auth login.",
+          "GITHUB_AUTH_FAILED",
+          { authenticationSource: error.authenticationSource ?? "ambient" },
+        )
+      }
+      break
     case "GitHubThrottledError": {
       const retryAt = error.retryAt
       const retryTime =
@@ -456,10 +469,9 @@ export const toGraphQLError = (error: unknown): GraphQLError => {
         error.message ?? "Could not confirm Spec reopening history",
         "ABANDON_SPEC_HISTORY_UNAVAILABLE",
       )
-    default:
-      if (typeof error.message === "string" && error.message.length > 0) {
-        return gql(error.message, "INTERNAL_SERVER_ERROR")
-      }
-      return gql("Unexpected error", "INTERNAL_SERVER_ERROR")
   }
+  if (typeof error.message === "string" && error.message.length > 0) {
+    return gql(error.message, "INTERNAL_SERVER_ERROR")
+  }
+  return gql("Unexpected error", "INTERNAL_SERVER_ERROR")
 }

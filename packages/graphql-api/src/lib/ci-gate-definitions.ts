@@ -7,13 +7,18 @@ import {
   type CiGateCatalogEntry,
   formatUserFacingError,
 } from "@ready-for-agent/forge-contract"
+import type { GitHubRequestError } from "@ready-for-agent/github-service"
 
 export type CiGateCatalogLoad =
   | {
       readonly kind: "loaded"
       readonly definitions: readonly CiGateCatalogEntry[]
     }
-  | { readonly kind: "unavailable"; readonly message: string }
+  | {
+      readonly kind: "unavailable"
+      readonly message: string
+      readonly authenticationError: GitHubRequestError | undefined
+    }
 
 export const ciGateCatalogErrorMessage = (error: unknown): string => {
   const formatted = formatUserFacingError(
@@ -31,7 +36,7 @@ export const resolveSelectedCiGateDefinitions = (input: {
   readonly catalog: CiGateCatalogLoad
 }): Effect.Effect<
   readonly CiGateDefinitionRecord[],
-  InvalidRepositorySettingsError
+  InvalidRepositorySettingsError | GitHubRequestError
 > => {
   const identities: string[] = []
   const seen = new Set<string>()
@@ -72,6 +77,9 @@ export const resolveSelectedCiGateDefinitions = (input: {
     (identity) => !existingByIdentity.has(identity),
   )
   if (added.length > 0 && input.catalog.kind === "unavailable") {
+    if (input.catalog.authenticationError !== undefined) {
+      return Effect.fail(input.catalog.authenticationError)
+    }
     return Effect.fail(
       new InvalidRepositorySettingsError({
         field: "selectedCiGateDefinitionIdentities",

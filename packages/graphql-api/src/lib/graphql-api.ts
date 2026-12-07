@@ -40,7 +40,10 @@ import {
   type RepositoryRecord,
 } from "@ready-for-agent/db-service"
 import { resolvedCiFailureIncidentHistorySinceMs } from "@ready-for-agent/forge-contract"
-import type { GitHubService } from "@ready-for-agent/github-service"
+import {
+  type GitHubService,
+  isGitHubAuthenticationError,
+} from "@ready-for-agent/github-service"
 import {
   GitLabService,
   gitlabVaultAccount,
@@ -661,6 +664,11 @@ const loadCiGateCatalog = Effect.fn("graphql-api.loadCiGateCatalog")(
           Effect.succeed({
             kind: "unavailable" as const,
             message: ciGateCatalogErrorMessage(error),
+            authenticationError:
+              error._tag === "GitHubRequestError" &&
+              isGitHubAuthenticationError(error)
+                ? error
+                : undefined,
           }),
         ),
       )
@@ -1217,6 +1225,12 @@ export const createGraphqlApi = <R>(
                   })
                 }
                 const catalog = yield* loadCiGateCatalog(repository)
+                if (
+                  catalog.kind === "unavailable" &&
+                  catalog.authenticationError !== undefined
+                ) {
+                  return yield* catalog.authenticationError
+                }
                 return catalog.kind === "loaded"
                   ? { definitions: catalog.definitions, error: null }
                   : { definitions: [], error: catalog.message }

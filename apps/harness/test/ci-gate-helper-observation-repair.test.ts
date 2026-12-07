@@ -26,6 +26,7 @@ import {
   stubLinearServiceLayer,
 } from "@ready-for-agent/work-item-lifecycle"
 import { SerializedCiGateObservation } from "../src/server/forge-helper-schemas.js"
+import { githubCredentialRecoveryLayer } from "../src/server/github-credential-recovery.js"
 import { GitHubOperationCoordinatorLive } from "../src/server/github-operation-coordinator.js"
 import { keymaxxerGitHubLayer } from "../src/server/keymaxxer-github-layer.js"
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
@@ -167,6 +168,7 @@ describe("helper CI Gate observation decoding", () => {
 const githubFromHelper = (readStdout: () => string) =>
   keymaxxerGitHubLayer({ workspaceRoot: "/workspace" }).pipe(
     Layer.provide(GitHubOperationCoordinatorLive),
+    Layer.provide(githubCredentialRecoveryLayer(Effect.void)),
     Layer.provide(
       Layer.succeed(KeymaxxerService, {
         initialize: Effect.void,

@@ -19,7 +19,7 @@ export function Banner({
   tag: string
   children: ReactNode
   action?: ReactNode
-  role?: "status" | "alert"
+  role?: "status" | "alert" | "none"
   className?: string
 }) {
   return (

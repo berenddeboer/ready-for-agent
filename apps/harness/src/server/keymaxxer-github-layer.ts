@@ -51,6 +51,7 @@ import {
   makeRequestError,
   parseSerializedIssues,
 } from "./forge-helper-schemas.js"
+import { GitHubCredentialRecovery } from "./github-credential-recovery.js"
 import {
   GitHubOperationCoordinator,
   type GitHubOperationOrigin,
@@ -134,6 +135,7 @@ const authenticationError = (
   new GitHubRequestError({
     message: requestError(repository, operation, detail).message,
     statusCode: 401,
+    authenticationSource: "keymaxxer",
   })
 
 const permissionError = (
@@ -244,13 +246,14 @@ export const keymaxxerGitHubLayer = (options: {
 }): Layer.Layer<
   GitHubService,
   never,
-  KeymaxxerService | GitHubOperationCoordinator
+  KeymaxxerService | GitHubOperationCoordinator | GitHubCredentialRecovery
 > =>
   Layer.effect(
     GitHubService,
     Effect.gen(function* () {
       const keymaxxer = yield* KeymaxxerService
       const coordinator = yield* GitHubOperationCoordinator
+      const recovery = yield* GitHubCredentialRecovery
       const layerScope = yield* Effect.scope
       const countFreshnessMs =
         options.openPullRequestCountFreshnessMs ??
@@ -362,6 +365,22 @@ export const keymaxxerGitHubLayer = (options: {
                 )
               }
               if (result.exitCode === GITHUB_HELPER_AUTHENTICATION_EXIT_CODE) {
+                // A cached count cannot prove recovery after this failure.
+                yield* Cache.invalidate(
+                  openPullRequestCountCache,
+                  openPullRequestCountCacheKey(input.repository),
+                )
+                // The login probe uses this helper too; a repeat failure for
+                // its pending account is coalesced into the same recovery loop.
+                yield* recovery.reportFailure({
+                  account: input.repository.projectPath,
+                  probe: fetchAuthenticatedUserLogin(
+                    input.repository,
+                    "polling",
+                  ).pipe(
+                    Effect.andThen(Cache.invalidateAll(authenticatedUserCache)),
+                  ),
+                })
                 return yield* authenticationError(
                   input.repository,
                   input.describe,
@@ -570,6 +589,24 @@ export const keymaxxerGitHubLayer = (options: {
         )
       })
 
+      const fetchAuthenticatedUserLogin = (
+        repository: GitHubRepository,
+        origin: GitHubOperationOrigin,
+      ): Effect.Effect<string, GitHubServiceError> =>
+        callHelper({
+          operation: "get-authenticated-user-login",
+          repository,
+          describe: "resolve authenticated GitHub user",
+          origin,
+          decode: (stdout) =>
+            decodeNonEmptyTrimmed(
+              stdout,
+              repository,
+              "resolve authenticated GitHub user",
+              "empty login",
+            ),
+        })
+
       const authenticatedUserLookupsByCacheKey = new Map<
         string,
         {
@@ -593,19 +630,7 @@ export const keymaxxerGitHubLayer = (options: {
               ),
             )
           }
-          return callHelper({
-            operation: "get-authenticated-user-login",
-            repository: lookup.repository,
-            describe: "resolve authenticated GitHub user",
-            origin: lookup.origin,
-            decode: (stdout) =>
-              decodeNonEmptyTrimmed(
-                stdout,
-                lookup.repository,
-                "resolve authenticated GitHub user",
-                "empty login",
-              ),
-          })
+          return fetchAuthenticatedUserLogin(lookup.repository, lookup.origin)
         },
         {
           capacity: 256,

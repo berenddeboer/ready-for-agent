@@ -401,6 +401,26 @@ describe("Repository settings CI Gate catalog presentation", () => {
       unavailable: [ciDefinition],
     })
   })
+
+  test("shows GitHub authentication help in the dialog even with a cached catalog", () => {
+    const message = "GitHub authentication failed — run gh auth login."
+    const catalog = ciGateCatalogViewFromQuery({
+      pending: false,
+      queryError: Object.assign(new Error(message), {
+        errors: [{ message, extensions: { code: "GITHUB_AUTH_FAILED" } }],
+      }),
+      catalog: { error: null, definitions: [ciDefinition] },
+      selectedIdentities: [ciDefinition.identity],
+      savedDefinitions: [ciDefinition],
+    })
+
+    expect(catalog).toEqual({
+      kind: "error",
+      message,
+      persisted: [ciDefinition],
+    })
+    expect(renderSection({ catalog })).toContain(message)
+  })
 })
 
 describe("Repository settings automatic CI repair in the CI Gate section", () => {

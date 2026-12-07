@@ -66,8 +66,12 @@ import {
   environmentConfigLayer,
   loadApplicationConfig,
 } from "./application-config.js"
+import { githubCredentialRecoveryLayer } from "./github-credential-recovery.js"
 import { GitHubOperationCoordinatorLive } from "./github-operation-coordinator.js"
-import { JobWorkerLive } from "./job-worker.js"
+import {
+  JobWorkerLive,
+  refreshAfterGitHubCredentialRecovery,
+} from "./job-worker.js"
 import { keymaxxerAzureDevOpsLayer } from "./keymaxxer-azure-devops-layer.js"
 import { keymaxxerGitHubLayer } from "./keymaxxer-github-layer.js"
 import { keymaxxerGitLabLayer } from "./keymaxxer-gitlab-layer.js"
@@ -491,8 +495,13 @@ export const createApplication = async (
           loggingLayer,
         )
   const appLayer = applicationServices.pipe(
-    Layer.provide(configLayer),
     Layer.provideMerge(githubOperationCoordinatorLayer),
+    Layer.provide(
+      githubCredentialRecoveryLayer(refreshAfterGitHubCredentialRecovery).pipe(
+        Layer.provide(queueLayer),
+      ),
+    ),
+    Layer.provide(configLayer),
   )
   const runtime = await Promise.resolve()
     .then(() => ManagedRuntime.make(appLayer))
