@@ -370,6 +370,8 @@ export const keymaxxerGitHubLayer = (options: {
                   openPullRequestCountCache,
                   openPullRequestCountCacheKey(input.repository),
                 )
+                // The login probe uses this helper too; a repeat failure for
+                // its pending account is coalesced into the same recovery loop.
                 yield* recovery.reportFailure({
                   account: input.repository.projectPath,
                   probe: fetchAuthenticatedUserLogin(

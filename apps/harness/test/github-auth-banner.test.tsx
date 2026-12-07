@@ -107,6 +107,17 @@ test.each(["ambient", "keymaxxer"])(
         queryKey: ["open-pull-request-counts"],
         queryFn: async () => ({ "github-repository": 1 }),
       })
+      expect(banner.message).toBe(
+        authenticationSource === "ambient" ? null : message,
+      )
+
+      await queryClient.fetchQuery({
+        queryKey: ["open-pull-request-counts"],
+        queryFn: async () => ({
+          "github-repository": 1,
+          "affected-repository": 0,
+        }),
+      })
       expect(banner.message).toBeNull()
     } finally {
       stop()

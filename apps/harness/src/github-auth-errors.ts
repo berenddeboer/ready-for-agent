@@ -1,4 +1,8 @@
-import { type QueryClient, useQueryClient } from "@tanstack/react-query"
+import {
+  type Query,
+  type QueryClient,
+  useQueryClient,
+} from "@tanstack/react-query"
 import { useEffect, useState } from "react"
 import { openPullRequestCountsQueryKey } from "./refresh-open-pull-request-count-live.js"
 
@@ -44,11 +48,28 @@ export const followGithubAuthErrors = (
   queryClient: QueryClient,
   onMessageChange: (message: string | null) => void,
 ): (() => void) => {
-  const failedQueries = new Map<string, AuthenticationFailure>()
+  const failedQueries = new Map<
+    string,
+    AuthenticationFailure & { readonly repositoryId?: string }
+  >()
+  const rememberFailure = (query: Query) => {
+    const failure = githubAuthenticationFailureFromError(query.state.error)
+    if (failure === undefined) return false
+    const repositoryId = query.queryKey[1]
+    if (
+      !failure.ambient &&
+      query.meta?.checksAmbientGitHubAuthentication === true &&
+      typeof repositoryId === "string"
+    ) {
+      failedQueries.set(query.queryHash, { ...failure, repositoryId })
+    } else {
+      failedQueries.set(query.queryHash, failure)
+    }
+    return true
+  }
   const cache = queryClient.getQueryCache()
   for (const query of cache.getAll()) {
-    const failure = githubAuthenticationFailureFromError(query.state.error)
-    if (failure !== undefined) failedQueries.set(query.queryHash, failure)
+    rememberFailure(query)
   }
   const publish = () =>
     onMessageChange(failedQueries.values().next().value?.message ?? null)
@@ -59,11 +80,7 @@ export const followGithubAuthErrors = (
     if (event.type !== "updated") return
     const { query, action } = event
     if (action.type === "error") {
-      const failure = githubAuthenticationFailureFromError(query.state.error)
-      if (failure !== undefined) {
-        failedQueries.set(query.queryHash, failure)
-        publish()
-      }
+      if (rememberFailure(query)) publish()
       return
     }
     if (
@@ -90,8 +107,18 @@ export const followGithubAuthErrors = (
       query.queryKey.length === 1 &&
       query.queryKey[0] === openPullRequestCountsQueryKey[0]
     ) {
-      // This projection reads every configured GitHub repository's PR count.
-      failedQueries.clear()
+      // A count request can start before the failing repository was added.
+      const counts = action.data
+      for (const [hash, failure] of failedQueries) {
+        if (
+          failure.repositoryId === undefined ||
+          (typeof counts === "object" &&
+            counts !== null &&
+            Object.hasOwn(counts, failure.repositoryId))
+        ) {
+          failedQueries.delete(hash)
+        }
+      }
     } else if (githubCatalog) {
       // A successful GitHub catalog proves the shared CLI credential, but
       // cannot establish recovery for other repositories' Keymaxxer secrets.

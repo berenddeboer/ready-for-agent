@@ -116,6 +116,7 @@ export const enqueueRefreshRepositoryJob = Effect.fn(
 export const refreshAfterGitHubCredentialRecovery = Effect.gen(function* () {
   const db = yield* DbService
   const repositories = yield* db.listRepositories
+  // Recovery wakes the entire GitHub forge, including in Keymaxxer mode.
   for (const { id, forge } of repositories) {
     if (forge !== "github") continue
     yield* enqueueRefreshRepositoryJob(id).pipe(
