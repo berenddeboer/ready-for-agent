@@ -398,6 +398,7 @@ const correctDecisionReply = (
   Effect.gen(function* () {
     const backendLabel = agentBackendLabel(context.agentBackend)
     const agentBackend = yield* AgentBackend
+    // Keep the original Session ID; a correction must never replace it.
     const corrected = yield* agentBackend
       .continueTurn({
         ...implementTurnSettings(context, worktreePath),

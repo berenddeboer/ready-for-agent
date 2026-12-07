@@ -633,6 +633,11 @@ describe("implement", () => {
     it.each([
       { name: "valid first reply", reply: `${request}\n${marker}` },
       {
+        name: "malformed first reply",
+        reply: `${request}\n${marker}\n${marker}`,
+        error: "invalid decision marker",
+      },
+      {
         name: "valid correction",
         reply: marker,
         correctionReply: `${request}\n${marker}`,
