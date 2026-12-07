@@ -70,6 +70,9 @@ it.each(
   ),
 )(
   "$tracker: revalidates the whole Spec after native follow-ups close ($scenario)",
+  // Real checkout refreshes and multiple validation passes can exceed Bun's
+  // five-second default when CI runs the suites in parallel.
+  { timeout: 15_000 },
   async ({ tracker, scenario }) => {
     const root = await mkdtemp(join(tmpdir(), "spec-revalidation-"))
     const specUrl =
