@@ -287,7 +287,6 @@ const insertRunFlag = (
 const placementCapability = () =>
   serverPlacementCapability({
     version: gated.version,
-    baseline: gated.baseline,
     mode: gated.mode,
   })
 
@@ -508,7 +507,8 @@ const openFixture = async (): Promise<Fixture> => {
           return chatReply({ content: OPERATOR_REPLY })
         }
         if (
-          content?.includes("<shell") &&
+          (content?.includes("<shell") ||
+            content?.includes('<background-result kind=\\"shell\\"')) &&
           content.includes(BACKGROUND_OUTPUT)
         ) {
           return chatReply({ content: BACKGROUND_REPLY })
@@ -1519,8 +1519,8 @@ describe("installed OpenCode V2 production CLI contract", () => {
             detail,
           ).toHaveLength(1)
           if (mode !== "standalone") {
-            // The pin can return before the background job finishes. Newer
-            // OpenCode waits and replays both replies. In either case, the
+            // Older OpenCode can return before the background job finishes.
+            // Newer versions wait and replay both replies. In either case, the
             // background job must run and its reply remains in history.
             const deadline = performance.now() + 5_000
             const readTexts = async () =>

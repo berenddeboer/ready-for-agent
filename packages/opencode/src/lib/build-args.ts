@@ -82,7 +82,7 @@ export const splitOpenCodeModelReference = (
 }
 
 /**
- * Attach `--server` where the baseline pin, OpenCode 2.0.32, accepts it.
+ * Attach `--server` where even OpenCode 2.0.32 accepts it.
  *
  * That pin rejects the flag before `run`, `api`, and `session export`.
  * Production keeps this order so the pin still reaches the isolated server.

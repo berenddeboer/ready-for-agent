@@ -1,7 +1,7 @@
 /**
  * Historical `--server` placement versus evidenced acceptance.
  *
- * OpenCode 2.0.32, the baseline pin, rejects `--server` before `run`, `api`,
+ * OpenCode 2.0.32, the original baseline, rejects `--server` before `run`, `api`,
  * and `session export` (BER-31). Drift run 41303873900 showed 2.2.5 accepts
  * those placements and reaches the no-inference boundary. Local real-binary
  * probes on 2026-11-10 and 2026-11-11 showed the same acceptance for 2.2.6
@@ -22,14 +22,15 @@ export const EVIDENCED_ACCEPTED_SERVER_PLACEMENT_VERSIONS = [
   "2.2.5",
   "2.2.6",
   "2.2.7",
+  "2.4.6",
 ] as const
 
 export type EvidencedAcceptedServerPlacementVersion =
   (typeof EVIDENCED_ACCEPTED_SERVER_PLACEMENT_VERSIONS)[number]
 
 /**
- * Exact-version records. 2.2.5 is a GitHub Actions run. 2.2.6 and 2.2.7 are
- * local installer probes recorded in `packages/opencode/CLI-CONTRACT.md`.
+ * Exact-version records from GitHub Actions and local real-binary probes
+ * documented in `packages/opencode/CLI-CONTRACT.md`.
  * Drift run 42478079669 installed 2.2.6 but threw before probing, so it is
  * not evidence. Drift run 42825652031 installed 2.2.7 and threw the same way.
  */
@@ -42,6 +43,8 @@ export const SERVER_PLACEMENT_EVIDENCE: {
     "local real-binary probe 2026-11-10: scripts/install-opencode-v2.sh latest installed 2.2.6; production placement cases reached the no-inference boundary (packages/opencode/CLI-CONTRACT.md)",
   "2.2.7":
     "local real-binary probe 2026-11-11: npm latest was 2.2.7; production placement cases reached the no-inference boundary (packages/opencode/CLI-CONTRACT.md)",
+  "2.4.6":
+    "local real-binary probe: scripts/install-opencode-v2.sh latest installed 2.4.6; all three placement cases reached the no-inference boundary (packages/opencode/CLI-CONTRACT.md)",
 }
 
 export type OpenCodeContractMode = "baseline" | "latest"
@@ -83,10 +86,9 @@ const acceptanceRecords = (): string =>
 
 export const serverPlacementCapability = (input: {
   readonly version: string
-  readonly baseline: string
   readonly mode?: OpenCodeContractMode
 }): ServerPlacementCapability => {
-  if (input.version === input.baseline) {
+  if (input.version === "2.0.32") {
     return { kind: "historical-rejection" }
   }
   const accepted = evidencedAcceptedVersion(input.version)
@@ -100,6 +102,6 @@ export const serverPlacementCapability = (input: {
     return { kind: "unprobed-acceptance", version: input.version }
   }
   throw new Error(
-    `OpenCode ${input.version} has no evidenced --server placement capability. Baseline ${input.baseline} rejects --server before run, api, and session export. ${acceptanceRecords()}. Refusing to guess a cutoff.`,
+    `OpenCode ${input.version} has no evidenced --server placement capability. OpenCode 2.0.32 rejects --server before run, api, and session export. ${acceptanceRecords()}. Refusing to guess a cutoff.`,
   )
 }

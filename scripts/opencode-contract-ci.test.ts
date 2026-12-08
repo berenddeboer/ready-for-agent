@@ -29,8 +29,8 @@ describe("OpenCode contract CI wiring", () => {
   const project = read("packages/opencode/project.json")
   const mise = read("mise.toml")
 
-  it("pins the incident baseline without making mise switch the binary", () => {
-    expect(mise).toContain('OPENCODE_V2_BASELINE = "2.0.32"')
+  it("pins the CI baseline without making mise switch the binary", () => {
+    expect(mise).toContain('OPENCODE_V2_BASELINE = "2.4.6"')
     const tools = mise.slice(
       mise.indexOf("[tools]"),
       mise.indexOf("[tasks.bootstrap]"),
@@ -91,7 +91,7 @@ describe("OpenCode contract CI wiring", () => {
 
   it("documents the baseline and does not leave contract CI as a follow-up", () => {
     const doc = read("packages/opencode/CLI-CONTRACT.md")
-    expect(doc).toContain("2.0.32")
+    expect(doc).toContain("The supported baseline is OpenCode **2.4.6**")
     expect(doc).toContain("OPENCODE_CONTRACT_MODE=latest")
     expect(doc).not.toContain("CI required-check wiring is BER-36")
     expect(read("docs/e2e-fixture.md")).toContain("`opencode-cli-contract`")
