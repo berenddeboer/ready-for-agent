@@ -535,6 +535,29 @@ mutation Resume($id: ID!, $answer: String) {
 GraphQL also accepts `specWaiver` for explicit confirmation of selected Spec
 waivers. Free-text answers do not confirm waivers.
 
+## Authorize CI Gate Bypass
+
+Use `status` to find an existing unfinished ordinary Work Item, then call
+`authorize-ci-gate-bypass` on the Harness's `/mcp` endpoint with its ID:
+
+```json
+{"workItemId":"wi-..."}
+```
+
+This uses the same authorization as the Harness UI. The grant applies only to
+that Work Item and the active CI Failure Incident while the Repository CI Gate
+is Closed. Repeating the call in the same incident does not add a second grant.
+A later incident requires a fresh authorization. A held item can proceed when
+otherwise eligible; paused items stay paused, and PR Status Checks and Merge
+Policy still apply.
+
+The version 1 result contains `workItemId`, `status`, and `activeAuthorization`
+with `incidentId`, `authorizedAt`, and `sourceAction`. `activeAuthorization` is
+`null` if the incident resolves before the result is read. Domain failures are
+returned as tool errors, including `WORK_ITEM_NOT_FOUND`, `WORK_ITEM_TERMINAL`,
+and `CI_REPAIR_NOT_AVAILABLE` (for an ineligible Work Item origin or no active
+Closed incident).
+
 ## Shell completions
 
 `ready-for-agent --completions` prints a standalone completion script

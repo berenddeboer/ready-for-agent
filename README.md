@@ -301,6 +301,8 @@ MCP clients can connect using Streamable HTTP at `http://127.0.0.1:6056/mcp`
 `status` inspect the Harness. `intake`, `retry` and `set-model` change Work
 Items; bulk intake and retry require `all: true`. `cancel` takes a
 `workItemId` and performs the same deletion as the UI's **Delete** button.
+[`authorize-ci-gate-bypass`](docs/command-reference.md#authorize-ci-gate-bypass)
+takes one `workItemId` and grants bypass for the active CI Failure Incident.
 There is no authentication or confirmation: binding remotely grants reachable
 clients write access.
 
