@@ -4638,8 +4638,7 @@ export function WorkItemLifecycleStatus({
   // Terminal COMPLETE only: collapse every reached lane (including PR|MR), not
   // only earlier-than-focus. Do not use status === "SUCCEEDED" — that is the
   // latest step-run outcome and can appear mid-lifecycle while state is still
-  // operational (repos would then hide the focus strip). Non-complete work
-  // keeps focus-lane chips expanded.
+  // operational (repos would then hide the focus strip).
   const collapseAllReachedLanes =
     collapseEarlierLanes &&
     (status === "COMPLETE" || workItem.state === "COMPLETE")
@@ -4650,6 +4649,7 @@ export function WorkItemLifecycleStatus({
   const chipBlocks = planLifecycleChipPresentation(workItem.lifecycleLabels, {
     collapseEarlierLanes,
     focusLane,
+    boardState: compact ? workItem.state : undefined,
     expandedEarlierLanes,
     collapseAllReachedLanes,
     prLaneLabel: forgeChangeRequestShort(forge),

@@ -232,6 +232,66 @@ describe("planLifecycleChipPresentation", () => {
     ])
   })
 
+  test("folds publication as soon as a board card advances, before the next chip arrives", () => {
+    const blocks = planLifecycleChipPresentation(buildReviewPr, {
+      collapseEarlierLanes: true,
+      focusLane: "pr",
+      boardState: "WATCH_PR_STATUS_CHECKS",
+      expandedEarlierLanes: new Set(),
+    })
+    expect(blocks).toMatchObject([
+      {
+        kind: "earlier-lane",
+        lane: "build",
+        durationMs: 53_000,
+        chips: [
+          chip("CREATE_WORKTREE", 10_000),
+          chip("IMPLEMENT", 30_000),
+          chip("COMMIT", 5_000),
+          chip("CREATE_PR", 8_000),
+        ],
+      },
+      { kind: "earlier-lane", lane: "review", durationMs: 20_000 },
+    ])
+  })
+
+  test("keeps publication visible while Create PR is current, even with later history", () => {
+    const checks = chip("GITHUB_STATUS_CHECKS")
+    const blocks = planLifecycleChipPresentation([...buildReviewPr, checks], {
+      collapseEarlierLanes: true,
+      focusLane: "pr",
+      boardState: "CREATE_PR",
+      expandedEarlierLanes: new Set(),
+    })
+    expect(blocks.at(-1)).toEqual({
+      kind: "focus-lane",
+      lane: "pr",
+      chips: [chip("COMMIT", 5_000), chip("CREATE_PR", 8_000), checks],
+    })
+  })
+
+  test("never folds a failed publication chip into Build", () => {
+    const failedPublication = {
+      ...chip("CREATE_PR", 8_000),
+      label: "Create pr: Failed",
+      status: "FAILED",
+    }
+    const checks = chip("GITHUB_STATUS_CHECKS")
+    const blocks = planLifecycleChipPresentation(
+      [chip("COMMIT", 5_000), failedPublication, checks],
+      {
+        collapseEarlierLanes: true,
+        focusLane: "pr",
+        boardState: "FAILED",
+        expandedEarlierLanes: new Set(),
+      },
+    )
+    expect(blocks).toMatchObject([
+      { kind: "earlier-lane", lane: "build", durationMs: 5_000 },
+      { kind: "focus-lane", lane: "pr", chips: [failedPublication, checks] },
+    ])
+  })
+
   test("Review focus collapses Build only; Review chips stay expanded", () => {
     const labels = [chip("IMPLEMENT", 12_000), chip("REVIEW", 9_000)] as const
     const blocks = planLifecycleChipPresentation(labels, {

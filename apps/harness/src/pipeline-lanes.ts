@@ -77,6 +77,7 @@ const PR_PHASES = new Set<string>([
   // Collapsed GitHub status-checks phase from lifecycleLabels projection.
   "GITHUB_STATUS_CHECKS",
 ])
+const PR_PUBLICATION_PHASES = new Set(["COMMIT", "CREATE_PR"])
 
 /**
  * Map GraphQL `KanbanLaneId` (QUEUE…MERGED) onto board `PipelineLaneId`
@@ -137,6 +138,18 @@ function lifecycleLaneLabel(lane: LifecyclePipelineLaneId): string {
   return LIFECYCLE_LANE_LABEL[lane]
 }
 
+function latestMappedLifecyclePhase(
+  labels: readonly { readonly phase: string }[],
+): string | undefined {
+  for (let index = labels.length - 1; index >= 0; index -= 1) {
+    const phase = labels[index]?.phase
+    if (phase !== undefined && lifecycleLaneForPhase(phase) !== null) {
+      return phase
+    }
+  }
+  return undefined
+}
+
 /**
  * Chip focus lane for Kanban collapse. Uses lifecycle progress from state
  * alone so Attention tickets still expand the Build/Review/PR path they are
@@ -163,19 +176,8 @@ export function lifecycleFocusLaneFor(workItem: {
 
   // Terminal / attention state values (FAILED, NEEDS_HUMAN, COMPLETE, …):
   // fall back to the latest chip phase so earlier lanes can still collapse.
-  const labels = workItem.lifecycleLabels
-  if (labels === undefined || labels.length === 0) {
-    return null
-  }
-  for (let index = labels.length - 1; index >= 0; index -= 1) {
-    const label = labels[index]
-    if (label === undefined) continue
-    const lane = lifecycleLaneForPhase(label.phase)
-    if (lane !== null) {
-      return lane
-    }
-  }
-  return null
+  const phase = latestMappedLifecyclePhase(workItem.lifecycleLabels ?? [])
+  return phase === undefined ? null : lifecycleLaneForPhase(phase)
 }
 
 /** Lifecycle lanes strictly earlier than focus, in Build → Review → PR order. */
@@ -238,7 +240,8 @@ export type LifecycleChipPresentationBlock =
  *
  * Modes when `collapseEarlierLanes` is on:
  * - **Focus lane** (default): earlier Build/Review/PR lanes collapse into
- *   expandable summaries; the focus lane stays a full chip list.
+ *   expandable summaries. On board cards past publication, successful Commit
+ *   and Create PR chips join Build history; remaining focus chips stay visible.
  * - **All reached** (`collapseAllReachedLanes`): every reached lifecycle lane
  *   collapses — used for terminal COMPLETE repos chrome so PR is not left as
  *   a permanent expanded strip (`docs/harness-design-system.md` §4.6).
@@ -253,6 +256,8 @@ export function planLifecycleChipPresentation(
     readonly collapseEarlierLanes: boolean
     readonly focusLane: LifecyclePipelineLaneId | null
     readonly expandedEarlierLanes: ReadonlySet<LifecyclePipelineLaneId>
+    /** Work Item state on Kanban cards, which fold completed publication. */
+    readonly boardState?: string
     /**
      * Collapse every reached lifecycle lane (BUILD / REVIEW / PR|MR) as
      * expandable journey-style summaries. Used for terminal COMPLETE work
@@ -272,10 +277,27 @@ export function planLifecycleChipPresentation(
     return [{ kind: "full-list", chips: labels }]
   }
 
+  const { boardState } = options
+  const currentPhase =
+    boardState !== undefined && lifecycleLaneForState(boardState) === null
+      ? latestMappedLifecyclePhase(labels)
+      : boardState
+  const foldPublicationIntoBuild =
+    !collapseAll &&
+    options.focusLane === "pr" &&
+    currentPhase !== undefined &&
+    PR_PHASES.has(currentPhase) &&
+    !PR_PUBLICATION_PHASES.has(currentPhase)
+
   const byLane = new Map<LifecyclePipelineLaneId, LifecycleLabelChip[]>()
   const ungrouped: LifecycleLabelChip[] = []
   for (const label of labels) {
-    const lane = lifecycleLaneForPhase(label.phase)
+    const lane =
+      foldPublicationIntoBuild &&
+      label.status === "SUCCEEDED" &&
+      PR_PUBLICATION_PHASES.has(label.phase)
+        ? "build"
+        : lifecycleLaneForPhase(label.phase)
     if (lane === null) {
       ungrouped.push(label)
       continue
@@ -336,7 +358,7 @@ export function planLifecycleChipPresentation(
     blocks.push(collapsedLaneBlock(earlier, chips))
   }
 
-  // Focus-lane chips always expanded. Also surface any later-lane chips (and
+  // Remaining focus-lane chips stay expanded. Also surface later-lane chips (and
   // ungrouped phases) so a focus that lags retained history never drops steps.
   const focusIndex = LIFECYCLE_PIPELINE_LANE_ORDER.indexOf(focusLane)
   const laterChips: LifecycleLabelChip[] = []
