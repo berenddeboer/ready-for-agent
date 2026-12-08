@@ -229,6 +229,12 @@ export const parsePromptReply = (
       preceding.push(text)
       continue
     }
+    if (
+      message.finish === "content-filter" &&
+      isStructuredError(message.error)
+    ) {
+      return { kind: "error", error: message.error }
+    }
     // A later assistant step supersedes the failed attempt. If it never
     // reaches a valid stop, only a new failure can supply a diagnostic.
     unrecoveredError = undefined

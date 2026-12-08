@@ -110,6 +110,24 @@ export const promptReplyCases = [
     },
   },
   {
+    name: "unrecovered provider content filter with a distinct finish reason",
+    messages: [
+      {
+        ...failed,
+        finish: "content-filter",
+        error: {
+          type: "provider.content-filter",
+          message: "Provider blocked the response",
+        },
+      },
+      { ...idle, outcome: "failed" },
+    ],
+    expected: {
+      _tag: "AgentBackendExitError",
+      message: "Provider blocked the response",
+    },
+  },
+  {
     name: "unrelated success after a new user message",
     messages: [failed, { type: "user", id: "msg_unrelated" }, terminal, idle],
     expected: transportFailure,
@@ -140,5 +158,13 @@ export const promptReplyCases = [
       assistantText: marker,
       precedingAssistantText: "Checking the failure.",
     },
+  },
+  {
+    name: "unrecovered error finish without a diagnostic",
+    messages: [
+      { ...failed, error: undefined },
+      { ...idle, outcome: "failed" },
+    ],
+    expected: { _tag: "AgentBackendMalformedOutputError" },
   },
 ]
