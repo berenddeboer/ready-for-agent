@@ -81,8 +81,6 @@ The supported baseline is OpenCode **2.4.6**, recorded as
 `OPENCODE_V2_BASELINE` in `mise.toml`. It is an env pin, not a mise tool
 pin, so entering the repo does not switch the operator binary.
 
-The original pin, 2.0.32, reproduced the BER-31 `--server` ordering
-incident and was the current `@opencode/cli` stable release at the time.
 Required PR and main jobs install the exact pinned version
 and fail if the resolved binary is missing, the probe fails, the major is
 not 2, or the version is not the pin. The installed version and the tested
@@ -95,95 +93,22 @@ means upstream changed a command, flag, or contract. It is not a required
 pull-request check, and it is not a license to point required jobs at
 latest.
 
-Drift coverage probes a version that is not yet in the `--server`
-placement evidence table instead of refusing before it runs. The three
-placement cases keep the same oracle; an unrecorded version that reaches
-the no-inference boundary passes and logs `unprobed <version>`, and one
-that rejects `--server` again fails as upstream drift. Required coverage
-stays fail-closed: 2.0.32 must reject, and an unrecorded version throws
-`Refusing to guess a cutoff`. Record a successful drift probe's resolved version in
-`scripts/opencode-server-placement.ts` before it counts as an accepting
-contract version.
-
 The Nx target is uncached, and CI passes `--skip-nx-cache`. The external
 binary version is not an Nx input, so a cached pass from another CLI must
 not hide drift. The scheduled job executes the probes.
 
 To move the pin, only after this suite passes on the candidate version:
 
-1. Record the candidate's placement evidence and change
-   `OPENCODE_V2_BASELINE` in `mise.toml`.
+1. Change `OPENCODE_V2_BASELINE` in `mise.toml`.
 2. Run `bash scripts/install-opencode-v2.sh baseline` and the Nx target.
 3. Confirm the log shows that version as both the pin and the resolved
    binary.
 
-## Historical `--server` placement
+## `--server` placement
 
-Production still places `--server` where **2.0.32** accepts it:
-after `run`, after `api`, and after `session export`. That version rejects the
-flag before those commands (`Unrecognized flag: --server`). BER-31 is that
-ordering bug. The suite retains the exact rejection checks for 2.0.32.
-
-Drift run
-[41303873900](https://github.com/berenddeboer/ready-for-agent/actions/runs/41303873900)
-showed OpenCode **2.2.5** accepts those three placements and reaches the
-no-inference boundary. A local real-binary probe on 2026-11-10 showed
-OpenCode **2.2.6** does the same. That probe installed 2.2.6 the way CI
-does: `bash scripts/install-opencode-v2.sh latest` resolved npm latest to
-2.2.6 and ran the official installer with `--version 2.2.6
---no-modify-path`, into an isolated `HOME` so the operator binary and
-service were not changed. The contract gate parsed that binary as `2.2.6`.
-The three production placement cases in `test/v2-cli-contract.spec.ts` then
-ran with `OPENCODE_CONTRACT_MODE=latest` and that binary first on `PATH`.
-All three passed the existing oracles, not a new success condition:
-
-- `--server` before `run` logged `server-before-run accepted` with argv
-  `--server <isolated-url> run --auto --format json -m
-  ready-for-agent-contract/no-such-model#high Contract probe`, exact
-  `Model unavailable`, the session on that server, and the prompt stored
-  once.
-- `--server` before `api` logged `server-before-api accepted`. Every `api`
-  call placed `--server` before `api`. Export stayed in production order
-  (`session export --server <url>`). The case proved the isolated session,
-  worktree, stored command, and a valid export with no command result.
-- `--server` before `export` logged `server-before-export accepted`. `api`
-  kept production order. Export used `session --server <url> export` and
-  the same stored-command/export proof.
-
-That same installed binary then passed `bunx nx run opencode:cli-contract`
-with `OPENCODE_CONTRACT_MODE=latest`: 14 pass, 0 skip, 0 fail, including
-interactive-resume.
-
-Drift run
-[42478079669](https://github.com/berenddeboer/ready-for-agent/actions/runs/42478079669)
-installed 2.2.6 but threw before those cases probed the binary. It is not
-this evidence. A direct 2.2.0 parser probe also got past flag rejection,
-but it only reported an unreachable server. That is not proof of an
-isolated server, worktree, or stored session, so 2.2.0 is not an accepting
-contract version and not a cutoff. The suite does not use a semver
-comparison. Recorded accepting versions must prove acceptance.
-
-A local real-binary probe on 2026-11-11 did the same for OpenCode
-**2.2.7**, which was npm latest after the 2026-11-10 probe. The three
-production placement cases again reached the no-inference boundary, and
-the same binary passed `bunx nx run opencode:cli-contract` with
-`OPENCODE_CONTRACT_MODE=latest`: 14 pass, 0 skip, 0 fail. Drift run
-[42825652031](https://github.com/berenddeboer/ready-for-agent/actions/runs/42825652031)
-installed 2.2.7 but threw before probing because that version was not yet
-recorded. It is not this evidence.
-
-On 2026-12-09 (NZDT), an isolated install with
-`scripts/install-opencode-v2.sh latest` resolved
-OpenCode **2.4.6**. All three placement cases passed the same
-no-inference checks. The prompt-scoped reply fixture recognizes both the
-older `<shell>` notice and the `<background-result kind="shell">` notice
-used by 2.4.6, and verifies that the background reply remains in history.
-
-Drift coverage no longer throws before probing an unrecorded version. It
-runs the same placement cases and logs `unprobed <version>` on acceptance;
-a rejection is reported as upstream drift. Required coverage still fails
-closed for an unlisted version, so the table stays the record of proven
-acceptance rather than a semver cutoff.
+Production places `--server` after `run`, `api`, or `session export`.
+Both baseline and drift coverage also exercise the three earlier placements
+against the resolved binary.
 
 An accepted placement proves the explicit isolated server URL was used, the
 session is on that server in the worktree, and the turn reached the same
@@ -263,15 +188,14 @@ retrying Implement. OpenCode v2 interrupts by session, so concurrent use of
 that same session by another OpenCode client during Implement or Reset is
 not covered.
 
-For BER-57, OpenCode 2.0.32, 2.2.7, and 2.3.2 preserve user, assistant, and
-synthetic messages in projection order in `session export`. Assistant
+`session export` preserves user, assistant, and synthetic messages in
+projection order. Assistant
 messages carry a `finish` reason; tool steps precede the terminal answer.
 A synthetic background notice can start another reply before an `idle`
 message is recorded, so idle alone is not sufficient. CLI stdout exposes
-assistant message IDs but not the submitting user message ID. 2.0.32 can
-reconcile the terminal text without emitting its `step_finish`; newer
-OpenCode can wait for a job and emit both the requested and background
-replies. Read the first settled answer after the exact stored prompt, not
+assistant message IDs but not the submitting user message ID. OpenCode can
+emit both the requested and background replies. Read the first settled
+answer after the exact stored prompt, not
 the latest reply or a timestamp window. Export is read-only; the harness
 does not stop the CLI early or cancel jobs to collect an outcome.
 

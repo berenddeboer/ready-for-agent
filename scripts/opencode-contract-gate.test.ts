@@ -8,10 +8,6 @@ import {
   readOpenCodeBaseline,
 } from "./opencode-contract-gate.ts"
 import {
-  HISTORICAL_REJECTING_VERSION,
-  serverPlacementCapability,
-} from "./opencode-server-placement.ts"
-import {
   EXPECTED_OPENCODE_CLI_CONTRACT_CASES,
   parseSuiteCounts,
   redactContractText,
@@ -231,49 +227,5 @@ describe("OpenCode contract version gate", () => {
     expect(result.stdout).toContain(
       `[opencode-install] mode=baseline version=${BASELINE}`,
     )
-  })
-})
-
-describe("OpenCode --server placement capability", () => {
-  it("requires rejection on the original baseline", () => {
-    expect(
-      serverPlacementCapability({ version: HISTORICAL_REJECTING_VERSION }),
-    ).toEqual({ kind: "historical-rejection" })
-  })
-
-  it("permits only evidenced accepting versions, not a semver cutoff", () => {
-    for (const version of ["2.2.5", "2.2.6", "2.2.7", "2.4.6"]) {
-      expect(serverPlacementCapability({ version })).toEqual({
-        kind: "evidenced-acceptance",
-        version,
-      })
-    }
-    for (const version of [
-      "2.0.33",
-      "2.1.0",
-      "2.2.0",
-      "2.2.4",
-      "2.2.8",
-      "2.3.0",
-    ]) {
-      expect(() => serverPlacementCapability({ version })).toThrow(
-        /Refusing to guess a cutoff/,
-      )
-    }
-  })
-
-  it("probes an unrecorded version in drift mode instead of guessing", () => {
-    expect(
-      serverPlacementCapability({
-        version: "2.2.8",
-        mode: "latest",
-      }),
-    ).toEqual({ kind: "unprobed-acceptance", version: "2.2.8" })
-    expect(() =>
-      serverPlacementCapability({
-        version: "2.2.8",
-        mode: "baseline",
-      }),
-    ).toThrow(/Refusing to guess a cutoff/)
   })
 })
