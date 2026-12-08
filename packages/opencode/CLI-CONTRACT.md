@@ -108,7 +108,8 @@ To move the pin, only after this suite passes on the candidate version:
 
 Production places `--server` after `run`, `api`, or `session export`.
 Both baseline and drift coverage also exercise the three earlier placements
-against the resolved binary.
+against the resolved binary. The original rejection on 2.0.32 is recorded
+in Git history.
 
 An accepted placement proves the explicit isolated server URL was used, the
 session is on that server in the worktree, and the turn reached the same
@@ -128,7 +129,7 @@ the parser misses fails the case instead of being treated as compatibility.
 | `opencode --version` | `Opencode.inspect` (`assertOpenCodeV2`) | isolated env | version discovery | V2 stdout from the production spawn; inspect continues |
 | model catalog, Keymaxxer off | `Opencode.inspect` | `api --standalone get /api/model`, worktree cwd; if empty before plugin settlement (2.4.x), starts a temporary private `serve` and polls `api --server <url> --header x-opencode-directory:<cwd> get /api/model` until settled | default catalog | parsed models; CLI JSON `location.directory` is the cwd |
 | model catalog, owned server | `Opencode.inspect` with `dedicatedServer` | `api --server` after `api`, directory header, quoting-sensitive path; retries while empty until location settlement | explicit catalog | CLI JSON location equals the worktree; header is honored |
-| `run` start | `AgentBackend.startTurn` | `--auto`, `--format json`, `model#thinking`, positional prompt tokens; default discovery and `--server` | start turn | exact `Model unavailable` JSON error; session stores the prompt once; no argument diagnostic. OpenCode 2.0.32 duplicates text after `--`, so production must not emit that separator. Exact prompt equality fails if it is reintroduced |
+| `run` start | `AgentBackend.startTurn` | `--auto`, `--format json`, `model#thinking`, positional prompt tokens without a `--` separator; default discovery and `--server` | start turn | exact `Model unavailable` JSON error; session stores the exact prompt once; no argument diagnostic |
 | `run` Implement start/resume | tracked `AgentBackend.startTurn` / `continueTurn` | `--session` with a fresh, invocation-owned ID or the existing ID; `--server` pins the configured or discovered server | plain prompt interrupt | the CLI creates and uses the fresh ID even before emitting a JSON session ID; resume reuses the same ID and history |
 | `run` Implement with service disabled | tracked plain prompts without a shared service | `run --standalone` in the CLI invocation boundary | plain prompt interrupt | persist the exact boundary before inference; only confirm once cleanup is verified and the private provider request is cancelled; no shared service is contacted |
 | `run` resume | `AgentBackend.continueTurn` | `--session`, null thinking omits `#variant`; both connection modes | resume turn | same session; variant absent; exact model diagnostic |
@@ -153,9 +154,9 @@ the parser misses fails the case instead of being treated as compatibility.
 | `service status` | `readOpenCodeServiceStatus` | isolated stopped service; isolated registration of the ephemeral server | service discovery | exact `stopped` text, then the ephemeral URL; does not print the operator URL |
 | jump model pin | `interactiveResumeCommand` + `startInteractiveResume` | `POST .../model` `--data`, directory header, quoting-sensitive path | `apps/ready-for-agent/src/interactive-resume-v2-contract.test.ts` jump pin | pin exits 0; session model matches. Same Nx target as this package |
 | jump TUI | same launcher, and `writeJumpLauncherScript` for the tmux script | `opencode <dir> --session <id> --auto`, quoting-sensitive path | same app contract file, jump TUI | both the direct launcher and the tmux script are still running after startup, with no launcher-failure text; a quick nonzero exit fails the case; pinned model remains after the script |
-| BER-31 `--server` before `run` | production `startTurn`, spawner moves the flag | explicit server | run placement | pin: exact `Unrecognized flag: --server in command opencode run`. 2.2.5, 2.2.6, and 2.2.7: exact `Model unavailable`, session on the isolated server, prompt stored once |
-| `--server` before `api` | production command turn, spawner moves only `api` | explicit server | api placement | pin: exact unrecognized-flag diagnostic. 2.2.5, 2.2.6, and 2.2.7: isolated session, worktree, stored command, production export order, valid export with no command result |
-| `--server` before `export` | production command turn, spawner moves only `export` | explicit server | export placement | pin: exact `Unrecognized flag: --server in command opencode session`. 2.2.5, 2.2.6, and 2.2.7: `api` keeps production order; export uses the moved flag and the same stored-command/export proof |
+| `--server` before `run` | production `startTurn`, spawner moves the flag | explicit server | run placement | exact `Model unavailable`; session on the isolated server in the worktree; prompt stored once |
+| `--server` before `api` | production command turn, spawner moves only `api` | explicit server | api placement | session on the isolated server in the worktree; command stored once; production export order; valid export with no command result |
+| `--server` before `export` | production command turn, spawner moves only `export` | explicit server | export placement | session on the isolated server in the worktree; command stored once; production `api` order; valid export with no command result |
 | removed `--dir`, `--variant`, `--command` | production `startTurn`, spawner inserts the flag | explicit server | obsolete flag mutations | exact unrecognized-flag diagnostic. Independent of placement, so one changed flag does not hide the others |
 | former `models --verbose` | production `inspect`, spawner replaces the catalog argv | explicit server | verbose mutation | exact `Unrecognized flag: --verbose in command opencode models` |
 

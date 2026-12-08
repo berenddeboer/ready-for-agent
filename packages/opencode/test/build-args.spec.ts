@@ -28,7 +28,7 @@ const messageFromArgs = (args: ReadonlyArray<string>): string =>
 const obsoleteFlags = ["--dir", "--variant", "--command"]
 
 describe("withOpenCodeServer", () => {
-  it("places --server where OpenCode 2.0.32 accepts it", () => {
+  it("places --server after run, api, or session export", () => {
     expect(
       withOpenCodeServer(["run", "--auto"], "http://127.0.0.1:4096"),
     ).toEqual(["run", "--server", "http://127.0.0.1:4096", "--auto"])
