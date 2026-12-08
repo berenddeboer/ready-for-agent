@@ -1,4 +1,5 @@
 import { normalizeCommandName } from "./parse-command-task-result.js"
+import type { OpenCodeStructuredError } from "./parse-error-classification.js"
 
 const taskResultFromOutput = (output: string): string | undefined => {
   const match = /<task_result>\s*([\s\S]*?)\s*<\/task_result>/i.exec(output)
@@ -141,14 +142,22 @@ export const parseCreatedSessionId = (stdout: string): string | undefined => {
   return data.id
 }
 
+const isStructuredError = (error: unknown): error is OpenCodeStructuredError =>
+  isRecord(error) &&
+  typeof error.type === "string" &&
+  typeof error.message === "string"
+
 /**
  * The export lists messages in projection order (not by message ID or time).
  * For queued submission the API accepts the user message ID. `run` does not
  * expose it, so use the unique prompt we sent on stdin. Tool steps can precede
  * the final answer; OpenCode also continues steps cut short by an output
- * limit. Keep these earlier steps separate so even an empty final answer
- * cannot make an earlier line look final. A separate background reply can
- * follow the terminal step even without an idle boundary in between.
+ * limit or that failed with a provider error. Keep these earlier steps
+ * separate so even an empty final answer cannot make an earlier line look
+ * final. OpenCode records failed idle before starting a separate execution.
+ * Synthetic notices can also arrive within the current execution, including
+ * before a recovered step. After a successful stop, another reply can follow
+ * without an idle boundary in between.
  */
 export const parsePromptReply = (
   input: {
@@ -159,7 +168,14 @@ export const parsePromptReply = (
     | { readonly submittedMessageId: string }
   ),
 ):
-  | { readonly assistantText: string; readonly precedingAssistantText: string }
+  | {
+      readonly kind: "reply"
+      readonly reply: {
+        readonly assistantText: string
+        readonly precedingAssistantText: string
+      }
+    }
+  | { readonly kind: "error"; readonly error: OpenCodeStructuredError }
   | undefined => {
   let parsed = input.transcript
   if (typeof parsed === "string") {
@@ -191,14 +207,37 @@ export const parsePromptReply = (
     return undefined
   }
   const preceding: string[] = []
+  let unrecoveredError: OpenCodeStructuredError | undefined
   for (const message of messages.slice(start + 1)) {
-    if (message.type === "user" || message.type === "idle") break
+    if (message.type === "user") break
+    if (message.type === "idle") {
+      if (isStructuredError(message.error)) {
+        return { kind: "error", error: message.error }
+      }
+      break
+    }
     if (message.type !== "assistant") continue
     if (!isRecord(message.time) || typeof message.time.completed !== "number") {
       return undefined
     }
     if (!Array.isArray(message.content)) return undefined
     const text = textFromContent(message.content)
+    if (message.finish === "error") {
+      const error = message.error
+      if (error !== undefined && !isStructuredError(error)) return undefined
+      unrecoveredError = error
+      preceding.push(text)
+      continue
+    }
+    if (
+      message.finish === "content-filter" &&
+      isStructuredError(message.error)
+    ) {
+      return { kind: "error", error: message.error }
+    }
+    // A later assistant step supersedes the failed attempt. If it never
+    // reaches a valid stop, only a new failure can supply a diagnostic.
+    unrecoveredError = undefined
     // Some providers report "stop" even on steps with local tool calls.
     if (
       message.finish === "tool-calls" ||
@@ -213,9 +252,17 @@ export const parsePromptReply = (
       continue
     }
     if (message.finish !== "stop") return undefined
-    return { assistantText: text, precedingAssistantText: preceding.join("\n") }
+    return {
+      kind: "reply",
+      reply: {
+        assistantText: text,
+        precedingAssistantText: preceding.join("\n"),
+      },
+    }
   }
-  return undefined
+  return unrecoveredError === undefined
+    ? undefined
+    : { kind: "error", error: unrecoveredError }
 }
 
 /**

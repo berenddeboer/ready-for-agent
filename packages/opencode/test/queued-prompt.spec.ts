@@ -5,6 +5,7 @@ import {
   reconcileQueuedPrompt,
   runQueuedPrompt,
 } from "../src/lib/queued-prompt.js"
+import { promptReplyCases } from "./prompt-reply-fixture.js"
 import { expect, spyOn, test } from "bun:test"
 
 test.each([
@@ -81,7 +82,10 @@ test.each([
   },
 )
 
-const queuedResumeFixture = (waitStatus = 204) => {
+const queuedResumeFixture = (
+  waitStatus = 204,
+  settledMessages?: ReadonlyArray<unknown>,
+) => {
   const sessionId = "ses_resume_wait"
   const requests: string[] = []
   const waitStarted = Promise.withResolvers<void>()
@@ -129,7 +133,7 @@ const queuedResumeFixture = (waitStatus = 204) => {
             messages: [
               { id: promptId, type: "user", time },
               ...(finished
-                ? [
+                ? (settledMessages ?? [
                     {
                       type: "assistant",
                       finish: "stop",
@@ -137,7 +141,7 @@ const queuedResumeFixture = (waitStatus = 204) => {
                       content: [{ type: "text", text: "Resumed successfully" }],
                     },
                     { type: "idle", time },
-                  ]
+                  ])
                 : []),
             ],
           },
@@ -169,6 +173,23 @@ const queuedResumeFixture = (waitStatus = 204) => {
     },
   }
 }
+
+test.each(promptReplyCases)(
+  "scopes queued HTTP output: $name",
+  async ({ messages, expected }) => {
+    const fixture = queuedResumeFixture(204, messages)
+    try {
+      fixture.finish()
+      const outcome = await Effect.runPromise(fixture.run.pipe(Effect.result))
+      expect(fixture.requests).toEqual(["model", "prompt", "wait", "export"])
+      expect(outcome).toMatchObject(
+        "_tag" in expected ? { failure: expected } : { success: expected },
+      )
+    } finally {
+      await fixture.close()
+    }
+  },
+)
 
 test("reattaches after a wait transport error without resubmitting or interrupting", async () => {
   const fixture = queuedResumeFixture()

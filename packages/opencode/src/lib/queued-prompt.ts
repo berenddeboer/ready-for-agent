@@ -2,7 +2,6 @@ import { ClientError, OpenCode } from "@opencode/client"
 import { Cause, Duration, Effect, Exit, Option, Schedule } from "effect"
 import {
   AgentBackendConfigError,
-  AgentBackendExitError,
   AgentBackendMalformedOutputError,
   AgentBackendTimeoutError,
   type AttachedImplementStop,
@@ -13,10 +12,7 @@ import {
   splitOpenCodeModelReference,
 } from "./build-args.js"
 import { parsePromptReply } from "./parse-command-transcript.js"
-import {
-  parseErrorClassificationFromLine,
-  parseProviderRetryAtFromLine,
-} from "./parse-error-classification.js"
+import { openCodePromptExitError } from "./parse-error-classification.js"
 
 type Client = ReturnType<typeof OpenCode.make>
 
@@ -130,12 +126,14 @@ export const reconcileQueuedPrompt = (
     // Idle describes the session's busy period; it can be interrupted after
     // this prompt's terminal reply was already recorded.
     if (boundary !== undefined) {
-      const reply = parsePromptReply({
+      const outcome = parsePromptReply({
         transcript: history,
         sessionId: sessionID,
         submittedMessageId: promptId,
       })
-      if (reply?.assistantText) return { sessionId: sessionID, ...reply }
+      if (outcome?.kind === "reply" && outcome.reply.assistantText) {
+        return { sessionId: sessionID, ...outcome.reply }
+      }
     }
     // Idle settles the busy period, including any earlier delivered prompt.
     // Only reply attribution is limited by the next user message.
@@ -224,7 +222,7 @@ export const runQueuedPrompt = (input: {
       const transcript = api("read session history", (signal) =>
         client.session.export({ sessionID }, { signal }),
       )
-      const readReply = (history: Transcript) =>
+      const readOutcome = (history: Transcript) =>
         parsePromptReply({
           transcript: history,
           sessionId: sessionID,
@@ -378,13 +376,15 @@ export const runQueuedPrompt = (input: {
           (Option.isSome(original) &&
             original.value instanceof AgentBackendTimeoutError)
         yield* stop(allowInterrupt).pipe(
-          Effect.flatMap((history) =>
-            track?.replyReady !== undefined &&
-            history !== undefined &&
-            readReply(history)?.assistantText
+          Effect.flatMap((history) => {
+            if (track?.replyReady === undefined || history === undefined) {
+              return clear
+            }
+            const outcome = readOutcome(history)
+            return outcome?.kind === "reply" && outcome.reply.assistantText
               ? Effect.void
-              : clear,
-          ),
+              : clear
+          }),
           Effect.mapError((cleanupError) => {
             if (Option.isNone(original)) return cleanupError
             const message =
@@ -398,31 +398,28 @@ export const runQueuedPrompt = (input: {
         return yield* Effect.failCause(finished.cause)
       }
       const history = finished.value
-      const reply = readReply(history)
+      const outcome = readOutcome(history)
       const steps = stepsAfterPrompt(history, id)
       if (steps === undefined) yield* stop(false)
-      if (reply?.assistantText && track?.replyReady !== undefined) {
+      if (
+        outcome?.kind === "reply" &&
+        outcome.reply.assistantText &&
+        track?.replyReady !== undefined
+      ) {
         track.replyReady(pending)
       } else {
         yield* clear
       }
-      if (reply !== undefined) return { sessionId: sessionID, ...reply }
-      for (const step of steps ?? []) {
-        if (step.type === "user") break
-        if (step.type !== "assistant" && step.type !== "idle") continue
-        if (step.error) {
-          const line = JSON.stringify({ type: "error", error: step.error })
-          return yield* AgentBackendExitError.new({
-            exitCode: 1,
-            cwd: input.cwd,
-            sessionId: sessionID,
-            model: input.model,
-            message: step.error.message,
-            classification: parseErrorClassificationFromLine(line),
-            retryAt: parseProviderRetryAtFromLine(line),
-          })
-        }
-        if (step.type === "idle") break
+      if (outcome?.kind === "reply") {
+        return { sessionId: sessionID, ...outcome.reply }
+      }
+      if (outcome?.kind === "error") {
+        return yield* openCodePromptExitError({
+          error: outcome.error,
+          cwd: input.cwd,
+          sessionId: sessionID,
+          model: input.model,
+        })
       }
       return yield* new AgentBackendMalformedOutputError({
         cwd: input.cwd,
