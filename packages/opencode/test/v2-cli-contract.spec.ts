@@ -508,7 +508,7 @@ const openFixture = async (): Promise<Fixture> => {
         }
         if (
           (content?.includes("<shell") ||
-            content?.includes('<background-result kind=\\"shell\\"')) &&
+            content?.includes("<background-result")) &&
           content.includes(BACKGROUND_OUTPUT)
         ) {
           return chatReply({ content: BACKGROUND_REPLY })

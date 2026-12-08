@@ -172,7 +172,8 @@ the same binary passed `bunx nx run opencode:cli-contract` with
 installed 2.2.7 but threw before probing because that version was not yet
 recorded. It is not this evidence.
 
-An isolated install with `scripts/install-opencode-v2.sh latest` resolved
+On 2026-12-09 (NZDT), an isolated install with
+`scripts/install-opencode-v2.sh latest` resolved
 OpenCode **2.4.6**. All three placement cases passed the same
 no-inference checks. The prompt-scoped reply fixture recognizes both the
 older `<shell>` notice and the `<background-result kind="shell">` notice

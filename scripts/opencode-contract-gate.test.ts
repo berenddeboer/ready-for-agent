@@ -7,7 +7,10 @@ import {
   gateOpenCodeContract,
   readOpenCodeBaseline,
 } from "./opencode-contract-gate.ts"
-import { serverPlacementCapability } from "./opencode-server-placement.ts"
+import {
+  HISTORICAL_REJECTING_VERSION,
+  serverPlacementCapability,
+} from "./opencode-server-placement.ts"
 import {
   EXPECTED_OPENCODE_CLI_CONTRACT_CASES,
   parseSuiteCounts,
@@ -232,10 +235,10 @@ describe("OpenCode contract version gate", () => {
 })
 
 describe("OpenCode --server placement capability", () => {
-  it("requires historical rejection on OpenCode 2.0.32", () => {
-    expect(serverPlacementCapability({ version: "2.0.32" })).toEqual({
-      kind: "historical-rejection",
-    })
+  it("requires rejection on the original baseline", () => {
+    expect(
+      serverPlacementCapability({ version: HISTORICAL_REJECTING_VERSION }),
+    ).toEqual({ kind: "historical-rejection" })
   })
 
   it("permits only evidenced accepting versions, not a semver cutoff", () => {

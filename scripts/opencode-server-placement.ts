@@ -1,8 +1,8 @@
 /**
  * Historical `--server` placement versus evidenced acceptance.
  *
- * OpenCode 2.0.32, the original baseline, rejects `--server` before `run`, `api`,
- * and `session export` (BER-31). Drift run 41303873900 showed 2.2.5 accepts
+ * OpenCode 2.0.32, the original baseline, rejects `--server` before `run`,
+ * `api`, and `session export` (BER-31). Drift run 41303873900 showed 2.2.5 accepts
  * those placements and reaches the no-inference boundary. Local real-binary
  * probes on 2026-11-10 and 2026-11-11 showed the same acceptance for 2.2.6
  * and 2.2.7, installing each as npm latest the way the drift workflow does.
@@ -16,6 +16,8 @@
  * the same no-inference boundary, and a rejection is upstream drift. A drift
  * pass is not evidence for the table until its version is recorded here.
  */
+
+export const HISTORICAL_REJECTING_VERSION = "2.0.32"
 
 /** Real-binary evidence that these placements reach the contract boundary. */
 export const EVIDENCED_ACCEPTED_SERVER_PLACEMENT_VERSIONS = [
@@ -44,7 +46,7 @@ export const SERVER_PLACEMENT_EVIDENCE: {
   "2.2.7":
     "local real-binary probe 2026-11-11: npm latest was 2.2.7; production placement cases reached the no-inference boundary (packages/opencode/CLI-CONTRACT.md)",
   "2.4.6":
-    "local real-binary probe: scripts/install-opencode-v2.sh latest installed 2.4.6; all three placement cases reached the no-inference boundary (packages/opencode/CLI-CONTRACT.md)",
+    "local real-binary probe 2026-12-09 (NZDT): scripts/install-opencode-v2.sh latest installed 2.4.6; all three placement cases reached the no-inference boundary (packages/opencode/CLI-CONTRACT.md)",
 }
 
 export type OpenCodeContractMode = "baseline" | "latest"
@@ -88,7 +90,7 @@ export const serverPlacementCapability = (input: {
   readonly version: string
   readonly mode?: OpenCodeContractMode
 }): ServerPlacementCapability => {
-  if (input.version === "2.0.32") {
+  if (input.version === HISTORICAL_REJECTING_VERSION) {
     return { kind: "historical-rejection" }
   }
   const accepted = evidencedAcceptedVersion(input.version)
@@ -102,6 +104,6 @@ export const serverPlacementCapability = (input: {
     return { kind: "unprobed-acceptance", version: input.version }
   }
   throw new Error(
-    `OpenCode ${input.version} has no evidenced --server placement capability. OpenCode 2.0.32 rejects --server before run, api, and session export. ${acceptanceRecords()}. Refusing to guess a cutoff.`,
+    `OpenCode ${input.version} has no evidenced --server placement capability. OpenCode ${HISTORICAL_REJECTING_VERSION} rejects --server before run, api, and session export. ${acceptanceRecords()}. Refusing to guess a cutoff.`,
   )
 }
