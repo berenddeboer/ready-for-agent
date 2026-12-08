@@ -148,8 +148,11 @@ Rules:
 - Expanding a summary keeps the summary buttons on the wrap row (▸ → ▾) and
   reveals that lane’s chips as a full-width strip beneath; other earlier
   lanes stay summaries until expanded.
-- **Current-focus-lane chips** are always fully listed after all earlier-lane
-  summary buttons (same wrap row when space allows).
+- **Current-focus-lane chips** are listed after all earlier-lane summary
+  buttons (same wrap row when space allows). Once the card advances past
+  publication, successful Commit and Create PR chips move into the Build
+  summary, including their durations. Publication chips that need attention
+  stay visible.
 - Do **not** auto-expand an earlier lane because a chip there failed or needs
   human; Attention and the status badge carry alarm. Optional later: tint a
   summary when any chip in that lane is non-success.
@@ -163,7 +166,7 @@ GitHub status-checks phase counts as PR.
 ### Out of scope (v1)
 
 - Persisted expand state, hover-only expand, or wall-clock span durations.
-- Hiding in-lane chips (succeeded steps in the focus lane stay visible).
+- Hiding other in-lane chips.
 
 ## Responsive Behavior
 

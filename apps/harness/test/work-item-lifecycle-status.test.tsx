@@ -186,7 +186,7 @@ describe("WorkItemLifecycleStatus", () => {
     expect(renderWaitingCard(30_000)).toBe(html)
   })
 
-  test("renders Addressing status check findings while investigating", () => {
+  test("keeps PR checks and the PR link visible while publication successes are in Build history", async () => {
     const investigating = {
       ...waitingForGitHubWorkItem,
       state: "INVESTIGATE_PR_STATUS_CHECKS",
@@ -198,6 +198,30 @@ describe("WorkItemLifecycleStatus", () => {
       hasActiveStepRun: true,
       lifecycleLabels: [
         {
+          phase: "IMPLEMENT",
+          label: "Build: Succeeded",
+          status: "SUCCEEDED",
+          durationMs: 10_000,
+        },
+        {
+          phase: "REVIEW",
+          label: "Review: Succeeded",
+          status: "SUCCEEDED",
+          durationMs: 20_000,
+        },
+        {
+          phase: "COMMIT",
+          label: "Commit: Succeeded",
+          status: "SUCCEEDED",
+          durationMs: 23_000,
+        },
+        {
+          phase: "CREATE_PR",
+          label: "Create pr: Succeeded",
+          status: "SUCCEEDED",
+          durationMs: 21_000,
+        },
+        {
           phase: "GITHUB_STATUS_CHECKS",
           label: "Addressing status check findings: Running",
           status: "RUNNING",
@@ -205,15 +229,59 @@ describe("WorkItemLifecycleStatus", () => {
         },
       ],
     } satisfies WorkItem
-    const html = renderToStaticMarkup(
-      <QueryClientProvider client={new QueryClient()}>
-        <WorkItemLifecycleStatus workItem={investigating} compact />
-      </QueryClientProvider>,
-    )
+    const pullRequestUrl = "https://github.com/acme/widgets/pull/42"
 
-    expect(html).toContain("Addressing status check findings: Running")
-    expect(html).not.toContain("Status checks")
-    expect(html).not.toContain(">Retry<")
+    await renderInDom(
+      <QueryClientProvider client={new QueryClient()}>
+        <WorkItemLifecycleStatus
+          workItem={investigating}
+          compact
+          collapseEarlierLanes
+          pullRequestUrl={pullRequestUrl}
+        />
+      </QueryClientProvider>,
+      (card) => {
+        const summaries = [...card.querySelectorAll("button")].filter(
+          (button) => button.hasAttribute("aria-expanded"),
+        )
+        const [build, review] = summaries
+        expect(summaries.map((button) => button.textContent)).toEqual([
+          "▸Build· 54s",
+          "▸Review· 20s",
+        ])
+        expect(build?.getAttribute("aria-expanded")).toBe("false")
+        expect(card.textContent).not.toContain("Commit: Succeeded")
+        expect(card.textContent).not.toContain("Create pr: Succeeded")
+        expect(card.textContent).not.toContain("Status checks")
+        expect(card.textContent).not.toContain("Retry")
+        expect(
+          card.querySelector('[aria-label="Current lifecycle steps"]')
+            ?.textContent,
+        ).toContain("Addressing status check findings: Running")
+        expect(
+          card
+            .querySelector('a[aria-label="Open pull request #42"]')
+            ?.getAttribute("href"),
+        ).toBe(pullRequestUrl)
+
+        flushSync(() => build?.click())
+
+        expect(build?.getAttribute("aria-expanded")).toBe("true")
+        expect(build?.textContent).toBe("▾Build· 54s")
+        expect(review?.getAttribute("aria-expanded")).toBe("false")
+        expect(
+          [
+            ...card.querySelectorAll(
+              '[aria-label="Build lifecycle steps"] li [title]',
+            ),
+          ].map((chip) => chip.getAttribute("title")),
+        ).toEqual([
+          "Build: Succeeded · 10s",
+          "Commit: Succeeded · 23s",
+          "Create pr: Succeeded · 21s",
+        ])
+      },
+    )
   })
 
   test("shows an Explicit Work Item Execution Profile on Work Item detail", () => {
@@ -330,7 +398,7 @@ describe("WorkItemLifecycleStatus", () => {
       "TimeoutError TIMEOUT",
     ])
 
-    const warnings = await renderAndCollectConsoleErrors(tree)
+    const warnings = await renderInDom(tree)
     expect(warnings.join("\n")).not.toMatch(
       /Encountered two children with the same key/,
     )
@@ -539,8 +607,11 @@ const INSTALLED_GLOBAL_KEYS = [
   "IS_REACT_ACT_ENVIRONMENT",
 ] as const
 
-async function renderAndCollectConsoleErrors(
+async function renderInDom(
   tree: ReactNode,
+  inspect?: (
+    container: ReturnType<Window["document"]["createElement"]>,
+  ) => void,
 ): Promise<readonly string[]> {
   const previous = new Map<string, { had: boolean; value: unknown }>()
   const g = globalThis as unknown as Record<string, unknown>
@@ -571,6 +642,7 @@ async function renderAndCollectConsoleErrors(
     flushSync(() => {
       root.render(tree)
     })
+    inspect?.(container)
     return warnings
   } finally {
     flushSync(() => {
