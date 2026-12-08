@@ -483,6 +483,46 @@ export async function handleOperatorMcp(
   )
 
   server.registerTool(
+    "authorize-ci-gate-bypass",
+    {
+      description:
+        "Authorize one existing unfinished ordinary Work Item to cross its Closed Repository CI Gate for the active CI Failure Incident. Paused Work Items stay paused; PR checks and Merge Policy still apply. Use status to find the Work Item ID.",
+      outputSchema: operatorResults.authorizeCiGateBypass,
+      annotations: { ...write, destructiveHint: false },
+      inputSchema: z.strictObject({ workItemId }),
+    },
+    ({ workItemId }) =>
+      result(async () => {
+        const { authorizeWorkItemAsCiRepair: item } = await client.mutation({
+          authorizeWorkItemAsCiRepair: {
+            __args: { workItemId },
+            id: true,
+            status: true,
+            ciRepair: {
+              active: {
+                incident: { id: true },
+                authorizedAt: true,
+                sourceAction: true,
+              },
+            },
+          },
+        })
+        const active = item.ciRepair.active
+        return {
+          workItemId: item.id,
+          status: item.status,
+          activeAuthorization: active
+            ? {
+                incidentId: active.incident.id,
+                authorizedAt: active.authorizedAt,
+                sourceAction: active.sourceAction,
+              }
+            : null,
+        }
+      }),
+  )
+
+  server.registerTool(
     "cancel",
     {
       description:

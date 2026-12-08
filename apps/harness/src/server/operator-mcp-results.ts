@@ -1,6 +1,7 @@
 import { z } from "zod"
 import {
   enumAgentBackendPreviewKind,
+  enumCiRepairSourceAction,
   enumRepositoryCiGateStatus,
   enumRepositoryIntakeAction,
   enumWorkItemState,
@@ -172,6 +173,19 @@ export const operatorResults = {
     z.object({
       repositories: z.array(repository.extend({ ciGate })),
       workItems: z.array(status),
+    }),
+  ),
+  authorizeCiGateBypass: document(
+    z.object({
+      workItemId: string,
+      status: workItem.shape.status,
+      activeAuthorization: z
+        .object({
+          incidentId: string,
+          authorizedAt: string,
+          sourceAction: z.enum(enumCiRepairSourceAction),
+        })
+        .nullable(),
     }),
   ),
   cancel: document(

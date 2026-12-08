@@ -82,6 +82,33 @@ const runtime = ManagedRuntime.make(
     Layer.provideMerge(Layer.mock(LocalGit, {})),
   ),
 )
+const storeIssue = (repositoryId: string, issueNumber: number) =>
+  DbService.use((db) =>
+    db.storeIssue({
+      repositoryId,
+      issueNumber,
+      state: "OPEN",
+      title: `Issue ${issueNumber}`,
+      body: "",
+      url: `https://example.org/${issueNumber}`,
+      githubCreatedAt: new Date(),
+      issueAuthor: null,
+      parent: null,
+      parentPosition: null,
+      hasChildren: false,
+      blockedBy:
+        issueNumber === 2
+          ? [
+              {
+                issueNumber: 1,
+                nativeId: "1",
+                displayId: "1",
+                issueUrl: "https://example.org/1",
+              },
+            ]
+          : [],
+    }),
+  )
 const repo = await runtime.runPromise(
   Effect.gen(function* () {
     const db = yield* DbService
@@ -102,30 +129,7 @@ const repo = await runtime.runPromise(
       maxConcurrentWorkItems: 5,
     })
     for (const n of [1, 2, 3]) {
-      yield* db.storeIssue({
-        repositoryId: repo.id,
-        issueNumber: n,
-        state: "OPEN",
-        title: `Issue ${n}`,
-        body: "",
-        url: `https://example.org/${n}`,
-        githubCreatedAt: new Date(),
-        issueAuthor: null,
-        parent: null,
-        parentPosition: null,
-        hasChildren: false,
-        blockedBy:
-          n === 2
-            ? [
-                {
-                  issueNumber: 1,
-                  nativeId: "1",
-                  displayId: "1",
-                  issueUrl: "https://example.org/1",
-                },
-              ]
-            : [],
-      })
+      yield* storeIssue(repo.id, n)
     }
     return repo
   }),
@@ -187,13 +191,14 @@ const call = async (name: string, args: Record<string, unknown>) => {
 }
 const rejects = async (name: string, args: Record<string, unknown>) =>
   assert.equal((await client.callTool({ name, arguments: args })).isError, true)
-const expectCancelError = async (
+const expectToolError = async (
+  name: string,
   workItemId: string,
   code: string,
   message: RegExp,
 ) => {
   const response = await client.callTool({
-    name: "cancel",
+    name,
     arguments: { workItemId },
   })
   assert.equal(response.isError, true)
@@ -225,7 +230,9 @@ const runNext = (id: string) =>
 try {
   await client.connect(new StreamableHTTPClientTransport(endpoint))
   const { tools } = await client.listTools()
+  const authorize = "authorize-ci-gate-bypass"
   assert.deepEqual(tools.map((t) => t.name).sort(), [
+    authorize,
     "cancel",
     "cancel-subscription",
     "candidates",
@@ -245,6 +252,16 @@ try {
       .sort(),
     ["candidates", "list-subscriptions", "models", "status"],
   )
+  const authorizeTool = tools.find((tool) => tool.name === authorize)
+  assert.equal(authorizeTool?.annotations?.readOnlyHint, false)
+  assert.deepEqual(authorizeTool?.inputSchema.required, ["workItemId"])
+  assert.deepEqual(Object.keys(authorizeTool?.inputSchema.properties ?? {}), [
+    "workItemId",
+  ])
+  assert.equal(authorizeTool?.inputSchema.additionalProperties, false)
+  assert(authorizeTool?.outputSchema)
+  await rejects(authorize, {})
+  await rejects(authorize, { workItemId: "  " })
   const filter = {
     repository,
     destination: "routine",
@@ -543,8 +560,70 @@ try {
       }),
     }),
   ]).parse(closed.definitions)
+  await runtime.runPromise(storeIssue(repo.id, 4))
+  const held = await call("intake", { repository, issue: "4" })
+  assert.equal(held.outcome, "created")
+  const heldId = z.string().parse(held.workItemId)
+  const heldTarget = { workItemId: heldId }
+  const beforeAuthorization = await call("status", heldTarget)
+  z.tuple([z.object({ status: z.literal("WAITING_FOR_CI_REPAIR") })]).parse(
+    beforeAuthorization.workItems,
+  )
+  const authorizations = (workItemId: string) =>
+    runtime.runPromise(
+      DbService.use((db) => db.listCiRepairAuthorizations(workItemId)),
+    )
+  await expectToolError(
+    authorize,
+    heldId,
+    "CI_REPAIR_NOT_AVAILABLE",
+    /CI Failure Incident is active and Closed/,
+  )
+  assert.deepEqual(await call("status", heldTarget), beforeAuthorization)
+  assert.deepEqual(await authorizations(heldId), [])
+
+  const incidentId = "cfi-mcp-fixture"
+  await update(
+    "INSERT INTO ci_failure_incident (id,repository_id,status,opened_at,summary,created_at,updated_at) VALUES (?,?,'open',1,'Build failed',1,1)",
+    [incidentId, repo.id],
+  )
+  await rejects(authorize, { ...heldTarget, all: true })
+  assert.deepEqual(await authorizations(heldId), [])
+  const authorized = await call(authorize, heldTarget)
+  z.object({
+    workItemId: z.literal(heldId),
+    status: z.literal("QUEUED"),
+    activeAuthorization: z.object({
+      incidentId: z.literal(incidentId),
+      authorizedAt: z.iso.datetime(),
+      sourceAction: z.literal("AUTHORIZE_CI_GATE_BYPASS"),
+    }),
+  }).parse(authorized)
+  assert.deepEqual(await call(authorize, heldTarget), authorized)
+  assert.deepEqual(
+    (await authorizations(heldId)).map(({ incident }) => incident.id),
+    [incidentId],
+  )
+  assert.deepEqual(await authorizations(id), [])
+  const pausedTarget = { workItemId: id }
+  const beforePausedAuthorization = await call("status", pausedTarget)
+  await call(authorize, pausedTarget)
+  assert.deepEqual(
+    await call("status", pausedTarget),
+    beforePausedAuthorization,
+  )
+  const pausedAuthorizations = await authorizations(id)
+  assert.equal(pausedAuthorizations.length, 1)
   await update("UPDATE work_item SET state='complete' WHERE id=?", [id])
-  await expectCancelError(id, "CANCEL_NOT_ELIGIBLE", /COMPLETE/)
+  await expectToolError(authorize, id, "WORK_ITEM_TERMINAL", /already complete/)
+  assert.deepEqual(await authorizations(id), pausedAuthorizations)
+  await expectToolError(
+    authorize,
+    "wi-01AAAAAAAAAAAAAAAAAAAAAAAA",
+    "WORK_ITEM_NOT_FOUND",
+    /Work Item not found/,
+  )
+  await expectToolError("cancel", id, "CANCEL_NOT_ELIGIBLE", /COMPLETE/)
   z.tuple([
     z.object({ id: z.literal(id), state: z.literal("COMPLETE") }),
   ]).parse((await call("status", { workItemId: id })).workItems)
@@ -599,12 +678,14 @@ try {
     outcome: "cancelled",
     workItemId: queuedId,
   })
-  await expectCancelError(
+  await expectToolError(
+    "cancel",
     queuedId,
     "WORK_ITEM_NOT_FOUND",
     /already have been cancelled/,
   )
-  await expectCancelError(
+  await expectToolError(
+    "cancel",
     "wi-01AAAAAAAAAAAAAAAAAAAAAAAA",
     "WORK_ITEM_NOT_FOUND",
     /use status to find current Work Item IDs/,
