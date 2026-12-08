@@ -1,5 +1,6 @@
 import {
   type AgentBackendErrorClassification,
+  AgentBackendExitError,
   extractProviderRetryAt,
 } from "@ready-for-agent/agent-backend"
 
@@ -68,10 +69,9 @@ const classifyV2Error = (
   return undefined
 }
 
-const classifyErrorEvent = (
-  event: Record<string, unknown>,
+const classifyError = (
+  error: unknown,
 ): AgentBackendErrorClassification | undefined => {
-  const error = event.error
   if (!isRecord(error)) {
     return undefined
   }
@@ -175,7 +175,7 @@ export const parseErrorClassificationFromLine = (
   }
 
   if (event.type === "error") {
-    return classifyErrorEvent(event)
+    return classifyError(event.error)
   }
 
   if (event.type === "step_finish") {
@@ -197,13 +197,17 @@ export const parseProviderRetryAtFromLine = (
   if (event === undefined || event.type !== "error") {
     return undefined
   }
-  if (classifyErrorEvent(event) !== "retryable_provider_error") {
-    return undefined
-  }
   const error = event.error
-  if (!isRecord(error)) {
+  if (!isRecord(error) || classifyError(error) !== "retryable_provider_error") {
     return undefined
   }
+  return providerRetryAt(error, now)
+}
+
+const providerRetryAt = (
+  error: Record<string, unknown>,
+  now: number,
+): number | undefined => {
   const response = error.response
   const body =
     isRecord(response) && typeof response.body === "string"
@@ -221,4 +225,29 @@ export const parseProviderRetryAtFromLine = (
     extractProviderRetryAt({ data: parsedBody, now }) ??
     extractProviderRetryAt({ data: error, now })
   )
+}
+
+export type OpenCodeStructuredError = Record<string, unknown> & {
+  readonly type: string
+  readonly message: string
+}
+
+export const openCodePromptExitError = (input: {
+  readonly error: OpenCodeStructuredError
+  readonly cwd: string
+  readonly sessionId: string
+  readonly model: string
+}): AgentBackendExitError => {
+  const { error, ...context } = input
+  const classification = classifyError(error)
+  return AgentBackendExitError.new({
+    ...context,
+    exitCode: 1,
+    message: error.message,
+    classification,
+    retryAt:
+      classification === "retryable_provider_error"
+        ? providerRetryAt(error, Date.now())
+        : undefined,
+  })
 }

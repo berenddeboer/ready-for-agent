@@ -1,5 +1,5 @@
 import { mkdtempSync, rmSync } from "node:fs"
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { BunServices } from "@effect/platform-bun"
@@ -15,6 +15,7 @@ import {
 } from "@ready-for-agent/agent-backend"
 import { Opencode } from "../src/index.js"
 import { OPENCODE_CATALOG_EMPTY_MESSAGE } from "../src/lib/parse-model-catalog.js"
+import { promptReplyCases, statusCheckPrompt } from "./prompt-reply-fixture.js"
 import { Database } from "bun:sqlite"
 import { describe, expect, it } from "bun:test"
 
@@ -136,6 +137,54 @@ describe("Opencode AgentBackend adapter", () => {
       },
     )
   })
+
+  it.each(promptReplyCases)(
+    "scopes CLI output: $name",
+    async ({ messages, expected }) => {
+      const sessionId = "ses_status_check"
+      const assistantHistory = JSON.stringify(messages).slice(1, -1)
+      await withExecutable(
+        [
+          `printf '%s\\n' "$1" >> "$0.calls"`,
+          'if [ "$1" = "run" ]; then',
+          '  cat > "$0.prompt"',
+          `  printf '%s\\n' '{"type":"step_start","sessionID":"${sessionId}"}'`,
+          "  exit 0",
+          "fi",
+          '[ "$1" = "session" ] && [ "$2" = "export" ] || exit 1',
+          'IFS= read -r reference < "$0.prompt"',
+          `printf '{"info":{"id":"%s"},"messages":[{"type":"user","text":"%s%s"},%s]}\\n' \\`,
+          `  '${sessionId}' "$reference" '\\n\\n${statusCheckPrompt}' '${assistantHistory}'`,
+        ].join("\n"),
+        async (binary) => {
+          const outcome = await Effect.runPromise(
+            Effect.gen(function* () {
+              const backend = yield* AgentBackend
+              return yield* backend.continueTurn({
+                sessionId,
+                cwd: process.cwd(),
+                prompt: statusCheckPrompt,
+                model: "fixture/model",
+                thinkingLevel: null,
+                timeout: "2 seconds",
+                replyToPromptOnly: true,
+              })
+            }).pipe(
+              Effect.provide(Opencode.layer({ binary })),
+              Effect.provide(BunServices.layer),
+              Effect.result,
+            ),
+          )
+          expect(await readFile(`${binary}.calls`, "utf8")).toBe(
+            "run\nsession\n",
+          )
+          expect(outcome).toMatchObject(
+            "_tag" in expected ? { failure: expected } : { success: expected },
+          )
+        },
+      )
+    },
+  )
 
   it("sends multi-line prompts through stdin without changing their structure", async () => {
     const prompt = "first\nsecond"

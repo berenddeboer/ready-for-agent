@@ -57,6 +57,7 @@ import {
   parsePromptReply,
 } from "./parse-command-transcript.js"
 import {
+  openCodePromptExitError,
   parseErrorClassificationFromLine,
   parseProviderRetryAtFromLine,
   parseV2ErrorMessageFromLine,
@@ -1047,18 +1048,26 @@ export const Opencode = {
                   env: turnEnv,
                   timeout,
                 })
-                const reply = parsePromptReply({
+                const outcome = parsePromptReply({
                   transcript: exported.stdout,
                   sessionId: streamed.sessionId,
                   submittedPrompt: prompt,
                 })
-                if (reply === undefined) {
+                if (outcome === undefined) {
                   return yield* new AgentBackendMalformedOutputError({
                     cwd: input.cwd,
                     byteLength: Buffer.byteLength(exported.stdout, "utf8"),
                   })
                 }
-                return { sessionId: streamed.sessionId, ...reply }
+                if (outcome.kind === "error") {
+                  return yield* openCodePromptExitError({
+                    error: outcome.error,
+                    cwd: input.cwd,
+                    sessionId: streamed.sessionId,
+                    model: input.model,
+                  })
+                }
+                return { sessionId: streamed.sessionId, ...outcome.reply }
               }
               if (
                 command !== undefined &&
