@@ -82,13 +82,7 @@ export const splitOpenCodeModelReference = (
 }
 
 /**
- * Attach `--server` where the baseline pin, OpenCode 2.0.32, accepts it.
- *
- * That pin rejects the flag before `run`, `api`, and `session export`.
- * Production keeps this order so the pin still reaches the isolated server.
- * A later CLI may also accept the earlier placement; that historical
- * restriction is not a reason to emit it. The real-CLI suite records which
- * evidenced version rejects and which accepts.
+ * Attach `--server` after `run`, `api`, or `session export`.
  */
 export const withOpenCodeServer = (
   args: ReadonlyArray<string>,

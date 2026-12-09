@@ -1,5 +1,6 @@
 import { readFileSync, readdirSync } from "node:fs"
 import { join } from "node:path"
+import { readOpenCodeBaseline } from "./opencode-contract-gate.ts"
 import { EXPECTED_OPENCODE_CLI_CONTRACT_CASES } from "./run-opencode-cli-contract.ts"
 import { describe, expect, it } from "bun:test"
 
@@ -29,8 +30,8 @@ describe("OpenCode contract CI wiring", () => {
   const project = read("packages/opencode/project.json")
   const mise = read("mise.toml")
 
-  it("pins the incident baseline without making mise switch the binary", () => {
-    expect(mise).toContain('OPENCODE_V2_BASELINE = "2.0.32"')
+  it("pins the CI baseline without making mise switch the binary", () => {
+    expect(mise).toContain('OPENCODE_V2_BASELINE = "2.4.6"')
     const tools = mise.slice(
       mise.indexOf("[tools]"),
       mise.indexOf("[tasks.bootstrap]"),
@@ -91,7 +92,10 @@ describe("OpenCode contract CI wiring", () => {
 
   it("documents the baseline and does not leave contract CI as a follow-up", () => {
     const doc = read("packages/opencode/CLI-CONTRACT.md")
-    expect(doc).toContain("2.0.32")
+    const baseline = readOpenCodeBaseline(mise)
+    expect(baseline).toBeDefined()
+    expect(doc).toContain(`**${baseline}**`)
+    expect(doc).toContain("`OPENCODE_V2_BASELINE`")
     expect(doc).toContain("OPENCODE_CONTRACT_MODE=latest")
     expect(doc).not.toContain("CI required-check wiring is BER-36")
     expect(read("docs/e2e-fixture.md")).toContain("`opencode-cli-contract`")

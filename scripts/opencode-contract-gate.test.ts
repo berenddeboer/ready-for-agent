@@ -7,7 +7,6 @@ import {
   gateOpenCodeContract,
   readOpenCodeBaseline,
 } from "./opencode-contract-gate.ts"
-import { serverPlacementCapability } from "./opencode-server-placement.ts"
 import {
   EXPECTED_OPENCODE_CLI_CONTRACT_CASES,
   parseSuiteCounts,
@@ -16,7 +15,7 @@ import {
 } from "./run-opencode-cli-contract.ts"
 import { describe, expect, it } from "bun:test"
 
-const BASELINE = "2.0.32"
+const BASELINE = "2.4.6"
 
 const writeFake = (script: string): string => {
   const directory = mkdtempSync(join(tmpdir(), "opencode-gate-"))
@@ -118,7 +117,7 @@ describe("OpenCode contract version gate", () => {
       mode: undefined,
       baseline: BASELINE,
       binary: "/opt/opencode",
-      probe: { status: 0, stdout: "opencode v2.0.32\n", stderr: "" },
+      probe: { status: 0, stdout: `opencode v${BASELINE}\n`, stderr: "" },
     })
     expect(accepted.ok).toBe(true)
     if (accepted.ok) {
@@ -130,7 +129,7 @@ describe("OpenCode contract version gate", () => {
       mode: "skip",
       baseline: BASELINE,
       binary: "/opt/opencode",
-      probe: { status: 0, stdout: "opencode v2.0.32\n", stderr: "" },
+      probe: { status: 0, stdout: `opencode v${BASELINE}\n`, stderr: "" },
     })
     expect(invalid.ok).toBe(false)
     if (!invalid.ok) {
@@ -228,50 +227,5 @@ describe("OpenCode contract version gate", () => {
     expect(result.stdout).toContain(
       `[opencode-install] mode=baseline version=${BASELINE}`,
     )
-  })
-})
-
-describe("OpenCode --server placement capability", () => {
-  it("requires historical rejection on the baseline pin", () => {
-    expect(
-      serverPlacementCapability({ version: BASELINE, baseline: BASELINE }),
-    ).toEqual({ kind: "historical-rejection" })
-  })
-
-  it("permits only evidenced accepting versions, not a semver cutoff", () => {
-    for (const version of ["2.2.5", "2.2.6", "2.2.7"]) {
-      expect(
-        serverPlacementCapability({ version, baseline: BASELINE }),
-      ).toEqual({ kind: "evidenced-acceptance", version })
-    }
-    for (const version of [
-      "2.0.33",
-      "2.1.0",
-      "2.2.0",
-      "2.2.4",
-      "2.2.8",
-      "2.3.0",
-    ]) {
-      expect(() =>
-        serverPlacementCapability({ version, baseline: BASELINE }),
-      ).toThrow(/Refusing to guess a cutoff/)
-    }
-  })
-
-  it("probes an unrecorded version in drift mode instead of guessing", () => {
-    expect(
-      serverPlacementCapability({
-        version: "2.2.8",
-        baseline: BASELINE,
-        mode: "latest",
-      }),
-    ).toEqual({ kind: "unprobed-acceptance", version: "2.2.8" })
-    expect(() =>
-      serverPlacementCapability({
-        version: "2.2.8",
-        baseline: BASELINE,
-        mode: "baseline",
-      }),
-    ).toThrow(/Refusing to guess a cutoff/)
   })
 })

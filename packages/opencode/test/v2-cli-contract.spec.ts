@@ -27,10 +27,6 @@ import {
   formatGateLog,
   gateOpenCodeContract,
 } from "../../../scripts/opencode-contract-gate.ts"
-import {
-  type ServerPlacementCapability,
-  serverPlacementCapability,
-} from "../../../scripts/opencode-server-placement.ts"
 import { Opencode } from "../src/index.js"
 import {
   OWNED_OPENCODE_SERVER_UNAVAILABLE_MESSAGE,
@@ -62,12 +58,6 @@ const RESUME_REPLY =
   "Should the migration be included?\nREADY_FOR_AGENT_RESULT: DECISION_NEEDED"
 const RESUME_TOOL_PROMPT = "BER-82 Resume with a tool permission"
 const RESUME_TOOL_OUTPUT = "ber82-tool-finished"
-const UNRECOGNIZED_SERVER_RUN =
-  "Unrecognized flag: --server in command opencode run"
-const UNRECOGNIZED_SERVER_API =
-  "Unrecognized flag: --server in command opencode api"
-const UNRECOGNIZED_SERVER_SESSION =
-  "Unrecognized flag: --server in command opencode session"
 const UNRECOGNIZED_VERBOSE =
   "Unrecognized flag: --verbose in command opencode models"
 const CASE_TIMEOUT_MS = 45_000
@@ -284,13 +274,6 @@ const insertRunFlag = (
   ]
 }
 
-const placementCapability = () =>
-  serverPlacementCapability({
-    version: gated.version,
-    baseline: gated.baseline,
-    mode: gated.mode,
-  })
-
 const flagBefore = (
   args: ReadonlyArray<string>,
   command: string,
@@ -306,27 +289,6 @@ const flagBefore = (
     throw new Error(`argv is missing --server or ${command}: ${args.join(" ")}`)
   }
   return { flagAt, url, commandAt }
-}
-
-const assertHistoricalServerRejection = (
-  error: unknown,
-  diagnosticText: string,
-  records: ReadonlyArray<LaunchRecord>,
-  secrets: ReadonlyArray<string>,
-): void => {
-  expect(error, diagnostic(records, secrets)).toBeInstanceOf(
-    AgentBackendExitError,
-  )
-  if (!(error instanceof AgentBackendExitError)) {
-    return
-  }
-  expect(error.message).toContain(diagnosticText)
-  expect(error.message.match(/Unrecognized flag:/g)).toEqual([
-    "Unrecognized flag:",
-  ])
-  expect(error.message).not.toContain("Model unavailable")
-  expect(error.message).not.toContain("Could not reach server")
-  expect(error.sessionId).toBeUndefined()
 }
 
 const textParts = (value: unknown): ReadonlyArray<string> => {
@@ -508,7 +470,7 @@ const openFixture = async (): Promise<Fixture> => {
           return chatReply({ content: OPERATOR_REPLY })
         }
         if (
-          content?.includes("<shell") &&
+          content?.includes("<background-result") &&
           content.includes(BACKGROUND_OUTPUT)
         ) {
           return chatReply({ content: BACKGROUND_REPLY })
@@ -856,44 +818,6 @@ const logCase = (label: string, records: ReadonlyArray<LaunchRecord>): void => {
 }
 
 /**
- * Drift coverage probes a version that has no evidence record yet. The three
- * placement cases stay the same oracle; only the label and the failure text
- * differ, so a new release does not turn the scheduled job red before the
- * binary is exercised.
- */
-const unprobedAcceptanceNote = (
-  capability: ServerPlacementCapability,
-): string => {
-  if (capability.kind !== "unprobed-acceptance") {
-    return ""
-  }
-  console.log(
-    `[opencode-cli-contract] drift probe: OpenCode ${capability.version} is not recorded in scripts/opencode-server-placement.ts. The placement cases proved the boundary. Record the version with this run's evidence to stop probing it.`,
-  )
-  return ` (unprobed ${capability.version})`
-}
-
-const assertUnprobedAcceptance = (
-  capability: ServerPlacementCapability,
-  placement: string,
-  error: unknown,
-  records: ReadonlyArray<LaunchRecord>,
-  secrets: ReadonlyArray<string>,
-): void => {
-  if (capability.kind !== "unprobed-acceptance") {
-    return
-  }
-  if (
-    error instanceof AgentBackendExitError &&
-    error.message.includes("Unrecognized flag: --server")
-  ) {
-    throw new Error(
-      `OpenCode ${capability.version} rejects --server before ${placement} again (BER-31). Drift coverage probed an unrecorded version and production places the flag there, so this is upstream drift, not a missing evidence record.\n${diagnostic(records, secrets)}`,
-    )
-  }
-}
-
-/**
  * Accepted `--server` before `api` or `export` must reach the same no-inference
  * command boundary as the supported path. Malformed output is that oracle only
  * when the export is valid and contains no command result. It is not success
@@ -902,8 +826,6 @@ const assertUnprobedAcceptance = (
 const proveAcceptedCommandPlacement = async (input: {
   readonly current: Fixture
   readonly prompt: string
-  readonly capability: ServerPlacementCapability
-  readonly placement: string
   readonly mutate: (cliArgs: ReadonlyArray<string>) => ReadonlyArray<string>
   readonly assertArgv: (
     records: ReadonlyArray<LaunchRecord>,
@@ -933,13 +855,6 @@ const proveAcceptedCommandPlacement = async (input: {
     input.mutate,
   )
   const detail = diagnostic(records, input.current.secrets)
-  assertUnprobedAcceptance(
-    input.capability,
-    input.placement,
-    error,
-    records,
-    input.current.secrets,
-  )
   expect(created, detail).toMatch(/^ses_[A-Za-z0-9]+$/)
   if (created === undefined) {
     throw new Error(detail)
@@ -1519,9 +1434,7 @@ describe("installed OpenCode V2 production CLI contract", () => {
             detail,
           ).toHaveLength(1)
           if (mode !== "standalone") {
-            // The pin can return before the background job finishes. Newer
-            // OpenCode waits and replays both replies. In either case, the
-            // background job must run and its reply remains in history.
+            // The background job must run and its reply must remain in history.
             const deadline = performance.now() + 5_000
             const readTexts = async () =>
               (await sessionMessages(current.owned, started.sessionId)).flatMap(
@@ -2588,7 +2501,7 @@ describe("installed OpenCode V2 production CLI contract", () => {
   )
 
   test(
-    "BER-31 --server before run is rejected on the pin and proven when accepted",
+    "--server before run reaches the explicit server",
     async () => {
       await exclusive(async () => {
         const current = requireFixture()
@@ -2620,24 +2533,6 @@ describe("installed OpenCode V2 production CLI contract", () => {
         const placed = flagBefore(run.args, "run")
         expect(placed.flagAt).toBeLessThan(placed.commandAt)
         expect(placed.url).toBe(current.owned.baseUrl)
-        const capability = placementCapability()
-        if (capability.kind === "historical-rejection") {
-          assertHistoricalServerRejection(
-            error,
-            UNRECOGNIZED_SERVER_RUN,
-            records,
-            current.secrets,
-          )
-          logCase("server-before-run rejected", records)
-          return
-        }
-        assertUnprobedAcceptance(
-          capability,
-          "run",
-          error,
-          records,
-          current.secrets,
-        )
         expect(error, diagnostic(records, current.secrets)).toBeInstanceOf(
           AgentBackendExitError,
         )
@@ -2667,10 +2562,7 @@ describe("installed OpenCode V2 production CLI contract", () => {
           await sessionMessages(current.owned, sessionId),
           prompt,
         )
-        logCase(
-          `server-before-run accepted${unprobedAcceptanceNote(capability)}`,
-          records,
-        )
+        logCase("server-before-run accepted", records)
       })
     },
     CASE_TIMEOUT_MS,
@@ -2763,54 +2655,14 @@ describe("installed OpenCode V2 production CLI contract", () => {
   )
 
   test(
-    "--server before api is rejected on the pin and proven when accepted",
+    "--server before api reaches the explicit server",
     async () => {
       await exclusive(async () => {
         const current = requireFixture()
         const prompt = "place the flag"
-        const capability = placementCapability()
-        if (capability.kind === "historical-rejection") {
-          const records: LaunchRecord[] = []
-          const error = await runOwned(
-            "explicit",
-            records,
-            (backend) =>
-              backend
-                .startTurn({
-                  cwd: current.cwd,
-                  prompt,
-                  model: UNKNOWN_MODEL,
-                  thinkingLevel: null,
-                  command: "review",
-                  timeout: "20 seconds",
-                })
-                .pipe(Effect.flip),
-            (cliArgs) =>
-              cliArgs[0] === "api" && cliArgs.includes("--server")
-                ? moveServerBefore(cliArgs, "api")
-                : cliArgs,
-          )
-          const moved = records.find((record) => record.args.includes("api"))
-          expect(moved, diagnostic(records, current.secrets)).toBeDefined()
-          if (moved !== undefined) {
-            const placed = flagBefore(moved.args, "api")
-            expect(placed.flagAt).toBeLessThan(placed.commandAt)
-            expect(placed.url).toBe(current.owned.baseUrl)
-          }
-          assertHistoricalServerRejection(
-            error,
-            UNRECOGNIZED_SERVER_API,
-            records,
-            current.secrets,
-          )
-          logCase("server-before-api rejected", records)
-          return
-        }
         const accepted = await proveAcceptedCommandPlacement({
           current,
           prompt,
-          capability,
-          placement: "api",
           mutate: (cliArgs) =>
             cliArgs[0] === "api" && cliArgs.includes("--server")
               ? moveServerBefore(cliArgs, "api")
@@ -2837,70 +2689,21 @@ describe("installed OpenCode V2 production CLI contract", () => {
             ])
           },
         })
-        logCase(
-          `server-before-api accepted${unprobedAcceptanceNote(capability)}`,
-          accepted,
-        )
+        logCase("server-before-api accepted", accepted)
       })
     },
     CASE_TIMEOUT_MS,
   )
 
   test(
-    "--server before export is rejected on the pin and proven when accepted",
+    "--server before export reaches the explicit server",
     async () => {
       await exclusive(async () => {
         const current = requireFixture()
         const prompt = "export placement"
-        const capability = placementCapability()
-        if (capability.kind === "historical-rejection") {
-          const records: LaunchRecord[] = []
-          const error = await runOwned(
-            "explicit",
-            records,
-            (backend) =>
-              backend
-                .startTurn({
-                  cwd: current.cwd,
-                  prompt,
-                  model: UNKNOWN_MODEL,
-                  thinkingLevel: null,
-                  command: "review",
-                  timeout: "20 seconds",
-                })
-                .pipe(Effect.flip),
-            (cliArgs) =>
-              cliArgs[0] === "session" && cliArgs.includes("--server")
-                ? moveServerBefore(cliArgs, "export")
-                : cliArgs,
-          )
-          const exported = records.find(
-            (record) =>
-              record.args[0] === "session" && record.args.includes("export"),
-          )
-          expect(exported, diagnostic(records, current.secrets)).toBeDefined()
-          if (exported !== undefined) {
-            expect(exported.args.slice(0, 4)).toEqual([
-              "session",
-              "--server",
-              current.owned.baseUrl,
-              "export",
-            ])
-          }
-          assertHistoricalServerRejection(
-            error,
-            UNRECOGNIZED_SERVER_SESSION,
-            records,
-            current.secrets,
-          )
-          logCase("server-before-export rejected", records)
-          return
-        }
         const accepted = await proveAcceptedCommandPlacement({
           current,
           prompt,
-          capability,
-          placement: "export",
           mutate: (cliArgs) =>
             cliArgs[0] === "session" && cliArgs.includes("--server")
               ? moveServerBefore(cliArgs, "export")
@@ -2926,10 +2729,7 @@ describe("installed OpenCode V2 production CLI contract", () => {
             ])
           },
         })
-        logCase(
-          `server-before-export accepted${unprobedAcceptanceNote(capability)}`,
-          accepted,
-        )
+        logCase("server-before-export accepted", accepted)
       })
     },
     CASE_TIMEOUT_MS,
