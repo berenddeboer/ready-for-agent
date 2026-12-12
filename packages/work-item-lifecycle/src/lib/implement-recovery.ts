@@ -1,12 +1,15 @@
 import { createHash } from "node:crypto"
 import { lstat } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
-import { Deferred, Effect, Exit, Fiber, FileSystem, Schema } from "effect"
+import { Deferred, Effect, Fiber, FileSystem, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import { DbService } from "@ready-for-agent/db-service"
 import { CurrentStepRun } from "./agent-turn-limiter.js"
 import { runGit } from "./git.js"
-import type { LifecycleStepContext } from "./lifecycle-steps.js"
+import type {
+  LifecycleStepContext,
+  LifecycleStepsShape,
+} from "./lifecycle-steps.js"
 import { isLinearIssueSource } from "./linear-milestones.js"
 import { scopeHandoffPath } from "./scope-handoff.js"
 
@@ -32,11 +35,54 @@ export const ImplementAttempt = Schema.Struct({
 export type ImplementAttempt = typeof ImplementAttempt.Type
 
 export type ImplementRetry = {
-  readonly reason: string
+  // Recovery decisions for prompt selection and logs, not Step Run reason codes.
+  readonly reason:
+    | "session_missing"
+    | "exact_reply"
+    | "interrupted"
+    | "no_turn_checkpoint"
+    | "initial_not_submitted"
+    | "continuation_not_submitted"
+    | "instructions_changed"
+    | "operator_input_changed"
+    | "worktree_changed"
   readonly instructionsChanged: boolean
   readonly deliveredInput?: string | null
   readonly answerChanged: boolean
   readonly clarification: boolean
+}
+
+export type ImplementInputs =
+  | { readonly issue: { readonly title: string; readonly body: string } | null }
+  | { readonly canRequestRetry: boolean; readonly observation: string }
+
+export const implementInputDelivery = (
+  sessionId: string | null,
+  inputs: ImplementInputs,
+  retry: ImplementRetry | undefined,
+) => {
+  const observationReceipt =
+    sessionId && "observation" in inputs && inputs.observation
+      ? digest([sessionId, "ci_observation", inputs.observation])
+      : undefined
+  const issueReceipt =
+    sessionId && retry?.instructionsChanged && "issue" in inputs && inputs.issue
+      ? digest([sessionId, inputs.issue.title, inputs.issue.body])
+      : undefined
+  const receipt = issueReceipt ?? observationReceipt
+  const delivered = receipt !== undefined && receipt === retry?.deliveredInput
+  return {
+    retry:
+      delivered && issueReceipt && retry
+        ? { ...retry, instructionsChanged: false }
+        : retry,
+    observationReceipt,
+    pendingReceipt: delivered ? undefined : receipt,
+    inputs:
+      delivered && "observation" in inputs
+        ? { ...inputs, observation: "" }
+        : inputs,
+  }
 }
 
 // Without transcript recovery, only an acknowledgement from the running
@@ -77,8 +123,10 @@ export const observeInputDelivery = <A, E>(
       return yield* run(() =>
         Deferred.doneUnsafe(accepted, Effect.succeed(true)),
       ).pipe(
-        Effect.onExit((exit) =>
-          Deferred.succeed(accepted, Exit.isSuccess(exit)).pipe(
+        // Only the adapter can acknowledge the prompt. A returned reply is
+        // checkpointed separately; process exit alone is not delivery evidence.
+        Effect.ensuring(
+          Deferred.succeed(accepted, false).pipe(
             Effect.andThen(Fiber.join(writer)),
           ),
         ),
@@ -160,6 +208,29 @@ export const implementFingerprint = (cwd: string) =>
     return hash.digest("hex")
   }).pipe(Effect.orElseSucceed(() => null))
 
+export const verifyImplementWorktree = (
+  steps: LifecycleStepsShape,
+  cwd: string | null,
+  attempt: ImplementAttempt,
+  completedAt: number | undefined,
+) =>
+  Effect.gen(function* () {
+    if (!cwd) return null
+    if (attempt.worktree && steps.implementFingerprint) {
+      const fingerprint = yield* steps.implementFingerprint(cwd)
+      return fingerprint === null ? null : fingerprint === attempt.worktree
+    }
+    if (
+      attempt.worktree === undefined &&
+      completedAt !== undefined &&
+      steps.unchangedSinceImplementReply
+    )
+      return yield* steps.unchangedSinceImplementReply(cwd, completedAt)
+    return null
+  })
+
+// Inspect the directory entry itself, including dangling symlinks. Following
+// a link would compare the target's timestamps instead of the worktree edit.
 const statIfPresent = (path: string) =>
   lstat(path).catch((error: unknown) => {
     if (error instanceof Error && "code" in error && error.code === "ENOENT")

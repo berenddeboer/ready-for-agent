@@ -56,7 +56,9 @@ import {
   ImplementWorktreeContextMissingError,
 } from "./implement-errors.js"
 import {
+  type ImplementInputs,
   digest,
+  implementInputDelivery,
   implementInstructions,
   loadImplementIssue,
   observeInputDelivery,
@@ -327,7 +329,7 @@ const implementTurnSettings = (
         reply.sessionId,
         {
           ...reply,
-          completedAt: Date.now(),
+          completedAt: reply.completedAt ?? Date.now(),
         },
         "terminal",
       ).pipe(
@@ -340,10 +342,6 @@ const implementTurnSettings = (
       ),
   }),
 })
-
-type ImplementInputs =
-  | { readonly issue: { readonly title: string; readonly body: string } | null }
-  | { readonly canRequestRetry: boolean; readonly observation: string }
 
 const continuationPrompt = (
   context: LifecycleStepContext,
@@ -372,14 +370,10 @@ const continuationPrompt = (
         )
     }
     lines.push("Leave the tracker open.")
-  } else if (retry.instructionsChanged) {
-    lines.push(promptBody)
   } else {
-    lines.push(
-      inputs.canRequestRetry
-        ? ciRetryReportInstruction
-        : "Do not request another CI retry.",
-    )
+    if (retry.instructionsChanged) lines.push(promptBody)
+    if (!inputs.canRequestRetry) lines.push("Do not request another CI retry.")
+    else if (!retry.instructionsChanged) lines.push(ciRetryReportInstruction)
     if (inputs.observation) lines.push(inputs.observation)
   }
   if (retry.answerChanged)
@@ -441,26 +435,16 @@ const runImplementTurn = (
   Effect.gen(function* () {
     const db = yield* DbService
     const existingSessionId = priorSessionId(context)
-    const observationReceipt =
-      existingSessionId && "observation" in inputs && inputs.observation
-        ? digest([existingSessionId, "ci_observation", inputs.observation])
-        : undefined
-    const issueReceipt =
-      existingSessionId !== null &&
-      context.implementRetry?.reason === "no_turn_checkpoint" &&
-      context.implementRetry.instructionsChanged &&
-      "issue" in inputs &&
-      inputs.issue
-        ? digest([existingSessionId, inputs.issue.title, inputs.issue.body])
-        : undefined
-    const receipt = issueReceipt ?? observationReceipt
-    const delivered =
-      receipt !== undefined &&
-      receipt === context.implementRetry?.deliveredInput
-    const retry =
-      delivered && issueReceipt
-        ? { ...context.implementRetry, instructionsChanged: false }
-        : context.implementRetry
+    const {
+      retry,
+      observationReceipt,
+      pendingReceipt,
+      inputs: pendingInputs,
+    } = implementInputDelivery(
+      existingSessionId,
+      inputs,
+      context.implementRetry,
+    )
     const openDecision = yield* loadOpenDecisionRequest(context.workItemId)
     const continuing =
       existingSessionId !== null && retry?.reason !== "initial_not_submitted"
@@ -470,9 +454,7 @@ const runImplementTurn = (
             context,
             retry,
             worktreePath,
-            delivered && "observation" in inputs
-              ? { ...inputs, observation: "" }
-              : inputs,
+            pendingInputs,
             promptBody,
           )
         : [
@@ -485,7 +467,13 @@ const runImplementTurn = (
               ? []
               : [decisionResumePromptSection(openDecision)]),
             ...resumeAnswerPromptSections(context.resumeAnswer),
-            promptBody,
+            "observation" in inputs && inputs.observation
+              ? [
+                  promptBody,
+                  "The one retry request for this CI Repair has been used. Use the observation below to finish the investigation; do not request another retry.",
+                  inputs.observation,
+                ].join("\n")
+              : promptBody,
             yield* loadScopeHandoff(context, worktreePath),
             ...(context.origin === "ci_repair"
               ? [
@@ -511,7 +499,9 @@ const runImplementTurn = (
             continuation: {
               instructionsChanged: retry?.instructionsChanged ?? false,
               answerChanged: retry?.answerChanged ?? true,
-              ...(observationReceipt && { observationPending: !delivered }),
+              ...(observationReceipt && {
+                observationPending: pendingReceipt !== undefined,
+              }),
             },
           }
         : {}),
@@ -549,12 +539,10 @@ const runImplementTurn = (
             ...(onPromptAccepted ? { onPromptAccepted } : {}),
             ...(resumingOpenCodeDecision ? { queueOpenCodePrompt: true } : {}),
           })
-    const run =
-      receipt &&
-      !delivered &&
-      (issueReceipt || context.agentBackend !== "opencode")
-        ? observeInputDelivery(context.workItemId, receipt, runTurn)
-        : runTurn()
+    // OpenCode establishes delivery from the exact prompt in its transcript.
+    const run = pendingReceipt
+      ? observeInputDelivery(context.workItemId, pendingReceipt, runTurn)
+      : runTurn()
 
     const result = yield* checkpointTurn(
       context,
@@ -787,12 +775,6 @@ const implementCiRepairOrigin = (
         forgeAuth,
         "read of CI logs",
       ),
-      ...(stored === null
-        ? []
-        : [
-            "The one retry request for this CI Repair has been used. Use the observation below to finish the investigation; do not request another retry.",
-            observation,
-          ]),
     ].join("\n")
     const outcome = yield* context.recoveredImplementReply === undefined
       ? runImplementTurn(context, worktreePath, promptBody, failureMessage, {

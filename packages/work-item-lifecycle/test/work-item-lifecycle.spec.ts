@@ -23,6 +23,7 @@ import {
   AgentBackendExitError,
   type PendingImplementStop,
   getBuiltInAgentBackend,
+  missingSessionTelemetry,
 } from "@ready-for-agent/agent-backend"
 import { DatabaseTest, makeFileDatabaseTest } from "@ready-for-agent/db/test"
 import {
@@ -12941,6 +12942,7 @@ describe("WorkItemLifecycle", () => {
       "operator",
       "invalid",
       "clarification",
+      "clarification interrupted before stop",
     ] as const)(
       "rechecks a persisted plain prompt on Retry after restart: %s",
       async (scenario) => {
@@ -12949,6 +12951,7 @@ describe("WorkItemLifecycle", () => {
         const worktreePath = join(dir, "worktree")
         const editedFile = join(worktreePath, "completed.txt")
         const marker = "READY_FOR_AGENT_RESULT: DECISION_NEEDED"
+        const clarification = scenario.startsWith("clarification")
         const crashed = scenario.startsWith("crash")
         const untracked = scenario.startsWith("no checkpoint")
         const legacy = scenario.startsWith("legacy")
@@ -12988,7 +12991,7 @@ describe("WorkItemLifecycle", () => {
                 return { sessionId: "ses_fresh", assistantText: "Done" }
               }
               expect(input.prompt).toContain(
-                scenario === "clarification"
+                clarification
                   ? "Inspect the failing runs"
                   : "Implement GitHub issue",
               )
@@ -13067,6 +13070,8 @@ describe("WorkItemLifecycle", () => {
               }
               yield* track.started(replacement).pipe(Effect.orDie)
               implementCalls += 1
+              if (scenario === "clarification interrupted before stop")
+                return yield* Effect.interrupt
               yield* track.stopped(replacement).pipe(Effect.orDie)
               if (
                 scenario === "unsubmitted continuation" &&
@@ -13075,7 +13080,7 @@ describe("WorkItemLifecycle", () => {
                 return yield* new AgentBackendConfigError({
                   message: "Client exited before submission",
                 })
-              if (scenario === "clarification") {
+              if (clarification) {
                 return yield* new AgentBackendConfigError({
                   message: "Failed to read clarification",
                 })
@@ -13147,7 +13152,7 @@ describe("WorkItemLifecycle", () => {
               yield* runJob
               yield* runJob
               if (legacy || untracked) yield* TestClock.setTime(1000)
-              if (scenario === "clarification") {
+              if (clarification) {
                 yield* (yield* SqlClient.SqlClient).unsafe(
                   `UPDATE work_item SET origin = 'ci_repair', ci_repair_default_branch = 'main',
                    issue_number = NULL, issue_tracker = NULL, issue_native_id = NULL,
@@ -13244,7 +13249,12 @@ describe("WorkItemLifecycle", () => {
                 return Effect.succeed("unsubmitted" as const)
               if (scenario === "interrupted" || scenario === "transient")
                 return Effect.succeed(undefined)
-              if (scenario === "clarification")
+              if (
+                scenario === "clarification interrupted before stop" &&
+                implementCalls === 2
+              )
+                return Effect.succeed(undefined)
+              if (clarification)
                 return Effect.succeed({
                   sessionId: target.sessionId,
                   assistantText: marker,
@@ -13373,7 +13383,7 @@ describe("WorkItemLifecycle", () => {
                 expect(prompts[2]).toContain("Use the smaller scope")
                 expect(prompts[2]).toEqual(prompts[1])
               }
-              if (scenario === "clarification") {
+              if (clarification) {
                 expect(prompts[1]).toContain(
                   "only the missing operator question",
                 )
@@ -13383,7 +13393,9 @@ describe("WorkItemLifecycle", () => {
                 const rejected = yield* lifecycle.getWorkItem(id)
                 expect(rejected.state).toBe("implement")
                 expect(rejected.stepRuns.at(-1)?.reasonMessage).toContain(
-                  "one permitted clarification",
+                  scenario === "clarification interrupted before stop"
+                    ? "one permitted Implement report clarification"
+                    : "one permitted clarification",
                 )
                 expect(implementCalls).toBe(2)
                 return
@@ -13482,6 +13494,11 @@ describe("WorkItemLifecycle", () => {
       ["grok", "terminal before cleanup"],
       ["claude", "terminal before cleanup stale"],
       ["claude", "CI observation"],
+      ["opencode", "CI observation"],
+      ["opencode", "CI observation changed target"],
+      ["claude", "missing stale"],
+      ["claude", "missing interrupted stale"],
+      ["codex", "unavailable stale"],
       ["claude", "stale"],
       ["codex", "invalid"],
       ["grok", "interrupted clarification"],
@@ -13494,10 +13511,12 @@ describe("WorkItemLifecycle", () => {
       const worktreePath = join(dir, "worktree")
       const early = scenario.startsWith("terminal before cleanup")
       const stale = scenario.endsWith("stale")
+      const missing = scenario.startsWith("missing ")
+      const interruptedReplacement = scenario === "missing interrupted stale"
       const sessionId = "original-session"
       const marker = "READY_FOR_AGENT_RESULT: DECISION_NEEDED"
       const repair = scenario.endsWith("clarification")
-      const observation = scenario === "CI observation"
+      const observation = scenario.startsWith("CI observation")
       const diagnostics =
         "GitHub replacement attempt 2 finished with conclusion success"
       const prompts: string[] = []
@@ -13507,6 +13526,14 @@ describe("WorkItemLifecycle", () => {
         startTurn: (input) =>
           Effect.gen(function* () {
             prompts.push(input.prompt)
+            if (restarted && missing) {
+              if (interruptedReplacement) {
+                if (input.onSessionId)
+                  yield* input.onSessionId("fresh-session").pipe(Effect.orDie)
+                return yield* Effect.interrupt
+              }
+              return { sessionId: "fresh-session", assistantText: "Updated." }
+            }
             if (input.onSessionId)
               yield* input.onSessionId(sessionId).pipe(Effect.orDie)
             if (early) {
@@ -13530,16 +13557,29 @@ describe("WorkItemLifecycle", () => {
           }),
         continueTurn: (input) =>
           Effect.gen(function* () {
-            expect(input.sessionId).toBe(sessionId)
+            expect(input.sessionId).toBe(
+              interruptedReplacement ? "fresh-session" : sessionId,
+            )
             prompts.push(input.prompt)
             if (observation && prompts.length <= 2) {
-              if (prompts.length === 2) input.onPromptAccepted?.()
+              if (backendId === "opencode") {
+                const track = input.trackImplementStop
+                if (!track) return yield* Effect.die("Missing stop tracker")
+                const target = {
+                  sessionId,
+                  serverKey: "original",
+                  localPid: 12345,
+                  promptDigest: `observation-${prompts.length}`,
+                }
+                yield* track.started(target).pipe(Effect.orDie)
+                yield* track.stopped(target).pipe(Effect.orDie)
+              } else if (prompts.length === 2) input.onPromptAccepted?.()
               return yield* Effect.interrupt
             }
             if (scenario === "interrupted clarification")
               return yield* Effect.interrupt
             return {
-              sessionId,
+              sessionId: input.sessionId,
               assistantText: repair ? `Which version?\n${marker}` : "Updated.",
             }
           }),
@@ -13580,7 +13620,33 @@ describe("WorkItemLifecycle", () => {
         }),
       )
       const layer = () =>
-        makeRestartTestLayer(steps, dbPath, { registrations: [registration] })
+        makeRestartTestLayer(steps, dbPath, {
+          registrations: [registration],
+          ...(backendId === "opencode" && {
+            recoverImplementTurn: (_, input) =>
+              Effect.succeed(
+                input.promptDigest === "observation-1"
+                  ? ("unsubmitted" as const)
+                  : undefined,
+              ),
+          }),
+          ...((missing || scenario === "unavailable stale") && {
+            getSessionTelemetry: (input) => {
+              return Effect.succeed({
+                ...missingSessionTelemetry(
+                  input.sessionId ?? "",
+                  registration.descriptor,
+                ),
+                availability:
+                  input.sessionId === "fresh-session"
+                    ? "available"
+                    : missing
+                      ? "missing"
+                      : "unavailable",
+              })
+            },
+          }),
+        })
       try {
         await Bun.$`git init -q ${worktreePath}`.quiet()
         await Bun.$`git -c user.name=Test -c user.email=test@example.org commit -qm initial --allow-empty`
@@ -13656,9 +13722,30 @@ describe("WorkItemLifecycle", () => {
               expect(prompts[1]).toContain(diagnostics)
               expect(prompts[1]).toContain("Do not request another CI retry")
               expect(prompts[1]).not.toContain("Inspect the failing runs")
+              if (scenario === "CI observation changed target")
+                yield* (yield* SqlClient.SqlClient).unsafe(
+                  "UPDATE work_item SET ci_repair_default_branch = 'next' WHERE id = ?",
+                  [id],
+                )
               expect((yield* retry).state).toBe("assess_changes")
+              if (scenario === "CI observation changed target")
+                expect(prompts[2]).toContain("CI on next")
               expect(prompts).toHaveLength(3)
               expect(prompts[2]).not.toContain(diagnostics)
+              return
+            }
+            if (scenario === "unavailable stale") {
+              expect(item.stepRuns.at(-1)?.reasonMessage).toContain(
+                "temporarily unavailable",
+              )
+              expect(prompts).toHaveLength(1)
+              return
+            }
+            if (interruptedReplacement) {
+              expect(item.sessionId).toBe("fresh-session")
+              expect((yield* retry).state).toBe("assess_changes")
+              expect(prompts).toHaveLength(3)
+              expect(prompts[2]).toContain("only unfinished")
               return
             }
             expect(prompts).toHaveLength(repair || stale ? 2 : 1)
@@ -13683,7 +13770,11 @@ describe("WorkItemLifecycle", () => {
               expect(
                 item.stepRuns.filter((run) => run.step === "assess_changes"),
               ).toHaveLength(1)
-              if (stale) expect(prompts[1]).toContain("worktree changed")
+              if (scenario === "missing stale") {
+                expect(prompts[1]).toContain("previous session is unavailable")
+                expect(prompts[1]).toContain("Implement GitHub issue")
+                expect(item.sessionId).toBe("fresh-session")
+              } else if (stale) expect(prompts[1]).toContain("worktree changed")
             }
             const [row] = yield* (yield* SqlClient.SqlClient).unsafe<{
               pending_implement_stop: string | null
