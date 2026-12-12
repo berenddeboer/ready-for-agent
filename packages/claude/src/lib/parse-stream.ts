@@ -11,6 +11,7 @@
 
 export type ClaudeStreamParseState = {
   sessionId: string | undefined
+  promptAccepted: boolean
   assistantTextChunks: string[]
   resultText: string | undefined
   resultSeen: boolean
@@ -21,6 +22,7 @@ export type ClaudeStreamParseState = {
 
 export const createClaudeStreamParseState = (): ClaudeStreamParseState => ({
   sessionId: undefined,
+  promptAccepted: false,
   assistantTextChunks: [],
   resultText: undefined,
   resultSeen: false,
@@ -117,12 +119,10 @@ export const foldClaudeStreamLine = (
         return { ...state, sessionId }
       }
       const chunks = textFromContentBlocks(parsed.message.content)
-      if (chunks.length === 0) {
-        return { ...state, sessionId }
-      }
       return {
         ...state,
         sessionId,
+        promptAccepted: true,
         assistantTextChunks: [...state.assistantTextChunks, ...chunks],
       }
     }

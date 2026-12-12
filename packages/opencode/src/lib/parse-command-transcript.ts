@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { Effect } from "effect"
 import { AgentBackendConfigError } from "@ready-for-agent/agent-backend"
 import { normalizeCommandName } from "./parse-command-task-result.js"
@@ -152,6 +153,7 @@ const isStructuredError = (error: unknown): error is OpenCodeStructuredError =>
 type ReplyOutcome =
   | {
       readonly kind: "reply"
+      readonly completedAt: number
       readonly reply: {
         readonly assistantText: string
         readonly precedingAssistantText: string
@@ -161,7 +163,11 @@ type ReplyOutcome =
   | { readonly kind: "pending-assistant"; readonly id: string }
 
 type PromptExecution =
-  | { readonly kind: "missing"; readonly outcome?: never }
+  | {
+      readonly kind: "missing"
+      readonly verifiedHistory: boolean
+      readonly outcome?: never
+    }
   | { readonly kind: "ambiguous"; readonly message: string }
   | {
       readonly kind: "found"
@@ -174,6 +180,9 @@ const ambiguousUserMessage = {
   message:
     "OpenCode could not attribute the reply: another user message appeared without evidence it continued the submitted turn. Check the original session before retrying.",
 } satisfies PromptExecution
+
+export const promptDigest = (prompt: string) =>
+  createHash("sha256").update(prompt).digest("hex")
 
 /**
  * The export lists messages in projection order (not by message ID or time).
@@ -196,6 +205,7 @@ const parsePromptReply = (
     readonly sessionId: string
   } & (
     | { readonly submittedPrompt: string }
+    | { readonly promptDigest: string }
     | { readonly submittedMessageId: string }
   ),
 ): PromptExecution => {
@@ -204,7 +214,7 @@ const parsePromptReply = (
     try {
       parsed = JSON.parse(parsed)
     } catch {
-      return { kind: "missing" }
+      return { kind: "missing", verifiedHistory: false }
     }
   }
   if (
@@ -213,16 +223,32 @@ const parsePromptReply = (
     parsed.info.id !== input.sessionId ||
     !Array.isArray(parsed.messages)
   ) {
-    return { kind: "missing" }
+    return { kind: "missing", verifiedHistory: false }
   }
   const messages = parsed.messages.filter(isRecord)
   const isSubmission = (message: Record<string, unknown>) =>
     message.type === "user" &&
     ("submittedMessageId" in input
       ? message.id === input.submittedMessageId
-      : message.text === input.submittedPrompt)
+      : "promptDigest" in input
+        ? typeof message.text === "string" &&
+          promptDigest(message.text) === input.promptDigest
+        : message.text === input.submittedPrompt)
   const start = messages.findIndex(isSubmission)
-  if (start < 0) return { kind: "missing" }
+  if (start < 0) {
+    // Only a readable user history from the expected session can establish
+    // that a plain prompt was never submitted.
+    return {
+      kind: "missing",
+      verifiedHistory:
+        messages.length === parsed.messages.length &&
+        messages.every(
+          (message) =>
+            typeof message.type === "string" &&
+            (message.type !== "user" || typeof message.text === "string"),
+        ),
+    }
+  }
   if (
     messages.some((message, index) => index > start && isSubmission(message))
   ) {
@@ -247,8 +273,16 @@ const parsePromptReply = (
   })
   const followedByUser = (index: number) =>
     steps.slice(index + 1).some((message) => message.type === "user")
-  const invalid = (index: number) =>
-    followedByUser(index) ? ambiguousUserMessage : found()
+  const invalid = (index: number): PromptExecution =>
+    followedByUser(index)
+      ? ambiguousUserMessage
+      : "promptDigest" in input
+        ? {
+            kind: "ambiguous",
+            message:
+              "OpenCode returned an incomplete or malformed Implement history. Check the original session before retrying.",
+          }
+        : found()
 
   const preceding: string[] = []
   let unrecoveredError: OpenCodeStructuredError | undefined
@@ -333,6 +367,7 @@ const parsePromptReply = (
     return found(
       {
         kind: "reply",
+        completedAt: message.time.completed,
         reply: {
           assistantText: text,
           precedingAssistantText: preceding.join("\n"),

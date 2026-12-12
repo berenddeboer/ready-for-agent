@@ -194,6 +194,8 @@ export const Claude = {
           readonly command?: string
           readonly timeout?: Duration.Input
           readonly onSessionId?: StartTurnInput["onSessionId"]
+          readonly onTerminalReply?: StartTurnInput["onTerminalReply"]
+          readonly onPromptAccepted?: ContinueTurnInput["onPromptAccepted"]
         }): Effect.Effect<
           { readonly sessionId: string; readonly assistantText: string },
           AgentBackendError
@@ -239,9 +241,17 @@ export const Claude = {
               env: environment,
               timeout: input.timeout ?? defaultTimeout,
               knownSessionId: input.sessionId,
+              onTerminalReply: input.onTerminalReply,
               observerLabel: "Claude Code",
               parseLine: (line) => {
+                const previous = stream
                 stream = foldClaudeStreamLine(stream, line)
+                if (
+                  !previous.promptAccepted &&
+                  stream.promptAccepted &&
+                  stream.sessionId === input.sessionId
+                )
+                  input.onPromptAccepted?.()
 
                 if (stream.malformedLine) {
                   return {}

@@ -51,6 +51,7 @@ import type {
 } from "./errors.js"
 import type { ImplementTurnResult } from "./implement.js"
 import type { ImplementError } from "./implement-errors.js"
+import type { ImplementAttempt, ImplementRetry } from "./implement-recovery.js"
 import type { InstallDependenciesError } from "./install-dependencies-errors.js"
 import type { MarkPrReadyForReviewResult } from "./mark-pr-ready-for-review.js"
 import type { MarkPrReadyForReviewError } from "./mark-pr-ready-for-review-errors.js"
@@ -132,6 +133,14 @@ export interface LifecycleStepContext {
   readonly resumeAnswer?: string
   readonly trackImplementStop?: TrackImplementStop
   readonly recoveredImplementReply?: AgentTurnResult
+  readonly implementRetry?: ImplementRetry
+  readonly prepareImplementAttempt?: (inputs: ImplementAttempt) => void
+  /** Backends without exact-turn export: reserve a clarification or retain the returned final. */
+  readonly checkpointImplementReply?: (
+    sessionId: string,
+    reply: AgentTurnResult | null,
+    stage?: "terminal",
+  ) => Effect.Effect<void, WorkItemLifecycleDatabaseError>
   /** Stage the request if the reply's stop record and outcome must commit together. */
   readonly stageCiRepairRetry?: (request: {
     readonly sessionId: string
@@ -218,6 +227,11 @@ export type RunHandlerError =
  * surface; the lifecycle module selects the handler from the pending step.
  */
 export interface LifecycleStepsShape {
+  readonly implementFingerprint?: (cwd: string) => Effect.Effect<string | null>
+  readonly unchangedSinceImplementReply?: (
+    cwd: string,
+    completedAt: number,
+  ) => Effect.Effect<boolean | null>
   readonly createWorktree: (
     context: LifecycleStepContext,
   ) => Effect.Effect<CreateWorktreeResult, LifecycleStepError>

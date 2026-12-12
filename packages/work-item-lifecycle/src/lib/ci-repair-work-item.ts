@@ -132,9 +132,10 @@ export interface CiRepairTarget {
   readonly failingRuns: readonly CiRepairFailingRun[]
 }
 
-/**
- * Implement prompt for a CI Repair Work Item. No Issue.
- */
+export const ciRetryReportInstruction =
+  "During investigation you may request one harness-mediated retry of an observed failing GitHub run, without a human or a code change. End this turn with exactly READY_FOR_AGENT_RESULT: RETRY_FAILED_JOBS: <runIdentity>, using one of the listed run identities."
+
+/** Implement prompt for a CI Repair Work Item. No Issue. */
 export const buildCiRepairImplementPrompt = (
   input: CiRepairTarget & {
     readonly mode: "start" | "continue"
@@ -155,7 +156,7 @@ export const buildCiRepairImplementPrompt = (
     "Read CI logs yourself. You have read-only access to CI logs. Do not rerun, cancel, or otherwise mutate CI yourself, and do not replay migrations against shared databases.",
     ...(input.canRequestRetry === true
       ? [
-          "During investigation you may request one harness-mediated retry of an observed failing GitHub run, without a human or a code change. End this turn with exactly READY_FOR_AGENT_RESULT: RETRY_FAILED_JOBS: <runIdentity>, using one of the listed run identities.",
+          ciRetryReportInstruction,
           "The harness retries failed jobs, waits for active siblings, and returns the observed result to this session. Do not report completion before seeing that result.",
         ]
       : []),

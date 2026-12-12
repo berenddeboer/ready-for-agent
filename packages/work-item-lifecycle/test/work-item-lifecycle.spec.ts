@@ -20,7 +20,9 @@ import {
   type ActiveAgentBackend,
   AgentBackend,
   AgentBackendConfigError,
+  AgentBackendExitError,
   type PendingImplementStop,
+  getBuiltInAgentBackend,
 } from "@ready-for-agent/agent-backend"
 import { DatabaseTest, makeFileDatabaseTest } from "@ready-for-agent/db/test"
 import {
@@ -97,6 +99,10 @@ import {
   stubGitLabServiceLayer,
   stubLinearServiceLayer,
 } from "../src/index.js"
+import {
+  implementFingerprint,
+  unchangedSinceImplementReply,
+} from "../src/lib/implement-recovery.js"
 import { withOpenCodeHandoffReplay } from "./open-code-handoff-replay.js"
 import { describe, expect, it, setDefaultTimeout } from "bun:test"
 
@@ -12904,46 +12910,638 @@ describe("WorkItemLifecycle", () => {
       )
     })
 
-    it("rechecks a persisted plain prompt on each Retry and continues in the existing worktree", async () => {
-      const dir = await mkdtemp(join(tmpdir(), "rfa-plain-implement-stop-"))
+    it.each([
+      "legacy",
+      "legacy changed",
+      "legacy failed submission",
+      "no checkpoint changed",
+      "no checkpoint failed submission",
+      "no checkpoint delivered",
+      "no checkpoint delivered then interrupted",
+      "no checkpoint delivered then changed",
+      "no checkpoint unchanged",
+      "completed",
+      "crash attached",
+      "crash standalone",
+      "crash deleted file",
+      "crash without reflog",
+      "crash without reflog moved branch",
+      "crash linked moved branch",
+      "crash linked unchanged",
+      "crash missing timestamp",
+      "crash changed",
+      "interrupted",
+      "unsubmitted start",
+      "unsubmitted continuation",
+      "unconfirmed client",
+      "transient",
+      "missing",
+      "worktree",
+      "instructions",
+      "operator",
+      "invalid",
+      "clarification",
+    ] as const)(
+      "rechecks a persisted plain prompt on Retry after restart: %s",
+      async (scenario) => {
+        const dir = await mkdtemp(join(tmpdir(), "rfa-plain-implement-stop-"))
+        const dbPath = join(dir, "restart.db")
+        const worktreePath = join(dir, "worktree")
+        const editedFile = join(worktreePath, "completed.txt")
+        const marker = "READY_FOR_AGENT_RESULT: DECISION_NEEDED"
+        const crashed = scenario.startsWith("crash")
+        const untracked = scenario.startsWith("no checkpoint")
+        const legacy = scenario.startsWith("legacy")
+        const failedSubmission = scenario.endsWith("failed submission")
+        const delivered = scenario.startsWith("no checkpoint delivered")
+        const interruptedAfterDelivery =
+          scenario === "no checkpoint delivered then interrupted"
+        const linked = scenario.startsWith("crash linked")
+        const bare = join(dir, "repo.git")
+        const movedBranch = scenario.endsWith("moved branch")
+        const changedAfterCrash = scenario === "crash changed"
+        const unknownCompletion = scenario === "crash missing timestamp"
+        const recoveredFinal =
+          scenario === "completed" ||
+          (crashed && !changedAfterCrash && !movedBranch && !unknownCompletion)
+        let completedAt = 0
+        const target = {
+          sessionId: "ses_saved_plain",
+          ...(scenario === "crash standalone"
+            ? { invocation: { unit: "original", cgroupPath: "/fixture" } }
+            : { serverKey: "original", localPid: 12345 }),
+          ...(legacy ? {} : { promptDigest: "unique-turn-digest" }),
+        }
+        let implementCalls = 0
+        const prompts: string[] = []
+        const turnBackend = AgentBackend.of({
+          inspect: () => Effect.die("Unexpected backend inspection"),
+          startTurn: (input) =>
+            Effect.gen(function* () {
+              const track = input.trackImplementStop
+              if (track === undefined)
+                return yield* Effect.die("Missing stop tracker")
+              prompts.push(input.prompt)
+              if (implementCalls > 0) {
+                expect(scenario).toBe("missing")
+                implementCalls++
+                return { sessionId: "ses_fresh", assistantText: "Done" }
+              }
+              expect(input.prompt).toContain(
+                scenario === "clarification"
+                  ? "Inspect the failing runs"
+                  : "Implement GitHub issue",
+              )
+              if (untracked) {
+                if (!input.onSessionId)
+                  return yield* Effect.die("Missing session observer")
+                yield* input.onSessionId(target.sessionId).pipe(Effect.orDie)
+              } else yield* track.started(target).pipe(Effect.orDie)
+              implementCalls += 1
+              if (scenario === "crash deleted file")
+                yield* Effect.promise(() =>
+                  rm(join(worktreePath, "obsolete.txt")),
+                )
+              yield* Effect.promise(() => writeFile(editedFile, "first turn"))
+              yield* Effect.promise(() =>
+                writeFile(
+                  join(worktreePath, ".ready-for-agent", "scope.md"),
+                  "Progress: already checked the build",
+                ),
+              )
+              if (
+                !legacy &&
+                !untracked &&
+                !crashed &&
+                scenario !== "unconfirmed client"
+              )
+                yield* track.stopped(target).pipe(Effect.orDie)
+              if (scenario === "transient") {
+                return yield* AgentBackendExitError.new({
+                  cwd: worktreePath,
+                  exitCode: 1,
+                  classification: "retryable_provider_error",
+                  providerCode: "server_overloaded",
+                  message: "Selected model is at capacity.",
+                })
+              }
+              return yield* new AgentBackendConfigError({
+                message:
+                  "OpenCode API client was interrupted during stop confirmation",
+              })
+            }),
+          continueTurn: (input) =>
+            Effect.gen(function* () {
+              const track = input.trackImplementStop
+              if (track === undefined)
+                return yield* Effect.die("Missing stop tracker")
+              expect(input.sessionId).toBe(target.sessionId)
+              prompts.push(input.prompt)
+              if (failedSubmission && prompts.length === 2)
+                return yield* new AgentBackendConfigError({
+                  message: "Client failed to launch before submission",
+                })
+              if (delivered) {
+                implementCalls++
+                input.onPromptAccepted?.()
+                if (prompts.length === 2 && interruptedAfterDelivery)
+                  return yield* Effect.interrupt
+                if (prompts.length === 2)
+                  return yield* new AgentBackendConfigError({
+                    message:
+                      "Interrupted after the session received the prompt",
+                  })
+                return { sessionId: target.sessionId, assistantText: "Done" }
+              }
+              expect(input.cwd).toBe(worktreePath)
+              expect(
+                yield* Effect.promise(() => readFile(editedFile, "utf8")),
+              ).toBe(
+                scenario === "worktree" || changedAfterCrash
+                  ? "later edit"
+                  : "first turn",
+              )
+              const replacement = {
+                ...target,
+                promptDigest: "continuation-digest",
+              }
+              yield* track.started(replacement).pipe(Effect.orDie)
+              implementCalls += 1
+              yield* track.stopped(replacement).pipe(Effect.orDie)
+              if (
+                scenario === "unsubmitted continuation" &&
+                implementCalls === 2
+              )
+                return yield* new AgentBackendConfigError({
+                  message: "Client exited before submission",
+                })
+              if (scenario === "clarification") {
+                return yield* new AgentBackendConfigError({
+                  message: "Failed to read clarification",
+                })
+              }
+              return { sessionId: target.sessionId, assistantText: "Done" }
+            }),
+        })
+        const steps = Layer.effect(
+          LifecycleSteps,
+          Effect.gen(function* () {
+            const services = yield* Effect.context<
+              | DbService
+              | SqlClient.SqlClient
+              | ActiveAgentBackend
+              | GitHubService
+              | LinearService
+            >()
+            return LifecycleSteps.of({
+              ...successfulSteps,
+              createWorktree: () =>
+                Effect.promise(async () => {
+                  if (linked) {
+                    await Bun.$`git init --bare -q ${bare}`.quiet()
+                    await Bun.$`git --git-dir=${bare} worktree add -q -b topic ${worktreePath}`.quiet()
+                  } else {
+                    await mkdir(worktreePath)
+                    await Bun.$`git init -q`.cwd(worktreePath).quiet()
+                  }
+                  if (scenario.startsWith("crash without reflog"))
+                    await Bun.$`git config core.logAllRefUpdates false`
+                      .cwd(worktreePath)
+                      .quiet()
+                  if (scenario === "crash deleted file") {
+                    await writeFile(join(worktreePath, "obsolete.txt"), "old")
+                    await Bun.$`git add obsolete.txt`.cwd(worktreePath).quiet()
+                  }
+                  await Bun.$`git -c user.name=Test -c user.email=test@example.org commit -qm initial --allow-empty`
+                    .cwd(worktreePath)
+                    .quiet()
+                  return { worktreePath, startingCommitOid: "abc123" }
+                }),
+              implementFingerprint: (cwd) =>
+                implementFingerprint(cwd).pipe(
+                  Effect.provide(BunServices.layer),
+                ),
+              unchangedSinceImplementReply: (cwd, time) =>
+                unchangedSinceImplementReply(cwd, time).pipe(
+                  Effect.provide(BunServices.layer),
+                ),
+              implement: (context) =>
+                implement(context).pipe(
+                  Effect.provideContext(services),
+                  Effect.provideService(AgentBackend, turnBackend),
+                  Effect.provide(disabledKeymaxxerLayer),
+                  Effect.provide(BunServices.layer),
+                ),
+            })
+          }),
+        )
+        try {
+          const id = await Effect.runPromise(
+            Effect.gen(function* () {
+              const lifecycle = yield* WorkItemLifecycle
+              const { repository, issue } = yield* seedActionableIssue
+              const created = yield* lifecycle.implementNow(
+                repository.id,
+                issue.nativeId,
+              )
+              yield* runJob
+              yield* runJob
+              if (legacy || untracked) yield* TestClock.setTime(1000)
+              if (scenario === "clarification") {
+                yield* (yield* SqlClient.SqlClient).unsafe(
+                  `UPDATE work_item SET origin = 'ci_repair', ci_repair_default_branch = 'main',
+                   issue_number = NULL, issue_tracker = NULL, issue_native_id = NULL,
+                   issue_display_id = NULL, issue_url = NULL WHERE id = ?`,
+                  [created.id],
+                )
+              }
+              yield* runJob
+              const failed = yield* lifecycle.getWorkItem(created.id)
+              completedAt = Date.now()
+              expect(failed.stepRuns.at(-1)).toMatchObject({
+                step: "implement",
+                status: "failed",
+              })
+              if (scenario === "transient")
+                expect(failed.stepRuns.at(-1)?.reasonCode).toBe(
+                  STEP_RUN_REASON.transientProviderError,
+                )
+              if (
+                scenario === "instructions" ||
+                scenario === "legacy changed" ||
+                scenario === "no checkpoint changed" ||
+                delivered ||
+                failedSubmission ||
+                scenario === "unsubmitted continuation"
+              ) {
+                if (legacy || untracked) yield* TestClock.setTime(2000)
+                yield* (yield* DbService).storeIssue({
+                  ...sampleIssueFields,
+                  repositoryId: repository.id,
+                  issueNumber: 42,
+                  body: "Include the migration",
+                })
+              }
+              if (
+                scenario === "operator" ||
+                scenario === "unsubmitted continuation"
+              ) {
+                yield* (yield* SqlClient.SqlClient).unsafe(
+                  "UPDATE work_item SET resume_answer = ? WHERE id = ?",
+                  ["Use the smaller scope", created.id],
+                )
+              }
+              return created.id
+            }).pipe(Effect.provide(makeRestartTestLayer(steps, dbPath))),
+          )
+          let blocked: string | undefined
+          if (movedBranch) {
+            const commit =
+              await Bun.$`git -c user.name=Test -c user.email=test@example.org commit-tree HEAD^{tree} -p HEAD -m later`
+                .cwd(worktreePath)
+                .text()
+            if (linked) {
+              const log = (
+                await Bun.$`git rev-parse --path-format=absolute --git-path logs/HEAD`
+                  .cwd(worktreePath)
+                  .text()
+              ).trim()
+              const before = await readFile(log, "utf8")
+              await Bun.$`git --git-dir=${bare} update-ref refs/heads/topic ${commit.trim()}`.quiet()
+              expect(await readFile(log, "utf8")).toBe(before)
+            } else {
+              await Bun.$`git update-ref HEAD ${commit.trim()}`
+                .cwd(worktreePath)
+                .quiet()
+            }
+          }
+          if (scenario === "worktree" || changedAfterCrash)
+            await writeFile(editedFile, "later edit")
+          const backend = {
+            recoverImplementTurn: (backendId, input) => {
+              expect(backendId).toBe("opencode")
+              expect(input).toMatchObject({
+                ...target,
+                cwd: worktreePath,
+                ...(implementCalls > 1
+                  ? { promptDigest: "continuation-digest" }
+                  : {}),
+              })
+              if (blocked)
+                return Effect.fail(
+                  new AgentBackendConfigError({
+                    message: `then retry Implement: ${blocked}`,
+                  }),
+                )
+              if (scenario === "missing")
+                return Effect.succeed("missing" as const)
+              if (
+                scenario === "unsubmitted start" ||
+                scenario === "unconfirmed client" ||
+                (scenario === "unsubmitted continuation" &&
+                  implementCalls === 2)
+              )
+                return Effect.succeed("unsubmitted" as const)
+              if (scenario === "interrupted" || scenario === "transient")
+                return Effect.succeed(undefined)
+              if (scenario === "clarification")
+                return Effect.succeed({
+                  sessionId: target.sessionId,
+                  assistantText: marker,
+                })
+              return Effect.succeed({
+                sessionId: target.sessionId,
+                ...(unknownCompletion ? {} : { completedAt }),
+                assistantText:
+                  scenario === "invalid"
+                    ? "READY_FOR_AGENT_RESULT: DECISION_NEEDED\nTrailing text"
+                    : "Verified.",
+              })
+            },
+            verifyImplementStopped: (backendId, input) =>
+              Effect.suspend(() => {
+                expect(backendId).toBe("opencode")
+                expect(input).toMatchObject({
+                  ...target,
+                  cwd: worktreePath,
+                  forRetry: true,
+                })
+                return blocked === undefined
+                  ? Effect.void
+                  : Effect.fail(
+                      new AgentBackendConfigError({ message: blocked }),
+                    )
+              }),
+          } satisfies Parameters<typeof stubActiveAgentBackendLayer>[0]
+          if (delivered) {
+            await Effect.runPromise(
+              Effect.gen(function* () {
+                const lifecycle = yield* WorkItemLifecycle
+                yield* TestClock.setTime(2500)
+                yield* lifecycle.retry(id)
+                yield* runJob
+                expect(prompts[1]).toContain("Include the migration")
+                const item = yield* lifecycle.getWorkItem(id)
+                const latest = item.stepRuns.at(-1)
+                expect(latest?.status).toBe(
+                  interruptedAfterDelivery ? "interrupted" : "failed",
+                )
+                expect(latest?.reasonDetail).toContain("deliveredInput")
+                expect(latest?.reasonDetail).not.toContain(
+                  "Include the migration",
+                )
+                if (scenario === "no checkpoint delivered then changed") {
+                  yield* TestClock.setTime(2800)
+                  yield* (yield* DbService).storeIssue({
+                    ...sampleIssueFields,
+                    repositoryId: item.repositoryId,
+                    issueNumber: 42,
+                    body: "Add rollback support",
+                  })
+                }
+              }).pipe(
+                Effect.provide(makeRestartTestLayer(steps, dbPath, backend)),
+              ),
+            )
+          }
+          await Effect.runPromise(
+            Effect.gen(function* () {
+              const lifecycle = yield* WorkItemLifecycle
+              const sql = yield* SqlClient.SqlClient
+              const pending = sql.unsafe<{
+                pending_implement_stop: string | null
+              }>("SELECT pending_implement_stop FROM work_item WHERE id = ?", [
+                id,
+              ])
+              const saved = (yield* pending)[0]?.pending_implement_stop
+              if (legacy || untracked) yield* TestClock.setTime(3000)
+              if (untracked) expect(saved).toBeNull()
+              else {
+                expect(saved).toContain(target.sessionId)
+                expect(saved).not.toContain("already checked")
+                expect(saved).not.toContain("Implement GitHub")
+              }
+              for (const condition of legacy || recoveredFinal
+                ? ["still active", "server unreachable"]
+                : []) {
+                blocked = condition
+                yield* lifecycle.retry(id)
+                yield* runJob
+                const item = yield* lifecycle.getWorkItem(id)
+                expect(item.state).toBe("implement")
+                const latest = item.stepRuns.at(-1)
+                expect(latest?.status).toBe("failed")
+                expect(latest?.reasonMessage).toContain(condition)
+                expect(latest?.reasonMessage).toContain("then retry Implement")
+                expect(implementCalls).toBe(1)
+                expect((yield* pending)[0]?.pending_implement_stop).toBe(saved)
+              }
+              blocked = undefined
+              yield* lifecycle.retry(id)
+              yield* runJob
+              if (delivered) {
+                expect(prompts[2]).toContain("only unfinished")
+                expect(prompts[2]).not.toContain("Include the migration")
+                if (scenario === "no checkpoint delivered then changed")
+                  expect(prompts[2]).toContain("Add rollback support")
+                else expect(prompts[2]).not.toContain("issue_body")
+              }
+              if (failedSubmission) {
+                expect(prompts[1]).toContain("Include the migration")
+                expect((yield* pending)[0]?.pending_implement_stop).toBe(saved)
+                expect(implementCalls).toBe(1)
+                yield* TestClock.setTime(4000)
+                yield* lifecycle.retry(id)
+                yield* runJob
+                expect(prompts[2]).toContain("Include the migration")
+              }
+              if (scenario === "unconfirmed client" || unknownCompletion) {
+                const item = yield* lifecycle.getWorkItem(id)
+                expect(item.stepRuns.at(-1)?.reasonMessage).toContain(
+                  unknownCompletion
+                    ? "Cannot verify the worktree"
+                    : "not been confirmed stopped",
+                )
+                expect(implementCalls).toBe(1)
+                expect((yield* pending)[0]?.pending_implement_stop).toBe(saved)
+                return
+              }
+              if (scenario === "unsubmitted continuation") {
+                yield* lifecycle.retry(id)
+                yield* runJob
+                expect(prompts[2]).toContain("Include the migration")
+                expect(prompts[2]).toContain("Use the smaller scope")
+                expect(prompts[2]).toEqual(prompts[1])
+              }
+              if (scenario === "clarification") {
+                expect(prompts[1]).toContain(
+                  "only the missing operator question",
+                )
+                expect(prompts[1]).not.toContain("Inspect the failing runs")
+                yield* lifecycle.retry(id)
+                yield* runJob
+                const rejected = yield* lifecycle.getWorkItem(id)
+                expect(rejected.state).toBe("implement")
+                expect(rejected.stepRuns.at(-1)?.reasonMessage).toContain(
+                  "one permitted clarification",
+                )
+                expect(implementCalls).toBe(2)
+                return
+              }
+              if (scenario === "invalid") {
+                yield* lifecycle.retry(id)
+                yield* runJob
+                const rejected = yield* lifecycle.getWorkItem(id)
+                expect(rejected.state).toBe("implement")
+                expect(rejected.stepRuns.at(-1)?.reasonMessage).toContain(
+                  "invalid decision marker",
+                )
+                expect(implementCalls).toBe(1)
+                return
+              }
+              const recovered = yield* lifecycle.getWorkItem(id)
+              expect(recovered).toMatchObject({
+                state: "assess_changes",
+                sessionId:
+                  scenario === "missing" ? "ses_fresh" : target.sessionId,
+                worktreePath,
+              })
+              expect(
+                recovered.stepRuns.filter(
+                  (step) =>
+                    step.step === "implement" && step.status === "succeeded",
+                ),
+              ).toHaveLength(1)
+              expect(
+                recovered.stepRuns.filter(
+                  (step) => step.step === "assess_changes",
+                ),
+              ).toHaveLength(1)
+              expect(implementCalls).toBe(
+                recoveredFinal
+                  ? 1
+                  : scenario === "unsubmitted continuation" || delivered
+                    ? 3
+                    : 2,
+              )
+              if (recoveredFinal) {
+                yield* lifecycle.retry(id).pipe(Effect.flip)
+                expect(implementCalls).toBe(1)
+              } else if (
+                scenario === "missing" ||
+                scenario === "unsubmitted start"
+              ) {
+                expect(prompts[1]).toContain("Inspect the current GitHub Issue")
+                expect(prompts[1]).toContain("already checked the build")
+                expect(
+                  prompts[1]?.includes("previous session is unavailable"),
+                ).toBe(scenario === "missing")
+              } else {
+                expect(prompts[1]).toContain("only unfinished")
+                expect(prompts[1]).toContain(
+                  "READY_FOR_AGENT_RESULT: DECISION_NEEDED",
+                )
+                expect(prompts[1]).not.toContain("already checked the build")
+                expect(prompts[1]).not.toContain(
+                  "Inspect the current GitHub Issue",
+                )
+                expect(prompts[1]).not.toContain("## Scope handoff")
+                if (scenario === "worktree" || changedAfterCrash || movedBranch)
+                  expect(prompts[1]).toContain("worktree changed")
+                if (
+                  scenario === "no checkpoint unchanged" ||
+                  scenario === "legacy"
+                )
+                  expect(prompts[1]).not.toContain("issue_body")
+                if (
+                  scenario === "instructions" ||
+                  scenario === "legacy changed" ||
+                  scenario === "no checkpoint changed"
+                )
+                  expect(prompts[1]).toContain("Include the migration")
+                if (scenario === "operator")
+                  expect(prompts[1]).toContain("Use the smaller scope")
+              }
+              expect((yield* pending)[0]?.pending_implement_stop).toBeNull()
+            }).pipe(
+              Effect.provide(makeRestartTestLayer(steps, dbPath, backend)),
+            ),
+          )
+        } finally {
+          await rm(dir, { recursive: true, force: true })
+        }
+      },
+    )
+
+    it.each([
+      ["claude", "completed"],
+      ["codex", "completed"],
+      ["grok", "completed"],
+      ["claude", "terminal before cleanup"],
+      ["codex", "terminal before cleanup"],
+      ["grok", "terminal before cleanup"],
+      ["claude", "terminal before cleanup stale"],
+      ["claude", "CI observation"],
+      ["claude", "stale"],
+      ["codex", "invalid"],
+      ["grok", "interrupted clarification"],
+      ["claude", "completed clarification"],
+    ] as const)("retries %s after restart: %s", async (backendId, scenario) => {
+      const registration = getBuiltInAgentBackend(backendId)
+      if (!registration) throw new Error("Unknown backend")
+      const dir = await mkdtemp(join(tmpdir(), "rfa-implement-reply-"))
       const dbPath = join(dir, "restart.db")
       const worktreePath = join(dir, "worktree")
-      const editedFile = join(worktreePath, "completed.txt")
-      const target = {
-        sessionId: "ses_saved_plain",
-        serverKey: "original",
-        localPid: 12345,
-      }
-      let implementCalls = 0
-      const turnBackend = AgentBackend.of({
-        inspect: () => Effect.die("Unexpected backend inspection"),
+      const early = scenario.startsWith("terminal before cleanup")
+      const stale = scenario.endsWith("stale")
+      const sessionId = "original-session"
+      const marker = "READY_FOR_AGENT_RESULT: DECISION_NEEDED"
+      const repair = scenario.endsWith("clarification")
+      const observation = scenario === "CI observation"
+      const diagnostics =
+        "GitHub replacement attempt 2 finished with conclusion success"
+      const prompts: string[] = []
+      let restarted = false
+      const agent = AgentBackend.of({
+        inspect: () => Effect.die("Unexpected inspection"),
         startTurn: (input) =>
           Effect.gen(function* () {
-            const track = input.trackImplementStop
-            if (track === undefined)
-              return yield* Effect.die("Missing stop tracker")
-            yield* track.started(target).pipe(Effect.orDie)
-            implementCalls += 1
-            yield* Effect.promise(() => writeFile(editedFile, "first turn"))
-            return yield* new AgentBackendConfigError({
-              message:
-                "OpenCode API client was interrupted during stop confirmation",
-            })
+            prompts.push(input.prompt)
+            if (input.onSessionId)
+              yield* input.onSessionId(sessionId).pipe(Effect.orDie)
+            if (early) {
+              if (!input.onTerminalReply)
+                return yield* Effect.die("Missing terminal observer")
+              yield* input.onTerminalReply({
+                sessionId,
+                assistantText: "Verified.",
+              })
+              // The transport never returns the result to the step handler.
+              return yield* Effect.interrupt
+            }
+            return {
+              sessionId,
+              assistantText: repair
+                ? marker
+                : scenario === "invalid"
+                  ? `${marker}\nTrailing text`
+                  : "Verified.",
+            }
           }),
         continueTurn: (input) =>
           Effect.gen(function* () {
-            const track = input.trackImplementStop
-            if (track === undefined)
-              return yield* Effect.die("Missing stop tracker")
-            expect(input.sessionId).toBe(target.sessionId)
-            expect(input.cwd).toBe(worktreePath)
-            expect(
-              yield* Effect.promise(() => readFile(editedFile, "utf8")),
-            ).toBe("first turn")
-            yield* track.started(target).pipe(Effect.orDie)
-            implementCalls += 1
-            yield* track.stopped(target).pipe(Effect.orDie)
-            return { sessionId: target.sessionId, assistantText: "Done" }
+            expect(input.sessionId).toBe(sessionId)
+            prompts.push(input.prompt)
+            if (observation && prompts.length <= 2) {
+              if (prompts.length === 2) input.onPromptAccepted?.()
+              return yield* Effect.interrupt
+            }
+            if (scenario === "interrupted clarification")
+              return yield* Effect.interrupt
+            return {
+              sessionId,
+              assistantText: repair ? `Which version?\n${marker}` : "Updated.",
+            }
           }),
       })
       const steps = Layer.effect(
@@ -12959,21 +13557,35 @@ describe("WorkItemLifecycle", () => {
           return LifecycleSteps.of({
             ...successfulSteps,
             createWorktree: () =>
-              Effect.promise(async () => {
-                await mkdir(worktreePath)
-                return { worktreePath, startingCommitOid: "abc123" }
+              Effect.succeed({
+                worktreePath,
+                startingCommitOid: "abc123",
               }),
+            implementFingerprint: (cwd) =>
+              implementFingerprint(cwd).pipe(Effect.provide(BunServices.layer)),
+            unchangedSinceImplementReply: (cwd, time) =>
+              unchangedSinceImplementReply(cwd, time).pipe(
+                Effect.provide(BunServices.layer),
+              ),
             implement: (context) =>
               implement(context).pipe(
                 Effect.provideContext(services),
-                Effect.provideService(AgentBackend, turnBackend),
+                Effect.provideService(AgentBackend, agent),
                 Effect.provide(disabledKeymaxxerLayer),
                 Effect.provide(BunServices.layer),
+                // Lose the handler outcome before the lifecycle can commit it.
+                Effect.tap(() => (restarted ? Effect.void : Effect.interrupt)),
               ),
           })
         }),
       )
+      const layer = () =>
+        makeRestartTestLayer(steps, dbPath, { registrations: [registration] })
       try {
+        await Bun.$`git init -q ${worktreePath}`.quiet()
+        await Bun.$`git -c user.name=Test -c user.email=test@example.org commit -qm initial --allow-empty`
+          .cwd(worktreePath)
+          .quiet()
         const id = await Effect.runPromise(
           Effect.gen(function* () {
             const lifecycle = yield* WorkItemLifecycle
@@ -12984,72 +13596,102 @@ describe("WorkItemLifecycle", () => {
             )
             yield* runJob
             yield* runJob
+            const sql = yield* SqlClient.SqlClient
+            yield* sql.unsafe(
+              `UPDATE work_item SET agent_backend = ?, execution_profile_present = 1,
+            execution_profile_build_model = 'test-model', execution_profile_review_same_as_build = 1 WHERE id = ?`,
+              [backendId, created.id],
+            )
+            if (repair || observation)
+              yield* sql.unsafe(
+                `UPDATE work_item SET origin = 'ci_repair', ci_repair_default_branch = 'main',
+            issue_number = NULL, issue_tracker = NULL, issue_native_id = NULL,
+            issue_display_id = NULL, issue_url = NULL WHERE id = ?`,
+                [created.id],
+              )
+            if (observation)
+              yield* sql.unsafe(
+                `UPDATE work_item SET session_id = ?, ci_repair_failing_runs = ?, ci_repair_retry = ? WHERE id = ?`,
+                [
+                  sessionId,
+                  JSON.stringify([{ runIdentity: "10:1" }]),
+                  JSON.stringify({
+                    runId: 10,
+                    attempt: 1,
+                    requestedAt: 1,
+                    phase: { kind: "observed", message: diagnostics },
+                  }),
+                  created.id,
+                ],
+              )
             yield* runJob
-            const failed = yield* lifecycle.getWorkItem(created.id)
-            expect(failed.stepRuns.at(-1)).toMatchObject({
-              step: "implement",
-              status: "failed",
-            })
+            const initial = yield* lifecycle.getWorkItem(created.id)
+            expect(initial.stepRuns.at(-1)?.status).toBe(
+              observation
+                ? "queued"
+                : scenario === "invalid"
+                  ? "failed"
+                  : "interrupted",
+            )
+            expect(prompts).toHaveLength(repair ? 2 : 1)
+            if (observation) expect(prompts[0]).toContain(diagnostics)
+            if (repair)
+              expect(prompts[1]).toContain("only the missing operator question")
             return created.id
-          }).pipe(Effect.provide(makeRestartTestLayer(steps, dbPath))),
+          }).pipe(Effect.provide(layer())),
         )
-        let blocked: string | undefined
-        const backend = {
-          verifyImplementStopped: (backendId, input) =>
-            Effect.suspend(() => {
-              expect(backendId).toBe("opencode")
-              expect(input).toEqual({
-                ...target,
-                cwd: worktreePath,
-                forRetry: true,
-              })
-              return blocked === undefined
-                ? Effect.void
-                : Effect.fail(new AgentBackendConfigError({ message: blocked }))
-            }),
-        } satisfies Parameters<typeof stubActiveAgentBackendLayer>[0]
+        restarted = true
+        if (stale) await writeFile(join(worktreePath, "edit.txt"), "later edit")
         await Effect.runPromise(
           Effect.gen(function* () {
             const lifecycle = yield* WorkItemLifecycle
-            const sql = yield* SqlClient.SqlClient
-            const pending = sql.unsafe<{
+            const retry = Effect.gen(function* () {
+              // Interrupted CI observations already have a scheduled retry.
+              if (!observation) yield* lifecycle.retry(id)
+              yield* runJob
+              return yield* lifecycle.getWorkItem(id)
+            })
+            const item = yield* retry
+            if (observation) {
+              expect(prompts[1]).toContain(diagnostics)
+              expect(prompts[1]).toContain("Do not request another CI retry")
+              expect(prompts[1]).not.toContain("Inspect the failing runs")
+              expect((yield* retry).state).toBe("assess_changes")
+              expect(prompts).toHaveLength(3)
+              expect(prompts[2]).not.toContain(diagnostics)
+              return
+            }
+            expect(prompts).toHaveLength(repair || stale ? 2 : 1)
+            if (
+              scenario === "invalid" ||
+              scenario === "interrupted clarification"
+            ) {
+              const repeated = yield* retry
+              expect(repeated.stepRuns.at(-1)?.reasonMessage).toContain(
+                repair ? "one permitted" : "invalid decision marker",
+              )
+              expect(prompts).toHaveLength(repair ? 2 : 1)
+              return
+            }
+            if (repair) {
+              expect(item.state).toBe("needs_human")
+              expect(item.stepRuns.at(-1)?.reasonMessage).toContain(
+                "Which version?",
+              )
+            } else {
+              expect(item.state).toBe("assess_changes")
+              expect(
+                item.stepRuns.filter((run) => run.step === "assess_changes"),
+              ).toHaveLength(1)
+              if (stale) expect(prompts[1]).toContain("worktree changed")
+            }
+            const [row] = yield* (yield* SqlClient.SqlClient).unsafe<{
               pending_implement_stop: string | null
             }>("SELECT pending_implement_stop FROM work_item WHERE id = ?", [
               id,
             ])
-            for (const condition of ["still active", "server unreachable"]) {
-              blocked = condition
-              yield* lifecycle.retry(id)
-              yield* runJob
-              const item = yield* lifecycle.getWorkItem(id)
-              expect(item.state).toBe("implement")
-              const latest = item.stepRuns.at(-1)
-              expect(latest?.status).toBe("failed")
-              expect(latest?.reasonMessage).toContain(condition)
-              expect(latest?.reasonMessage).toContain("then retry Implement")
-              expect(implementCalls).toBe(1)
-              expect((yield* pending)[0]?.pending_implement_stop).toBe(
-                JSON.stringify(target),
-              )
-            }
-            blocked = undefined
-            yield* lifecycle.retry(id)
-            yield* runJob
-            const recovered = yield* lifecycle.getWorkItem(id)
-            expect(recovered).toMatchObject({
-              state: "assess_changes",
-              sessionId: target.sessionId,
-              worktreePath,
-            })
-            expect(
-              recovered.stepRuns.filter(
-                (step) =>
-                  step.step === "implement" && step.status === "succeeded",
-              ),
-            ).toHaveLength(1)
-            expect(implementCalls).toBe(2)
-            expect((yield* pending)[0]?.pending_implement_stop).toBeNull()
-          }).pipe(Effect.provide(makeRestartTestLayer(steps, dbPath, backend))),
+            expect(row?.pending_implement_stop).toBeNull()
+          }).pipe(Effect.provide(layer())),
         )
       } finally {
         await rm(dir, { recursive: true, force: true })

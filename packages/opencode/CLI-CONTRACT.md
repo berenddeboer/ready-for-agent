@@ -150,6 +150,7 @@ the parser misses fails the case instead of being treated as compatibility.
 | Implement server identity, non-owned | tracked Implement start/resume and `verifyImplementStopped` | `api get /api/info` for shared discovery/startup; `api get /api/info` with `--server` for shared or non-owned explicit identity | plain prompt interrupt | discovery still launches the CLI; persist the pinned target before running and verify the same process before accepting an idle read |
 | Verify pending Implement stop | `AgentBackend.verifyImplementStopped` | `GET /api/session/active` pinned to the original server in both modes, or for Retry to the current server after the recorded local process exits | plain prompt interrupt; plain prompt server replacement | refuses an active target; accepts an idle target; recovery does not send an interrupt |
 | Reconcile queued Implement stop | `AgentBackend.reconcileQueuedImplementStop` | authenticated HTTP reads of server identity, inbox, session export, running sessions, and cancellation log if the prompt never appears in history | queued Implement Resume | observes the exact prompt's queue and turn outcome; absence without a cancellation record is unverifiable; sends no prompt or interrupt |
+| Recover plain Implement turn | `AgentBackend.recoverImplementTurn` | authenticated HTTP server identity, active sessions and export; for a confirmed stopped standalone invocation, `session export <session-id>` with service disabled | Implement Retry | match the SHA-256 digest of the unique submitted prompt in the original session even after later replies; no `run` or model call |
 | `serve` | `startOwnedOpenCodeServer` | `--hostname 127.0.0.1`, ephemeral `--port`, `OPENCODE_SERVER_PASSWORD`, no `--service` | owned server | authenticated config contains the Keymaxxer URL; missing auth is 401; process cmdline matches; operator service URL unchanged |
 | `service status` | `readOpenCodeServiceStatus` | isolated stopped service; isolated registration of the ephemeral server | service discovery | exact `stopped` text, then the ephemeral URL; does not print the operator URL |
 | jump model pin | `interactiveResumeCommand` + `startInteractiveResume` | `POST .../model` `--data`, directory header, quoting-sensitive path | `apps/ready-for-agent/src/interactive-resume-v2-contract.test.ts` jump pin | pin exits 0; session model matches. Same Nx target as this package |
@@ -179,6 +180,10 @@ A later Reset checks the original attached server without sending another
 interrupt. If the session is still active, the operator can stop it in
 OpenCode and retry Reset. For a standalone turn, Reset stops and verifies
 only the recorded process boundary before removing the worktree.
+If the harness exits before saving the stop checkpoint, Retry verifies that
+the standalone launch boundary has disappeared without stopping it. The exact
+final assistant message's `time.completed` (epoch milliseconds) is retained
+on recovery for checking worktree changes after completion.
 Implement Retry also checks an attached plain prompt without sending an
 interrupt. It can continue when the original server reports the session idle
 or when the recorded local server process is gone and the replacement
@@ -187,6 +192,12 @@ that the original process exited.
 If the session is still active, the operator can wait for it to finish before
 retrying Implement. OpenCode v2 interrupts by session, so operators should let
 Reset finish before starting new work in that session.
+
+For a stopped plain prompt, a valid export of the original idle session with
+no matching prompt permits same-session delivery of the unsent instructions.
+Malformed or mismatched exports block Retry. A standalone export confirms
+session loss only on exit 1 with empty stdout and exactly
+`Session not found: <session-id>` on stderr for the requested session.
 
 `session export` preserves projection order. The harness finds the exact
 stored CLI prompt (stdout does not expose its user message ID) or the known

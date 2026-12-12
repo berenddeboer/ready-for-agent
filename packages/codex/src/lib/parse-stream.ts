@@ -12,6 +12,7 @@ import { classifyCodexExecFailure } from "./classify-exec-error.js"
 
 export type CodexStreamParseState = {
   threadId: string | undefined
+  promptAccepted: boolean
   agentMessages: string[]
   turnCompleted: boolean
   turnFailed: boolean
@@ -24,6 +25,7 @@ export type CodexStreamParseState = {
 
 export const createCodexStreamParseState = (): CodexStreamParseState => ({
   threadId: undefined,
+  promptAccepted: false,
   agentMessages: [],
   turnCompleted: false,
   turnFailed: false,
@@ -90,6 +92,9 @@ export const foldCodexStreamLine = (
       }
       return { ...state, threadId }
     }
+    case "turn.started":
+    case "item.started":
+      return { ...state, promptAccepted: true }
     case "item.completed": {
       if (!isRecord(parsed.item)) {
         return state
@@ -103,6 +108,7 @@ export const foldCodexStreamLine = (
       }
       return {
         ...state,
+        promptAccepted: true,
         agentMessages: [...state.agentMessages, item.text],
       }
     }
@@ -130,7 +136,7 @@ export const foldCodexStreamLine = (
       }
     }
     default:
-      // Non-exhaustive event set (turn.started, item.started, tool events, …).
+      // Non-exhaustive event set (tool events, …).
       return state
   }
 }

@@ -83,6 +83,63 @@ const startTurn = (
   )
 
 describe("Opencode AgentBackend adapter", () => {
+  it.each([
+    [
+      "not submitted",
+      `echo '{"info":{"id":"ses_saved"},"messages":[]}'`,
+      "unsubmitted",
+    ],
+    [
+      "lost session",
+      'echo "Session not found: ses_saved" >&2; exit 1',
+      "missing",
+    ],
+    [
+      "other session",
+      'echo "Session not found: ses_other" >&2; exit 1',
+      "blocked",
+    ],
+    ["temporary failure", 'echo "Database locked" >&2; exit 1', "blocked"],
+    ["invalid JSON", "echo invalid", "blocked"],
+    [
+      "wrong history",
+      `echo '{"info":{"id":"ses_other"},"messages":[]}'`,
+      "blocked",
+    ],
+    [
+      "malformed user",
+      `echo '{"info":{"id":"ses_saved"},"messages":[{"type":"user"}]}'`,
+      "blocked",
+    ],
+  ] as const)(
+    "recovers a stopped standalone Implement turn: %s",
+    async (_, body, expected) => {
+      await withExecutable(body, async (binary) => {
+        const recovery = Effect.runPromise(
+          Effect.gen(function* () {
+            const backend = yield* AgentBackend
+            if (!backend.recoverImplementTurn)
+              throw new Error("Missing recovery")
+            return yield* backend.recoverImplementTurn({
+              cwd: process.cwd(),
+              sessionId: "ses_saved",
+              invocation: { unit: "stopped", cgroupPath: "/fixture" },
+              promptDigest: "next-prompt",
+            })
+          }).pipe(
+            Effect.provide(Opencode.layer({ binary })),
+            Effect.provide(BunServices.layer),
+          ),
+        )
+        if (expected === "blocked") {
+          await expect(recovery).rejects.toThrow(AgentBackendConfigError)
+        } else {
+          await expect(recovery).resolves.toBe(expected)
+        }
+      })
+    },
+  )
+
   it("strips Forge token variables from vault-enabled Agent Turns", async () => {
     await withExecutable(
       [

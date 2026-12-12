@@ -18,6 +18,7 @@ import {
   runCliCapture,
   runCliTurn,
   stopRecordedInvocation,
+  verifyRecordedInvocationStopped,
 } from "@ready-for-agent/agent-backend"
 import {
   buildCommandApiArgs,
@@ -47,6 +48,7 @@ import {
   resolveOpencodeDbPathFromRules,
 } from "./opencode-db-path.js"
 import { readRegisteredEndpoint } from "./opencode-v2-client.js"
+import { classifyOpencodeReadError } from "./opencode-v2-compatibility.js"
 import type { OpencodeV2Reader } from "./opencode-v2-read.js"
 import { startTemporaryOpenCodeServer } from "./owned-server.js"
 import { parseAssistantTextFromLine } from "./parse-assistant-text.js"
@@ -54,6 +56,7 @@ import { parseCommandTaskResultFromLine } from "./parse-command-task-result.js"
 import {
   parseCommandTranscript,
   parseCreatedSessionId,
+  promptDigest,
   readPromptExecution,
 } from "./parse-command-transcript.js"
 import {
@@ -565,7 +568,9 @@ export const Opencode = {
         > = (input) =>
           Effect.gen(function* () {
             if ("invocation" in input) {
-              return yield* stopRecordedInvocation(input.invocation)
+              return yield* input.forRetry
+                ? verifyRecordedInvocationStopped(input.invocation)
+                : stopRecordedInvocation(input.invocation)
             }
             if (input.queuedPromptId !== undefined) {
               const client = yield* originalQueuedPromptClient(input)
@@ -592,6 +597,94 @@ export const Opencode = {
             yield* verifyImplementIdle(input.sessionId, capture)
           })
 
+        const recoverImplementTurn: NonNullable<
+          AgentBackend["Service"]["recoverImplementTurn"]
+        > = (input) =>
+          Effect.gen(function* () {
+            const { cwd, sessionId } = input
+            const unavailable = () =>
+              new AgentBackendConfigError({
+                message: `Cannot verify the original Implement history for ${sessionId}. Check OpenCode and retry when the session is idle.`,
+              })
+            let transcript: unknown
+            if ("invocation" in input) {
+              // Only called after the standalone process was confirmed stopped.
+              const exported = yield* runCliCapture({
+                spawner,
+                backend: OPENCODE_BACKEND,
+                binary,
+                args: buildSessionExportArgs(sessionId),
+                cwd,
+                env: turnEnvironment(cwd),
+                timeout: "15 seconds",
+                allowNonZeroExit: true,
+              }).pipe(Effect.mapError(unavailable))
+              if (exported.exitCode !== 0) {
+                if (
+                  exported.exitCode === 1 &&
+                  exported.stdout.trim() === "" &&
+                  exported.stderr.trim() === `Session not found: ${sessionId}`
+                )
+                  return "missing" as const
+                return yield* unavailable()
+              }
+              transcript = exported.stdout
+            } else {
+              const connection = yield* originalImplementConnection(input)
+              const client = queuedPromptClient(cwd, connection)
+              if (!localImplementServerExited(input.localPid)) {
+                const current = yield* identifyQueuedImplementTarget({
+                  sessionId,
+                  serverUrl: connection.url,
+                  local: connection.local,
+                  client,
+                  ...(dedicated === undefined
+                    ? {}
+                    : { expectedPid: dedicated.pid }),
+                })
+                yield* requireOriginalImplementServer(input, current)
+              }
+              const history = yield* Effect.tryPromise({
+                try: async (signal) => {
+                  const active = await client.session.active({ signal })
+                  if (Object.hasOwn(active, sessionId)) throw unavailable()
+                  return client.session.export(
+                    { sessionID: sessionId },
+                    { signal },
+                  )
+                },
+                catch: (error) => classifyOpencodeReadError(error),
+              }).pipe(
+                Effect.catch((failure) =>
+                  failure.kind === "missing"
+                    ? Effect.succeed(null)
+                    : Effect.fail(unavailable()),
+                ),
+                Effect.timeoutOrElse({
+                  duration: "15 seconds",
+                  orElse: unavailable,
+                }),
+              )
+              if (history === null) return "missing" as const
+              transcript = history
+            }
+            const execution = yield* readPromptExecution({
+              transcript,
+              sessionId,
+              promptDigest: input.promptDigest,
+            })
+            if (execution.kind === "missing") {
+              if (!execution.verifiedHistory) return yield* unavailable()
+              return "unsubmitted" as const
+            }
+            if (execution.outcome?.kind !== "reply") return undefined
+            return {
+              sessionId,
+              completedAt: execution.outcome.completedAt,
+              ...execution.outcome.reply,
+            }
+          })
+
         const runTurn = (
           input: StartTurnInput & Partial<ContinueTurnInput>,
         ): Effect.Effect<AgentTurnResult, AgentBackendError> => {
@@ -613,6 +706,10 @@ export const Opencode = {
           const prompt = scopedReply
             ? `[Ready for Agent turn ${crypto.randomUUID()}]\n\n${input.prompt.trim()}`
             : input.prompt
+          const identity =
+            scopedReply && input.trackImplementStop !== undefined
+              ? { promptDigest: promptDigest(prompt) }
+              : {}
           const promptOnStdin =
             command === undefined && shouldUsePromptStdin({ prompt })
           const env = turnEnvironment(input.cwd)
@@ -933,11 +1030,13 @@ export const Opencode = {
                       trackInvocation: {
                         started: (invocation) =>
                           track.started({
+                            ...identity,
                             sessionId: privateSessionId,
                             invocation,
                           }),
                         stopped: (invocation) =>
                           track.stopped({
+                            ...identity,
                             sessionId: privateSessionId,
                             invocation,
                           }),
@@ -1016,7 +1115,7 @@ export const Opencode = {
                     ownedServer: dedicated,
                   })
                   return yield* runStoppablePlainPrompt({
-                    target,
+                    target: { ...target, ...identity },
                     prompt,
                     resumed: knownSessionId !== undefined,
                     run: turn,
@@ -1093,13 +1192,15 @@ export const Opencode = {
         return AgentBackend.of({
           inspect,
           verifyImplementStopped,
+          recoverImplementTurn,
           reconcileQueuedImplementStop,
           startTurn: Effect.fn("Opencode.startTurn")((input: StartTurnInput) =>
             runTurn(input),
           ),
           continueTurn: Effect.fn("Opencode.continueTurn")(
             (input: ContinueTurnInput) =>
-              dedicated !== undefined && input.command !== undefined
+              input.trackImplementStop !== undefined ||
+              (dedicated !== undefined && input.command !== undefined)
                 ? runTurn(input)
                 : retrySilentKnownSessionStartup(() => runTurn(input), {
                     sessionId: input.sessionId,

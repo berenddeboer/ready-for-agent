@@ -167,8 +167,7 @@ export interface TrackOwnedInvocation {
   readonly stopped: (receipt: InvocationReceipt) => Effect.Effect<void, unknown>
 }
 
-/** Revoke the exact recorded launch boundary, including after a Harness restart. */
-export const stopRecordedInvocation = (receipt: InvocationReceipt) =>
+const checkRecordedInvocation = (receipt: InvocationReceipt, revoke: boolean) =>
   Effect.tryPromise({
     try: async () => {
       requireInvocationContainment(process.platform)
@@ -181,10 +180,27 @@ export const stopRecordedInvocation = (receipt: InvocationReceipt) =>
       ) {
         throw new Error("Invalid recorded invocation boundary")
       }
-      await stopUnit(unit, 2_000, cgroupPath)
+      if (revoke) return stopUnit(unit, 2_000, cgroupPath)
+      // Retry is read-only. Even an empty launch gate could admit a delayed
+      // child, so require the original boundary to have disappeared.
+      await access("/sys/fs/cgroup/cgroup.controllers")
+      try {
+        await stat(cgroupPath)
+      } catch (error) {
+        if (missing(error)) return
+        throw error
+      }
+      throw new Error("The recorded invocation has not stopped")
     },
     catch: (cause) => ownershipError("recover", receipt.unit, cause),
   })
+
+/** Revoke the exact recorded launch boundary, including after a Harness restart. */
+export const stopRecordedInvocation = (receipt: InvocationReceipt) =>
+  checkRecordedInvocation(receipt, true)
+
+export const verifyRecordedInvocationStopped = (receipt: InvocationReceipt) =>
+  checkRecordedInvocation(receipt, false)
 
 /** No PPID/group fallback: unsupported hosts fail before repository code runs. */
 export const requireInvocationContainment = (platform: NodeJS.Platform) => {

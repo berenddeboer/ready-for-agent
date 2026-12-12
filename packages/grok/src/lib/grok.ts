@@ -181,6 +181,7 @@ export const Grok = {
           readonly command?: string
           readonly timeout?: Duration.Input
           readonly onSessionId?: StartTurnInput["onSessionId"]
+          readonly onTerminalReply?: StartTurnInput["onTerminalReply"]
         }): Effect.Effect<
           { readonly sessionId: string; readonly assistantText: string },
           AgentBackendError
@@ -228,6 +229,10 @@ export const Grok = {
                 env: environment,
                 timeout: input.timeout ?? defaultTimeout,
                 knownSessionId: input.sessionId,
+                onTerminalReply: (reply) =>
+                  !stream.malformedLine && input.onTerminalReply
+                    ? input.onTerminalReply(reply)
+                    : Effect.void,
                 observerLabel: "Grok Build",
                 parseLine: (line) => {
                   stream = foldGrokStreamLine(stream, line)
@@ -391,6 +396,9 @@ export const Grok = {
                       )
                     const prompt = yield* connection.prompt({
                       sessionId,
+                      ...(input.onPromptAccepted
+                        ? { onPromptAccepted: input.onPromptAccepted }
+                        : {}),
                       prompt: buildPromptBody({
                         prompt: input.prompt,
                         ...(input.command !== undefined
@@ -413,10 +421,15 @@ export const Grok = {
                         message: `Grok Build stopped: ${prompt.stopReason}`,
                       })
                     }
-                    return {
+                    const reply = {
                       sessionId: input.sessionId,
                       assistantText: prompt.assistantText,
                     }
+                    if (input.onTerminalReply)
+                      yield* Effect.uninterruptible(
+                        input.onTerminalReply(reply),
+                      )
+                    return reply
                   }),
                 ).pipe(
                   Effect.mapError(mapAcpError(input)),

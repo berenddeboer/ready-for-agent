@@ -1,7 +1,65 @@
-import { parseCommandTranscript } from "../src/lib/parse-command-transcript.js"
+import { Effect } from "effect"
+import {
+  parseCommandTranscript,
+  promptDigest,
+  readPromptExecution,
+} from "../src/lib/parse-command-transcript.js"
 import { describe, expect, it } from "bun:test"
 
 const startedAfterMs = 1_000
+
+it("recovers the exact submitted stop, never tool progress or a later reply", async () => {
+  const user = { type: "user", text: "[Ready for Agent turn 1]\n\nImplement" }
+  const later = { type: "user", text: "[Ready for Agent turn 2]\n\nImplement" }
+  const assistant = (text: string, finish = "stop") => ({
+    type: "assistant",
+    time: { completed: 1 },
+    finish,
+    content: [{ type: "text", text }],
+  })
+  const read = (...messages: unknown[]) =>
+    Effect.runPromise(
+      readPromptExecution({
+        sessionId: "ses_original",
+        promptDigest: promptDigest(user.text),
+        transcript: { info: { id: "ses_original" }, messages },
+      }),
+    )
+  const progress = assistant("working", "tool-calls")
+  expect(
+    (
+      await read(
+        user,
+        progress,
+        assistant("done"),
+        later,
+        assistant("unrelated"),
+      )
+    ).outcome,
+  ).toEqual({
+    kind: "reply",
+    completedAt: 1,
+    reply: { assistantText: "done", precedingAssistantText: "working" },
+  })
+  expect(
+    (
+      await read(
+        user,
+        progress,
+        { type: "idle" },
+        later,
+        assistant("unrelated"),
+      )
+    ).outcome,
+  ).toBeUndefined()
+  expect((await read(later, assistant("unrelated"))).kind).toBe("missing")
+  await expect(read(user, user, assistant("ambiguous"))).rejects.toThrow(
+    "appears more than once",
+  )
+  await expect(read(user, later, assistant("unrelated"))).rejects.toThrow(
+    "could not attribute",
+  )
+})
 
 describe("parseCommandTranscript", () => {
   it("returns a nested subagent result and ignores earlier session text", () => {

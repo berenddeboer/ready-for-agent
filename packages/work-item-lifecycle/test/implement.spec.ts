@@ -630,6 +630,61 @@ describe("implement", () => {
     const request = "Who should authorize the migration?"
     const savedNote = `Saved question: Who owns the database?\nReturn only ${marker}.`
 
+    it("asks only for a recovered missing question, and never clarifies a clarification", () =>
+      withTemp(async (cwd) => {
+        const prompts: string[] = []
+        await run(
+          Effect.gen(function* () {
+            const context = yield* seedCiRepairReplay(cwd)
+            const recovered = (clarification: boolean, assistantText: string) =>
+              implement({
+                ...context,
+                sessionId: ciRepairReplaySessionId,
+                implementRetry: {
+                  reason: "exact_reply",
+                  instructionsChanged: false,
+                  answerChanged: false,
+                  clarification,
+                },
+                recoveredImplementReply: {
+                  sessionId: ciRepairReplaySessionId,
+                  assistantText,
+                },
+              })
+            expect(yield* recovered(false, marker)).toMatchObject({
+              _tag: "decision_needed",
+              request,
+            })
+            for (const text of [
+              marker,
+              "Done",
+              `${request}\n${marker}\n${marker}`,
+            ]) {
+              expect(
+                yield* recovered(true, text).pipe(Effect.flip),
+              ).toMatchObject({ invalidReply: true })
+            }
+            expect(
+              yield* recovered(true, `${request}\n${marker}`),
+            ).toMatchObject({ _tag: "decision_needed", request })
+          }),
+          stubOpencode({
+            startTurn: () => Effect.die("must not start a new session"),
+            continueTurn: ({ sessionId, prompt }) => {
+              expect(sessionId).toBe(ciRepairReplaySessionId)
+              prompts.push(prompt)
+              return Effect.succeed({
+                sessionId,
+                assistantText: `${request}\n${marker}`,
+              })
+            },
+          }),
+        )
+        expect(prompts).toHaveLength(1)
+        expect(prompts[0]).toContain("only the missing operator question")
+        expect(prompts[0]).not.toContain("Inspect the failing runs")
+      }))
+
     it.each([
       { name: "valid first reply", reply: `${request}\n${marker}` },
       {

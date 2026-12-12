@@ -66,12 +66,16 @@ export interface AttachedImplementStop {
   readonly queuedPromptId?: string
 }
 
-export type PendingImplementStop =
+export type PendingImplementStop = (
   | AttachedImplementStop
   | {
       readonly sessionId: string
       readonly invocation: InvocationReceipt
     }
+) & {
+  /** Digest of the unique, submitted plain prompt, never the prompt body. */
+  readonly promptDigest?: string
+}
 
 export interface TrackImplementStop {
   readonly started: (
@@ -81,7 +85,9 @@ export interface TrackImplementStop {
     target: PendingImplementStop,
   ) => Effect.Effect<void, unknown>
   /** Retain a queued prompt with a reply until the lifecycle records its outcome. */
-  readonly replyReady?: (target: AttachedImplementStop) => void
+  readonly replyReady?: (
+    target: AttachedImplementStop,
+  ) => void | Effect.Effect<void, unknown>
 }
 
 export interface InspectInput {
@@ -108,6 +114,8 @@ export interface InspectResult {
 export interface AgentTurnResult {
   readonly sessionId: string
   readonly assistantText: string
+  /** Exact final assistant step's epoch milliseconds, when recovered from history. */
+  readonly completedAt?: number
   /** Earlier assistant steps of the same prompt, when the reply is collected separately. */
   readonly precedingAssistantText?: string
 }
@@ -120,6 +128,8 @@ export interface StartTurnInput {
   readonly thinkingLevel: string | null
   readonly timeout?: Duration.Input
   readonly onSessionId?: OnSessionId
+  /** Exact successful protocol reply, before transport cleanup can lose it. */
+  readonly onTerminalReply?: (reply: AgentTurnResult) => Effect.Effect<void>
   /** Persist a stop obligation before submitting an Implement prompt. */
   readonly trackImplementStop?: TrackImplementStop
   readonly command?: string
@@ -129,6 +139,8 @@ export interface StartTurnInput {
 
 export interface ContinueTurnInput extends StartTurnInput {
   readonly sessionId: string
+  /** Evidence the session received this prompt, not just that the client started. */
+  readonly onPromptAccepted?: () => void
   /** Queue a prompt-scoped continuation on an attached OpenCode server. */
   readonly queueOpenCodePrompt?: boolean
 }

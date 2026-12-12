@@ -90,6 +90,9 @@ export const stubActiveAgentBackendLayer = (
     readonly verifyImplementStopped: NonNullable<
       ActiveAgentBackend["Service"]["verifyImplementStopped"]
     >
+    readonly recoverImplementTurn: NonNullable<
+      ActiveAgentBackend["Service"]["recoverImplementTurn"]
+    >
     readonly reconcileQueuedImplementStop: NonNullable<
       ActiveAgentBackend["Service"]["reconcileQueuedImplementStop"]
     >
@@ -220,6 +223,9 @@ export const stubActiveAgentBackendLayer = (
       ...(overrides.verifyImplementStopped === undefined
         ? {}
         : { verifyImplementStopped: overrides.verifyImplementStopped }),
+      ...(overrides.recoverImplementTurn === undefined
+        ? {}
+        : { recoverImplementTurn: overrides.recoverImplementTurn }),
       ...(overrides.reconcileQueuedImplementStop === undefined
         ? {}
         : {

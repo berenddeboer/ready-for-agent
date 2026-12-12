@@ -13,6 +13,7 @@ import {
   sanitizeInheritedEnvironment,
   spawnOwned,
   stopRecordedInvocation,
+  verifyRecordedInvocationStopped,
 } from "../src/index.js"
 import { describe, expect, it } from "bun:test"
 
@@ -209,7 +210,12 @@ it.each(["next launch", "recorded recovery"] as const)(
         const path = membership.trim().split("::")[1]?.split(`/${unit}`)[0]
         if (path === undefined) throw new Error("fixture has no cgroup path")
         const receipt = { unit, cgroupPath: `/sys/fs/cgroup${path}/${unit}` }
+        await expect(
+          Effect.runPromise(verifyRecordedInvocationStopped(receipt)),
+        ).rejects.toThrow("has not stopped")
+        expect(await alive(orphan)).toBe(true)
         await Effect.runPromise(stopRecordedInvocation(receipt))
+        await Effect.runPromise(verifyRecordedInvocationStopped(receipt))
         await Effect.runPromise(stopRecordedInvocation(receipt))
       } else
         await Effect.runPromise(
