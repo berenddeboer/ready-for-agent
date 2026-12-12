@@ -11,7 +11,7 @@ import {
   openCodeModelReference,
   splitOpenCodeModelReference,
 } from "./build-args.js"
-import { parsePromptReply } from "./parse-command-transcript.js"
+import { readPromptExecution } from "./parse-command-transcript.js"
 import { openCodePromptExitError } from "./parse-error-classification.js"
 
 type Client = ReturnType<typeof OpenCode.make>
@@ -109,18 +109,17 @@ export const reconcileQueuedPrompt = (
         "the original session history could not be verified.",
       )
     }
-    const execution = parsePromptReply({
+    const execution = yield* readPromptExecution({
       transcript: history,
       sessionId: sessionID,
       submittedMessageId: promptId,
-    })
-    if (execution.kind === "ambiguous") return yield* blocked(execution.message)
-    if (execution.kind === "found" && execution.boundary !== "open") {
+    }).pipe(Effect.mapError((error) => blocked(error.message)))
+    if (execution.kind === "found" && execution.settlement !== "open") {
       const { outcome } = execution
       if (outcome?.kind === "reply" && outcome.reply.assistantText) {
         return { sessionId: sessionID, ...outcome.reply }
       }
-      if (execution.boundary === "idle") return undefined
+      if (execution.settlement === "idle") return undefined
     }
 
     if (execution.kind === "missing") {
@@ -158,7 +157,7 @@ export const reconcileQueuedPrompt = (
     )
     if (
       execution.kind === "found" &&
-      execution.boundary === "open" &&
+      execution.settlement === "open" &&
       Object.hasOwn(active, sessionID)
     ) {
       return yield* blocked("the turn is still running.")
@@ -207,7 +206,7 @@ export const runQueuedPrompt = (input: {
         client.session.export({ sessionID }, { signal }),
       )
       const inspectExecution = (history: Transcript) =>
-        parsePromptReply({
+        readPromptExecution({
           transcript: history,
           sessionId: sessionID,
           submittedMessageId: id,
@@ -234,6 +233,7 @@ export const runQueuedPrompt = (input: {
         Effect.void
 
       let submission: "not_started" | "sent" | "acknowledged" = "not_started"
+      const stopTranscript = transcript.pipe(Effect.mapError(stopError))
       const stop = (allowInterrupt: boolean) =>
         Effect.gen(function* () {
           if (submission === "not_started") return
@@ -244,37 +244,28 @@ export const runQueuedPrompt = (input: {
               { sessionID, inboxID: id },
               control(signal),
             ),
-          )
-          const history = yield* transcript
+          ).pipe(Effect.mapError(stopError))
+          const history = yield* stopTranscript
           if (history.info.id !== sessionID) return yield* stopError()
-          const execution = inspectExecution(history)
-          if (execution.kind === "ambiguous") {
-            return yield* new AgentBackendConfigError({
-              message: execution.message,
-            })
-          }
+          const execution = yield* inspectExecution(history)
           if (execution.kind === "missing") {
             if (submission !== "acknowledged") return yield* stopError()
             return
           }
-          if (execution.boundary === "idle") {
-            return history
-          }
+          if (execution.settlement === "idle") return execution
           if (
-            execution.boundary === "later-user" ||
-            execution.outcome?.kind === "reply"
+            execution.settlement === "open" &&
+            execution.outcome?.kind !== "reply"
           ) {
-            yield* wait
-            return track?.replyReady === undefined
-              ? undefined
-              : yield* transcript
+            if (!allowInterrupt) return yield* stopError()
+            yield* api("interrupt the delivered prompt", (signal) =>
+              client.session.interrupt({ sessionID }, control(signal)),
+            ).pipe(Effect.mapError(stopError))
           }
-          if (!allowInterrupt) return yield* stopError()
-          yield* api("interrupt the delivered prompt", (signal) =>
-            client.session.interrupt({ sessionID }, control(signal)),
-          )
-          yield* wait
-          return track?.replyReady === undefined ? undefined : yield* transcript
+          yield* wait.pipe(Effect.mapError(stopError))
+          if (track?.replyReady === undefined) return
+          const settled = yield* stopTranscript
+          return yield* inspectExecution(settled)
         }).pipe(
           Effect.interruptible,
           Effect.timeoutOrElse({ duration: "10 seconds", orElse: stopError }),
@@ -299,6 +290,15 @@ export const runQueuedPrompt = (input: {
           )
           for (const message of page.data) {
             if (message.type === "idle") return
+            // Newest first: steering sent while a tool is blocked cannot
+            // change which step requested permission. Keep all earlier
+            // messages so the parser can still reject unrelated steps.
+            if (
+              messages.length === 0 &&
+              message.type === "user" &&
+              message.id !== id
+            )
+              continue
             messages.push(message)
             if (message.type === "user" && message.id === id) {
               promptIsCurrent = true
@@ -309,18 +309,14 @@ export const runQueuedPrompt = (input: {
           if (!promptIsCurrent && (next == null || next === cursor)) return
           cursor = next ?? undefined
         }
-        const execution = parsePromptReply({
+        const { outcome } = yield* readPromptExecution({
           transcript: { info: { id: sessionID }, messages: messages.reverse() },
           sessionId: sessionID,
           submittedMessageId: id,
         })
-        if (
-          execution.kind !== "found" ||
-          execution.outcome?.kind !== "pending-assistant"
-        )
-          return
+        if (outcome?.kind !== "pending-assistant") return
         for (const request of requests) {
-          if (request.source?.messageID !== execution.outcome.id) continue
+          if (request.source?.messageID !== outcome.id) continue
           yield* api("approve the tool request", (signal) =>
             client.permission.reply(
               { sessionID, requestID: request.id, decision: "once" },
@@ -376,21 +372,11 @@ export const runQueuedPrompt = (input: {
           (Option.isSome(original) &&
             original.value instanceof AgentBackendTimeoutError)
         yield* stop(allowInterrupt).pipe(
-          Effect.flatMap((history) => {
-            if (track?.replyReady === undefined || history === undefined) {
-              return clear
-            }
-            const execution = inspectExecution(history)
-            if (execution.kind === "ambiguous") {
-              return Effect.fail(
-                new AgentBackendConfigError({
-                  message: execution.message,
-                }),
-              )
-            }
-            const outcome =
-              execution.kind === "found" ? execution.outcome : undefined
-            return outcome?.kind === "reply" && outcome.reply.assistantText
+          Effect.flatMap((execution) => {
+            const outcome = execution?.outcome
+            return track?.replyReady !== undefined &&
+              outcome?.kind === "reply" &&
+              outcome.reply.assistantText
               ? Effect.void
               : clear
           }),
@@ -407,14 +393,9 @@ export const runQueuedPrompt = (input: {
         return yield* Effect.failCause(finished.cause)
       }
       const history = finished.value
-      const execution = inspectExecution(history)
-      if (execution.kind === "ambiguous") {
-        return yield* new AgentBackendConfigError({
-          message: execution.message,
-        })
-      }
+      const execution = yield* inspectExecution(history)
       if (execution.kind === "missing") yield* stop(false)
-      const outcome = execution.kind === "found" ? execution.outcome : undefined
+      const { outcome } = execution
       if (
         outcome?.kind === "reply" &&
         outcome.reply.assistantText &&

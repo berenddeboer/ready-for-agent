@@ -196,6 +196,10 @@ the final answer and accepts subsequent user messages while the tool work is
 continuing. If another user message appears without evidence of continuity,
 the harness reports ambiguous attribution without quoting the conversation.
 
+For a pending tool permission, the live message list includes the blocked
+assistant step. Trailing user messages do not change who requested permission.
+Only requests naming that step in the queued execution are approved.
+
 A completed stop with no local tools closes reply attribution. A new user
 exchange or a synthetic background notice can start another reply before
 `idle`, and a later reply cannot replace the completed answer. An idle entry

@@ -1,3 +1,5 @@
+import { Effect } from "effect"
+import { AgentBackendConfigError } from "@ready-for-agent/agent-backend"
 import { normalizeCommandName } from "./parse-command-task-result.js"
 import type { OpenCodeStructuredError } from "./parse-error-classification.js"
 
@@ -159,11 +161,11 @@ type ReplyOutcome =
   | { readonly kind: "pending-assistant"; readonly id: string }
 
 type PromptExecution =
-  | { readonly kind: "missing" }
+  | { readonly kind: "missing"; readonly outcome?: never }
   | { readonly kind: "ambiguous"; readonly message: string }
   | {
       readonly kind: "found"
-      readonly boundary: "idle" | "later-user" | "open"
+      readonly settlement: "idle" | "later-user" | "open"
       readonly outcome: ReplyOutcome | undefined
     }
 
@@ -176,12 +178,19 @@ const ambiguousUserMessage = {
 /**
  * The export lists messages in projection order (not by message ID or time).
  * For queued submission the API accepts the user message ID. `run` does not
- * expose it, so use the unique prompt we sent on stdin. OpenCode can deliver
- * steering between a tool step and its continuation. A user message alone
- * doesn't establish that continuity. A completed stop owns the reply even
- * if OpenCode processes another exchange before recording idle.
+ * expose it, so use the unique prompt we sent on stdin.
+ *
+ * Step                              | Attribution
+ * Tool work, then user messages     | Steering; keep looking for a stop.
+ * Error, then another assistant     | Possible recovery within this turn.
+ * Error, then a user                | Preserve the failure.
+ * Stop without local tools          | Owns the reply, even before idle.
+ * Incomplete or otherwise unclear   | Never borrow a later user's reply.
+ *
+ * Settlement describes the available evidence for cleanup and recovery:
+ * idle ends the busy period, even if a later user already separated replies.
  */
-export const parsePromptReply = (
+const parsePromptReply = (
   input: {
     readonly transcript: unknown
     readonly sessionId: string
@@ -233,7 +242,7 @@ export const parsePromptReply = (
     laterUser = false,
   ): PromptExecution => ({
     kind: "found",
-    boundary: idle !== undefined ? "idle" : laterUser ? "later-user" : "open",
+    settlement: idle !== undefined ? "idle" : laterUser ? "later-user" : "open",
     outcome,
   })
   const followedByUser = (index: number) =>
@@ -335,6 +344,17 @@ export const parsePromptReply = (
   const error = isStructuredError(idle?.error) ? idle.error : unrecoveredError
   return found(error === undefined ? undefined : { kind: "error", error })
 }
+
+export const readPromptExecution = (
+  input: Parameters<typeof parsePromptReply>[0],
+) =>
+  Effect.gen(function* () {
+    const execution = parsePromptReply(input)
+    if (execution.kind === "ambiguous") {
+      return yield* new AgentBackendConfigError({ message: execution.message })
+    }
+    return execution
+  })
 
 /**
  * Result of a V2 Agent Command from a session export.

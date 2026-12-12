@@ -329,6 +329,19 @@ test("reports a rejected wait without interrupting the delivered turn", async ()
   }
 })
 
+test("keeps the attribution diagnostic when a rejected wait leaves ownership unclear", async () => {
+  const fixture = queuedResumeFixture(401, undefined, unrelated)
+  try {
+    const error = await Effect.runPromise(fixture.run.pipe(Effect.flip))
+    expect(error.message).toContain("could not wait for the session")
+    expect(error.message).toContain("could not attribute the reply")
+    expect(error.message).not.toContain("Different reply")
+    expect(fixture.requests).not.toContain("interrupt")
+  } finally {
+    await fixture.close()
+  }
+})
+
 test("interrupts the steered turn when the step deadline expires", async () => {
   const fixture = queuedResumeFixture(204, undefined, [tools, operatorMessage])
   try {
@@ -358,7 +371,7 @@ test("interrupts the steered turn when the step deadline expires", async () => {
   }
 })
 
-test("approves only the queued turn's permission after steering", async () => {
+test("approves only the queued tool when steered before and during its permission wait", async () => {
   const sessionId = "ses_permission_replay"
   const approvals: string[] = []
   const approved = Promise.withResolvers<void>()
@@ -375,6 +388,7 @@ test("approves only the queued turn's permission after steering", async () => {
     { ...tools, time },
     { ...operatorMessage, time },
   ]
+  const whileBlocked = { ...operatorMessage, id: "msg_while_blocked", time }
   let promptId = ""
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -407,7 +421,7 @@ test("approves only the queued turn's permission after steering", async () => {
         }
         if (!searchParams.has("cursor")) {
           return Response.json({
-            data: [harnessStep, ...steering.toReversed()],
+            data: [whileBlocked, harnessStep, ...steering.toReversed()],
             cursor: { next: "older" },
           })
         }
@@ -438,9 +452,10 @@ test("approves only the queued turn's permission after steering", async () => {
               operatorStep,
               harnessPrompt,
               ...steering,
+              { ...tools, id: harnessStep.id, time },
+              whileBlocked,
               {
-                ...harnessStep,
-                finish: "stop",
+                ...completedReply,
                 time,
                 content: [{ type: "text", text: "Which migration?" }],
               },
@@ -476,78 +491,86 @@ test("approves only the queued turn's permission after steering", async () => {
   }
 })
 
-test("reports submission failure alongside unconfirmed stop and keeps the stop record", async () => {
-  const sessionId = "ses_submission_failure"
-  let submissions = 0
-  let stopsRecorded = 0
-  let stopsCleared = 0
-  let cancelledId: string | undefined
-  let submittedId: string | undefined
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    async fetch(request) {
-      const { pathname } = new URL(request.url)
-      if (pathname.endsWith("/model")) {
-        return new Response(null, { status: 204 })
-      }
-      if (pathname.endsWith("/prompt")) {
-        submissions++
-        const body: unknown = await request.json()
-        if (
-          typeof body === "object" &&
-          body !== null &&
-          "id" in body &&
-          typeof body.id === "string"
-        ) {
-          submittedId = body.id
+test.each([204, 503])(
+  "reports submission failure and keeps the unconfirmed stop record (cancel %i)",
+  async (cancelStatus) => {
+    const sessionId = "ses_submission_failure"
+    let submissions = 0
+    let stopsRecorded = 0
+    let stopsCleared = 0
+    let cancelledId: string | undefined
+    let submittedId: string | undefined
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const { pathname } = new URL(request.url)
+        if (pathname.endsWith("/model")) {
+          return new Response(null, { status: 204 })
         }
-        return new Response(null, { status: 503 })
-      }
-      if (request.method === "DELETE" && pathname.includes("/inbox/")) {
-        cancelledId = pathname.split("/").at(-1)
-        return new Response(null, { status: 204 })
-      }
-      if (pathname.endsWith("/export")) {
-        return Response.json({
-          data: { info: { id: sessionId }, messages: [] },
-        })
-      }
-      return new Response(null, { status: 404 })
-    },
-  })
+        if (pathname.endsWith("/prompt")) {
+          submissions++
+          const body: unknown = await request.json()
+          if (
+            typeof body === "object" &&
+            body !== null &&
+            "id" in body &&
+            typeof body.id === "string"
+          ) {
+            submittedId = body.id
+          }
+          return new Response(null, { status: 503 })
+        }
+        if (request.method === "DELETE" && pathname.includes("/inbox/")) {
+          cancelledId = pathname.split("/").at(-1)
+          return new Response(null, { status: cancelStatus })
+        }
+        if (pathname.endsWith("/export")) {
+          return Response.json({
+            data: { info: { id: sessionId }, messages: [] },
+          })
+        }
+        return new Response(null, { status: 404 })
+      },
+    })
 
-  try {
-    const error = await Effect.runPromise(
-      runQueuedPrompt({
-        client: makeQueuedPromptClient({
-          baseUrl: server.url.origin,
+    try {
+      const error = await Effect.runPromise(
+        runQueuedPrompt({
+          client: makeQueuedPromptClient({
+            baseUrl: server.url.origin,
+            cwd: "/tmp",
+          }),
+          target: { sessionId, serverKey: "fixture" },
+          track: {
+            started: () =>
+              Effect.sync(() => {
+                stopsRecorded += 1
+              }),
+            stopped: () =>
+              Effect.sync(() => {
+                stopsCleared += 1
+              }),
+          },
+          prompt: "Resume",
           cwd: "/tmp",
-        }),
-        target: { sessionId, serverKey: "fixture" },
-        track: {
-          started: () =>
-            Effect.sync(() => {
-              stopsRecorded += 1
-            }),
-          stopped: () =>
-            Effect.sync(() => {
-              stopsCleared += 1
-            }),
-        },
-        prompt: "Resume",
-        cwd: "/tmp",
-        model: "fixture/model",
-        thinkingLevel: null,
-        timeout: "2 seconds",
-      }).pipe(Effect.flip),
-    )
-    expect(error.message).toContain("could not submit the queued prompt")
-    expect(error.message).toContain("Could not confirm queued Implement Resume")
-    expect(submittedId).toBeDefined()
-    expect(cancelledId).toBe(submittedId)
-    expect([submissions, stopsRecorded, stopsCleared]).toEqual([1, 1, 0])
-  } finally {
-    await server.stop(true)
-  }
-})
+          model: "fixture/model",
+          thinkingLevel: null,
+          timeout: "2 seconds",
+        }).pipe(Effect.flip),
+      )
+      expect(error.message).toContain("could not submit the queued prompt")
+      expect(error.message).toContain(
+        "Could not confirm queued Implement Resume",
+      )
+      expect(error.message).toContain(
+        "Retry can check the original prompt again",
+      )
+      expect(submittedId).toBeDefined()
+      expect(cancelledId).toBe(submittedId)
+      expect([submissions, stopsRecorded, stopsCleared]).toEqual([1, 1, 0])
+    } finally {
+      await server.stop(true)
+    }
+  },
+)
