@@ -15435,7 +15435,7 @@ describe("GraphQL API", () => {
         data: { updateRepositorySettings: { paused: false } },
       })
       expect(persistedPaused).toBe(false)
-      expect(persistedDefinitions).toEqual([{ identity: "161335" }])
+      expect(persistedDefinitions).toBe("unset")
 
       const rejected = await saveSettings(["161335", "999"], true)
       expect(await rejected.json()).toMatchObject({
@@ -15459,7 +15459,7 @@ describe("GraphQL API", () => {
         ],
       })
       expect(persistedPaused).toBe(false)
-      expect(persistedDefinitions).toEqual([{ identity: "161335" }])
+      expect(persistedDefinitions).toBe("unset")
     },
   )
 

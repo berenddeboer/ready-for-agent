@@ -31,6 +31,11 @@ export class RepositoryNotFoundError extends Schema.TaggedError<RepositoryNotFou
   },
 ) {}
 
+export class StaleCiGateSelectionError extends Schema.TaggedError<StaleCiGateSelectionError>()(
+  "StaleCiGateSelectionError",
+  { repositoryId: Schema.String },
+) {}
+
 export class RepositoryHasRunningStepError extends Schema.TaggedError<RepositoryHasRunningStepError>()(
   "RepositoryHasRunningStepError",
   {

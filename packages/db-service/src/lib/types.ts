@@ -237,6 +237,14 @@ export type CiGateSnapshotRecord = typeof CiGateSnapshotRecord.Type
 
 export const CommitCiGateSnapshotInput = Schema.Struct({
   repositoryId: Schema.String,
+  expectedSelection: Schema.optionalKey(
+    Schema.Struct({
+      forge: Forge,
+      forgeHost: Schema.String,
+      projectPath: Schema.String,
+      revision: Schema.NullOr(Schema.String),
+    }),
+  ),
   defaultBranch: Schema.NullOr(Schema.String),
   lastObservedAt: Schema.NullOr(Schema.Date),
   observations: Schema.Array(CiGateDefinitionObservationRecord),
@@ -450,6 +458,7 @@ export const RepositorySqlRow = Schema.Struct({
 export type RepositorySqlRow = typeof RepositorySqlRow.Type
 
 export const CiGateDefinitionSqlRow = Schema.Struct({
+  id: Schema.String,
   identity: Schema.String,
   displayLabel: Schema.String,
   kind: Schema.String,
