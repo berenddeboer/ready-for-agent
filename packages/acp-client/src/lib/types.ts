@@ -70,6 +70,7 @@ export type AcpSessionResult = {
 export type AcpPromptInput = {
   readonly sessionId: AcpSessionId
   readonly prompt: string
+  readonly onPromptAccepted?: () => void
   readonly _meta?: AcpMeta
 }
 

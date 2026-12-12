@@ -66,6 +66,10 @@ export const runStoppablePlainPrompt = <A>(input: {
             message: `OpenCode could not read session ${sessionId} before resuming Implement.`,
           })
         }
+        // A retry may have waited for a turn permit since reconciliation.
+        // Never submit over a turn that became active in the meantime.
+        if (input.resumed && target.promptDigest)
+          yield* restore(input.verifyIdle)
         const failure = (cause: unknown) =>
           new AgentBackendConfigError({
             message: `Could not confirm that OpenCode session ${sessionId} stopped. Make sure OpenCode is reachable and wait for that session to finish, then retry Implement.`,

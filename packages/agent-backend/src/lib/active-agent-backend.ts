@@ -149,6 +149,9 @@ export type AgentBackendAdapter = {
   readonly verifyImplementStopped?: NonNullable<
     AgentBackend["Service"]["verifyImplementStopped"]
   >
+  readonly recoverImplementTurn?: NonNullable<
+    AgentBackend["Service"]["recoverImplementTurn"]
+  >
   readonly reconcileQueuedImplementStop?: NonNullable<
     AgentBackend["Service"]["reconcileQueuedImplementStop"]
   >
@@ -455,6 +458,12 @@ export type ActiveAgentBackendShape = {
       NonNullable<AgentBackend["Service"]["verifyImplementStopped"]>
     >[0],
   ) => Effect.Effect<void, AgentBackendError>
+  readonly recoverImplementTurn?: (
+    backendId: AgentBackendId,
+    input: Parameters<
+      NonNullable<AgentBackend["Service"]["recoverImplementTurn"]>
+    >[0],
+  ) => ReturnType<NonNullable<AgentBackend["Service"]["recoverImplementTurn"]>>
   readonly reconcileQueuedImplementStop?: (
     backendId: AgentBackendId,
     input: Parameters<
@@ -1351,6 +1360,21 @@ export const ActiveAgentBackendLive = (
           ),
         )
 
+      const recoverImplementTurn: NonNullable<
+        ActiveAgentBackend["Service"]["recoverImplementTurn"]
+      > = (backendId, input) =>
+        recoveryEntry(backendId).pipe(
+          Effect.flatMap(
+            (entry) =>
+              entry?.adapter.recoverImplementTurn?.(input) ??
+              Effect.fail(
+                new AgentBackendConfigError({
+                  message: `Cannot read the original Implement turn on ${backendId}.`,
+                }),
+              ),
+          ),
+        )
+
       const reconcileQueuedImplementStop: NonNullable<
         ActiveAgentBackend["Service"]["reconcileQueuedImplementStop"]
       > = (backendId, input) =>
@@ -1445,6 +1469,7 @@ export const ActiveAgentBackendLive = (
         startTurn,
         continueTurn,
         verifyImplementStopped,
+        recoverImplementTurn,
         reconcileQueuedImplementStop,
         inspectBackend,
         getSessionTelemetry,

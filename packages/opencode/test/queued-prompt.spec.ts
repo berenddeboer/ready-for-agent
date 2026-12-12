@@ -124,6 +124,7 @@ test.each([
     if (expected === "reply") {
       expect(await Effect.runPromise(reconcile)).toEqual({
         sessionId,
+        completedAt: 4,
         assistantText: "Resumed successfully",
         precedingAssistantText: messages.some((message) => message === tools)
           ? "Pushing the fix."

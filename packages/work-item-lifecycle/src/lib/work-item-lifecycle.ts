@@ -18,6 +18,8 @@ import {
   ActiveAgentBackend,
   type AgentBackendId,
   type AgentBackendProvider,
+  type AgentTurnResult,
+  type PendingImplementStop,
   agentBackendLabel,
   classifyProviderCredentialText,
   findAgentBackendExitError,
@@ -116,6 +118,7 @@ import {
   decisionNeededHandlerOutput,
   decisionResumeTarget,
   isDecisionNeededReason,
+  parseDecisionNeeded,
   readSpecWaiverOptions,
 } from "./decision-needed.js"
 import {
@@ -171,7 +174,16 @@ import {
   validateExecutionProfileCatalog,
 } from "./execution-profile.js"
 import { resolveForgeObservation } from "./forge-observation.js"
-import { ImplementOpenCodeError } from "./implement-errors.js"
+import {
+  ImplementAttempt,
+  type ImplementRetry,
+  ciObservationChanged,
+  digest,
+  implementInstructions,
+  loadImplementIssue,
+  readImplementInputHistory,
+  verifyImplementWorktree,
+} from "./implement-recovery.js"
 import { selectJumpAgentModel } from "./jump-agent-model.js"
 import {
   type LifecycleStepContext,
@@ -623,18 +635,36 @@ type WorkItemRow = {
   readonly updated_at: number
 }
 
+const savedTurn = {
+  sessionId: Schema.NonEmptyString,
+  promptDigest: Schema.optionalKey(Schema.NonEmptyString),
+  attempt: Schema.optionalKey(ImplementAttempt),
+}
 const decodePendingImplementStop = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
     Schema.Union([
       Schema.Struct({
-        sessionId: Schema.String,
+        backend: Schema.Literals(["claude", "codex", "grok"]),
+        sessionId: Schema.NonEmptyString,
+        attempt: ImplementAttempt,
+        reply: Schema.NullOr(
+          Schema.Struct({
+            sessionId: Schema.NonEmptyString,
+            assistantText: Schema.String,
+            completedAt: Schema.optionalKey(Schema.Int),
+            precedingAssistantText: Schema.optionalKey(Schema.String),
+          }),
+        ),
+      }),
+      Schema.Struct({
+        ...savedTurn,
         invocation: Schema.Struct({
           unit: Schema.String,
           cgroupPath: Schema.String,
         }),
       }),
       Schema.Struct({
-        sessionId: Schema.String,
+        ...savedTurn,
         serverKey: Schema.String,
         localPid: Schema.optionalKey(Schema.Int),
         queuedPromptId: Schema.optionalKey(Schema.String),
@@ -1036,6 +1066,12 @@ const requireStoredIssueIdentity = (
     issueSource: toIssueSource(row, issueNumber),
   })
 }
+
+const ciRepairContext = (row: WorkItemRow) => ({
+  ciRepairDefaultBranch: row.ci_repair_default_branch ?? null,
+  ciRepairHeadSha: row.ci_repair_head_sha ?? null,
+  ciRepairFailingRuns: parseCiRepairFailingRuns(row.ci_repair_failing_runs),
+})
 
 const storedOrigin = (origin: unknown) =>
   decodeWorkItemOrigin(origin).pipe(
@@ -2031,17 +2067,28 @@ export const makeWorkItemLifecycleLive = (
         stepRunId: string,
         previous: string | null,
         next: string | null,
+        missingSessionId: string | null = null,
       ) =>
         sql
           .unsafe(
-            `UPDATE work_item SET pending_implement_stop = ?
+            `UPDATE work_item SET pending_implement_stop = ?,
+                    session_id = NULLIF(session_id, ?)
              WHERE id = ? AND pending_implement_stop IS ?
+               AND (? IS NULL OR session_id = ?)
                AND EXISTS (
                  SELECT 1 FROM step_run WHERE id = ? AND work_item_id = work_item.id
                    AND status = 'running'
                )
              RETURNING id`,
-            [next, workItemId, previous, stepRunId],
+            [
+              next,
+              missingSessionId,
+              workItemId,
+              previous,
+              missingSessionId,
+              missingSessionId,
+              stepRunId,
+            ],
           )
           .pipe(
             Effect.mapError(toDatabaseError),
@@ -2056,27 +2103,70 @@ export const makeWorkItemLifecycleLive = (
                 : Effect.void,
             ),
           )
-      const reconcileImplementStop = (workItem: WorkItemRow, record: string) =>
+      const readImplementTurn = (
+        workItem: WorkItemRow,
+        target: PendingImplementStop & { readonly attempt?: ImplementAttempt },
+      ) =>
         Effect.gen(function* () {
-          const target = yield* decodePendingImplementStop(record).pipe(
-            Effect.mapError(
-              () =>
-                new LifecycleStepFailedError({
-                  message:
-                    "Retry could not verify the earlier OpenCode turn: the saved Implement stop record is invalid.",
-                }),
-            ),
-          )
-          if ("invocation" in target) {
-            return yield* new LifecycleStepFailedError({
-              message:
-                "An earlier OpenCode Implement turn has not been confirmed stopped. Use Reset and follow its recovery instructions if it cannot confirm the turn stopped.",
-            })
-          }
           const cwd = workItem.worktree_path
           if (cwd === null || workItem.agent_backend !== "opencode") {
             return yield* new LifecycleStepFailedError({
               message: `Retry could not check OpenCode session ${target.sessionId}: the original worktree or OpenCode connection is unavailable.`,
+            })
+          }
+          if (target.promptDigest !== undefined) {
+            const recover = activeAgentBackend.recoverImplementTurn
+            if (
+              !recover ||
+              !target.attempt ||
+              ("queuedPromptId" in target &&
+                target.queuedPromptId !== undefined)
+            ) {
+              return yield* new LifecycleStepFailedError({
+                message:
+                  "Retry cannot safely identify the original Implement turn.",
+              })
+            }
+            if (
+              "invocation" in target &&
+              target.attempt.worktree === undefined
+            ) {
+              const verify = activeAgentBackend.verifyImplementStopped
+              if (!verify)
+                return yield* new LifecycleStepFailedError({
+                  message:
+                    "Retry cannot verify the earlier standalone Implement invocation stopped.",
+                })
+              yield* verify("opencode", {
+                ...target,
+                cwd,
+                forRetry: true,
+              }).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new LifecycleStepFailedError({
+                      message: `Cannot confirm the standalone Implement invocation stopped. Wait for it to stop, then retry Implement. ${cause.message}`,
+                    }),
+                ),
+              )
+            }
+            return yield* recover("opencode", {
+              ...target,
+              promptDigest: target.promptDigest,
+              cwd,
+            }).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new LifecycleStepFailedError({
+                    message: `Retry kept the original Implement turn: ${cause.message}`,
+                  }),
+              ),
+            )
+          }
+          if ("invocation" in target) {
+            return yield* new LifecycleStepFailedError({
+              message:
+                "An earlier OpenCode Implement turn has not been confirmed stopped. Use Reset and follow its recovery instructions if it cannot confirm the turn stopped.",
             })
           }
           if (target.queuedPromptId === undefined) {
@@ -2095,7 +2185,7 @@ export const makeWorkItemLifecycleLive = (
                   }),
               ),
             )
-            return { sessionId: target.sessionId, reply: undefined }
+            return undefined
           }
           const reconcile = activeAgentBackend.reconcileQueuedImplementStop
           if (reconcile === undefined) {
@@ -2115,7 +2205,248 @@ export const makeWorkItemLifecycleLive = (
                 }),
             ),
           )
-          return { sessionId: target.sessionId, reply }
+          return reply
+        })
+
+      const loadRetryInputHistory = (workItem: WorkItemRow) =>
+        readImplementInputHistory(sql, workItem).pipe(
+          Effect.mapError(toDatabaseError),
+        )
+
+      const resumableImplementSession = (
+        backendId: string,
+        sessionId: string | null,
+      ) =>
+        Effect.gen(function* () {
+          if (!sessionId) return null
+          const telemetry = yield* activeAgentBackend.getSessionTelemetry({
+            backendId,
+            sessionId,
+          })
+          if (telemetry.availability === "unavailable")
+            return yield* new LifecycleStepFailedError({
+              message:
+                "The Implement session is temporarily unavailable. Check the Agent Backend and retry; no new session was started.",
+            })
+          return telemetry.availability === "missing" ? null : sessionId
+        })
+
+      const reconcileImplementStop = (workItem: WorkItemRow, record: string) =>
+        Effect.gen(function* () {
+          const target = yield* decodePendingImplementStop(record).pipe(
+            Effect.mapError(
+              () =>
+                new LifecycleStepFailedError({
+                  message:
+                    "Retry could not verify the earlier turn: the saved Implement stop record is invalid.",
+                }),
+            ),
+          )
+          if (
+            "backend" in target &&
+            (target.backend !== workItem.agent_backend ||
+              (target.reply === null && !target.attempt.clarification))
+          ) {
+            return yield* new LifecycleStepFailedError({
+              message:
+                "Retry cannot verify the saved Implement result for this backend.",
+            })
+          }
+          const result =
+            "backend" in target
+              ? (target.reply ?? undefined)
+              : yield* readImplementTurn(workItem, target)
+          const { attempt } = target
+          const unsubmitted = result === "unsubmitted"
+          if (
+            unsubmitted &&
+            attempt?.worktree === undefined &&
+            !("invocation" in target)
+          ) {
+            // Idle before submission does not rule out a still-running client.
+            return yield* new LifecycleStepFailedError({
+              message:
+                "The earlier Implement client has not been confirmed stopped. Check the original session before retrying.",
+            })
+          }
+          let sessionId = result === "missing" ? null : target.sessionId
+          let reply: AgentTurnResult | undefined =
+            typeof result === "string" ? undefined : result
+          if (reply && reply.sessionId !== sessionId) {
+            return yield* new LifecycleStepFailedError({
+              message:
+                "The recovered Implement reply belongs to a different session.",
+            })
+          }
+          const undelivered = unsubmitted ? attempt?.continuation : undefined
+          let fallback = attempt
+            ? undefined
+            : yield* loadRetryInputHistory(workItem)
+          let instructionsChanged = attempt
+            ? (undelivered?.instructionsChanged ?? false)
+            : (fallback?.instructionsChanged ?? false)
+          const answerChanged =
+            undelivered?.answerChanged ||
+            attempt?.answer !== digest(workItem.resume_answer)
+          let reason: ImplementRetry["reason"] =
+            sessionId === null
+              ? "session_missing"
+              : reply
+                ? "exact_reply"
+                : "interrupted"
+          if (attempt) {
+            const current = {
+              ...toLifecycleStepContext(workItem),
+              ...ciRepairContext(workItem),
+            }
+            const issue =
+              current.origin === "issue"
+                ? yield* loadImplementIssue(current).pipe(
+                    Effect.provideService(DbService, db),
+                  )
+                : null
+            if (unsubmitted)
+              reason = undelivered
+                ? "continuation_not_submitted"
+                : "initial_not_submitted"
+            instructionsChanged ||=
+              attempt.instructions !== implementInstructions(current, issue)
+            if (reply) {
+              const unchanged = yield* verifyImplementWorktree(
+                steps,
+                workItem.worktree_path,
+                attempt,
+                reply.completedAt,
+              )
+              if (unchanged === null) {
+                return yield* new LifecycleStepFailedError({
+                  message:
+                    "Cannot verify the worktree at the end of the original Implement turn. Inspect the session and worktree before recovery.",
+                })
+              }
+              const observationChanged =
+                current.origin === "ci_repair" &&
+                (yield* ciObservationChanged(
+                  sql,
+                  workItem.id,
+                  target.sessionId,
+                  attempt,
+                ))
+              if (
+                instructionsChanged ||
+                answerChanged ||
+                !unchanged ||
+                observationChanged
+              ) {
+                reason = instructionsChanged
+                  ? "instructions_changed"
+                  : answerChanged
+                    ? "operator_input_changed"
+                    : !unchanged
+                      ? "worktree_changed"
+                      : "ci_observation_changed"
+                reply = undefined
+              }
+            }
+            if (attempt.clarification && !reply) {
+              return yield* new LifecycleStepFailedError({
+                message:
+                  "The one permitted Implement report clarification has no applicable reply. Inspect the original session; implementation was not restarted.",
+              })
+            }
+          }
+          const decision = reply && parseDecisionNeeded(reply.assistantText)
+          const clarify =
+            !attempt?.clarification &&
+            workItem.origin === "ci_repair" &&
+            decision?._tag === "invalid" &&
+            decision.reason === "missing_request"
+          // A saved final is self-contained. A follow-up needs a live session;
+          // unlike OpenCode, local reply checkpoints don't establish that.
+          if ("backend" in target && (!reply || clarify)) {
+            sessionId = yield* resumableImplementSession(
+              target.backend,
+              sessionId,
+            )
+            if (!sessionId) {
+              if (clarify)
+                return yield* new LifecycleStepFailedError({
+                  message:
+                    "The original Implement session is missing. A report clarification requires that same session.",
+                })
+              reason = "session_missing"
+            } else if (!reply) {
+              // A later retry may have acknowledged new inputs before it
+              // was interrupted, leaving this older local reply in place.
+              fallback = yield* loadRetryInputHistory(workItem)
+            }
+          }
+          const retry: ImplementRetry = {
+            reason,
+            instructionsChanged,
+            deliveredInput:
+              unsubmitted && undelivered?.observationPending !== false
+                ? null
+                : (fallback?.deliveredInput ?? attempt?.observation ?? null),
+            answerChanged,
+            clarification: attempt?.clarification ?? false,
+          }
+          yield* Effect.logInfo("Implement retry recovery", {
+            workItemId: workItem.id,
+            reason,
+            path: clarify
+              ? "clarify"
+              : reply
+                ? "recover"
+                : sessionId
+                  ? "continue"
+                  : "fresh",
+          })
+          return { sessionId, reply, retry, clarify }
+        })
+
+      // Backends without transcript recovery and attempts predating the
+      // checkpoint can still continue, but never infer a result from a tail.
+      const retryWithoutCheckpoint = (
+        workItem: WorkItemRow,
+        stepRunId: string,
+      ) =>
+        Effect.gen(function* () {
+          const [previous] = yield* sql
+            .unsafe<{ step: string; status: string }>(
+              `SELECT step, status FROM step_run WHERE work_item_id = ? AND id != ?
+             ORDER BY queued_at DESC, rowid DESC LIMIT 1`,
+              [workItem.id, stepRunId],
+            )
+            .pipe(Effect.mapError(toDatabaseError))
+          if (
+            previous?.step !== "implement" ||
+            !["failed", "interrupted"].includes(previous.status)
+          )
+            return undefined
+          const sessionId = yield* resumableImplementSession(
+            workItem.agent_backend,
+            workItem.session_id?.trim() || null,
+          )
+          const reason: ImplementRetry["reason"] = sessionId
+            ? "no_turn_checkpoint"
+            : "session_missing"
+          yield* Effect.logInfo("Implement retry recovery", {
+            workItemId: workItem.id,
+            reason,
+            path: sessionId ? "continue" : "fresh",
+          })
+          return {
+            sessionId,
+            reply: undefined,
+            clarify: false,
+            retry: {
+              reason,
+              ...(yield* loadRetryInputHistory(workItem)),
+              answerChanged: true,
+              clarification: false,
+            },
+          }
         })
 
       /** Work Items being advanced to local cleanup because their PR merged. */
@@ -5188,7 +5519,7 @@ export const makeWorkItemLifecycleLive = (
       const completeSuccessfulStep = (input: {
         readonly stepRun: StepRunRow
         readonly workItem: WorkItemRow
-        readonly consumedImplementStop: string | null
+        readonly stopToConsume: string | null
         readonly ciRepairRetry:
           | Parameters<
               NonNullable<LifecycleStepContext["stageCiRepairRetry"]>
@@ -5313,11 +5644,11 @@ export const makeWorkItemLifecycleLive = (
           yield* sql
             .withTransaction(
               Effect.gen(function* () {
-                if (input.consumedImplementStop !== null) {
+                if (input.stopToConsume !== null) {
                   yield* replaceImplementStop(
                     workItem.id,
                     stepRun.id,
-                    input.consumedImplementStop,
+                    input.stopToConsume,
                     null,
                   )
                 }
@@ -5863,7 +6194,6 @@ export const makeWorkItemLifecycleLive = (
         readonly reasonCode: string
         readonly reasonMessage: string
         readonly cause: Cause.Cause<unknown>
-        readonly consumedImplementStop?: string
         readonly terminalFailure?: {
           readonly failureCode: string
           readonly failureMessage: string
@@ -5922,14 +6252,6 @@ export const makeWorkItemLifecycleLive = (
           yield* sql
             .withTransaction(
               Effect.gen(function* () {
-                if (input.consumedImplementStop !== undefined) {
-                  yield* replaceImplementStop(
-                    workItem.id,
-                    stepRun.id,
-                    input.consumedImplementStop,
-                    null,
-                  )
-                }
                 const current = yield* loadWorkItemRow(workItem.id)
                 const paused = Boolean(current?.paused)
                 const episode = classifiedTransient
@@ -5974,7 +6296,11 @@ export const makeWorkItemLifecycleLive = (
                      finished_at = ?,
                      reason_code = ?,
                      reason_message = ?,
-                     reason_detail = ?,
+                     reason_detail = CASE
+                       WHEN step = 'implement' AND json_valid(reason_detail)
+                         THEN json_patch(reason_detail, COALESCE(?, '{}'))
+                       ELSE ?
+                     END,
                      updated_at = ?
                  WHERE id = ? AND status = 'running'
                  RETURNING id`,
@@ -5982,6 +6308,7 @@ export const makeWorkItemLifecycleLive = (
                     now,
                     storedReasonCode,
                     storedReasonMessage,
+                    reasonDetail,
                     reasonDetail,
                     now,
                     stepRun.id,
@@ -7030,11 +7357,21 @@ export const makeWorkItemLifecycleLive = (
                   ? workItem.pending_implement_stop
                   : null
               const recovery =
-                pendingStop == null
+                stepRun.step !== "implement"
                   ? undefined
                   : yield* Effect.exit(
                       Effect.raceFirst(
-                        reconcileImplementStop(workItem, pendingStop),
+                        Effect.gen(function* () {
+                          return pendingStop == null
+                            ? yield* retryWithoutCheckpoint(
+                                workItem,
+                                afterStart.id,
+                              )
+                            : yield* reconcileImplementStop(
+                                workItem,
+                                pendingStop,
+                              )
+                        }),
                         Deferred.await(cancel).pipe(
                           Effect.andThen(Effect.interrupt),
                         ),
@@ -7052,7 +7389,8 @@ export const makeWorkItemLifecycleLive = (
                 isAgentDependentLifecycleStep(stepRun.step) &&
                 (recovery === undefined ||
                   (Exit.isSuccess(recovery) &&
-                    recovery.value.reply === undefined))
+                    (recovery.value?.reply === undefined ||
+                      recovery.value.clarify)))
               if (needsAgentTurn) {
                 // Fail closed on corrupt capture: getBackendStatus normalizes
                 // unknown ids to the default backend, which would silently
@@ -7212,7 +7550,80 @@ export const makeWorkItemLifecycleLive = (
                   : null
               // A reply remains recoverable until its outcome is committed. A
               // follow-up turn can atomically replace the previous prompt guard.
-              let consumedImplementStop: string | null = null
+              // The adapters await each callback in order. Each write also
+              // compares the expected record and running Step Run in SQL.
+              let stopToConsume: string | null = null
+              let attemptForSession:
+                | ((sessionId: string) => ImplementAttempt)
+                | undefined
+              const snapshotImplementWorktree = () =>
+                steps.implementFingerprint && workItem.worktree_path
+                  ? steps.implementFingerprint(workItem.worktree_path)
+                  : Effect.succeed(null)
+              const checkpointImplementReply = (
+                sessionId: string,
+                reply: AgentTurnResult | null,
+                stage?: "terminal",
+              ) =>
+                Effect.gen(function* () {
+                  const attempt = attemptForSession?.(sessionId)
+                  if (!attempt)
+                    return yield* new WorkItemLifecycleDatabaseError({
+                      message: "Missing Implement turn identity for recovery.",
+                    })
+                  const next = JSON.stringify({
+                    backend: workItem.agent_backend,
+                    sessionId,
+                    attempt:
+                      reply === null || stage === "terminal"
+                        ? attempt
+                        : {
+                            ...attempt,
+                            worktree: yield* snapshotImplementWorktree(),
+                          },
+                    reply,
+                  })
+                  yield* replaceImplementStop(
+                    workItem.id,
+                    afterStart.id,
+                    stopToConsume,
+                    next,
+                  )
+                  stopToConsume = next
+                })
+              const saveTurn = (
+                target: PendingImplementStop,
+                stopped: boolean,
+              ) =>
+                Effect.gen(function* () {
+                  const attempt = attemptForSession?.(target.sessionId)
+                  const tracked =
+                    attempt !== undefined &&
+                    (target.promptDigest !== undefined ||
+                      "queuedPromptId" in target)
+                  const running = JSON.stringify(
+                    tracked ? { ...target, attempt } : target,
+                  )
+                  const snapshot =
+                    stopped && tracked
+                      ? yield* snapshotImplementWorktree()
+                      : null
+                  const next = !stopped
+                    ? running
+                    : tracked
+                      ? JSON.stringify({
+                          ...target,
+                          attempt: { ...attempt, worktree: snapshot },
+                        })
+                      : null
+                  yield* replaceImplementStop(
+                    workItem.id,
+                    afterStart.id,
+                    stopped ? running : stopToConsume,
+                    next,
+                  )
+                  stopToConsume = stopped ? next : null
+                })
               let ciRepairRetry:
                 | Parameters<
                     NonNullable<LifecycleStepContext["stageCiRepairRetry"]>
@@ -7224,12 +7635,7 @@ export const makeWorkItemLifecycleLive = (
                 repositoryId: workItem.repository_id,
                 issueNumber: origin === "issue" ? workItem.issue_number : null,
                 origin,
-                ciRepairDefaultBranch:
-                  workItem.ci_repair_default_branch ?? null,
-                ciRepairHeadSha: workItem.ci_repair_head_sha ?? null,
-                ciRepairFailingRuns: parseCiRepairFailingRuns(
-                  workItem.ci_repair_failing_runs,
-                ),
+                ...ciRepairContext(workItem),
                 issueSource: storedIssueSource(workItem, origin),
                 issueTitle: workItem.issue_title,
                 agentBackend: workItem.agent_backend,
@@ -7255,33 +7661,23 @@ export const makeWorkItemLifecycleLive = (
                 maxDuration,
                 ...(stepRun.step === "implement"
                   ? {
+                      prepareImplementAttempt: (forSession) => {
+                        attemptForSession = forSession
+                      },
+                      ...(workItem.agent_backend === "opencode"
+                        ? {}
+                        : { checkpointImplementReply }),
                       trackImplementStop: {
-                        started: (target) =>
-                          replaceImplementStop(
-                            workItem.id,
-                            afterStart.id,
-                            consumedImplementStop,
-                            JSON.stringify(target),
-                          ).pipe(
-                            Effect.tap(() =>
-                              Effect.sync(() => {
-                                consumedImplementStop = null
-                              }),
-                            ),
-                          ),
-                        stopped: (target) =>
-                          replaceImplementStop(
-                            workItem.id,
-                            afterStart.id,
-                            JSON.stringify(target),
-                            null,
-                          ),
+                        started: (target) => saveTurn(target, false),
+                        stopped: (target) => saveTurn(target, true),
                         replyReady: (target) => {
-                          consumedImplementStop = JSON.stringify(target)
+                          if (attemptForSession) return saveTurn(target, true)
+                          stopToConsume = JSON.stringify(target)
+                          return undefined
                         },
                       },
                       stageCiRepairRetry: (request) => {
-                        if (consumedImplementStop === null) return false
+                        if (stopToConsume === null) return false
                         ciRepairRetry = request
                         return true
                       },
@@ -7330,20 +7726,40 @@ export const makeWorkItemLifecycleLive = (
                     restore(
                       Effect.raceFirst(
                         Effect.gen(function* () {
-                          if (recovery === undefined || pendingStop == null) {
+                          const recovered =
+                            recovery === undefined ? undefined : yield* recovery
+                          if (recovered === undefined) {
                             return yield* runHandler(
                               stepRun.step,
                               context,
                               workItem,
                             )
                           }
-                          const { sessionId, reply } = yield* recovery
-                          consumedImplementStop = pendingStop
+                          const { sessionId, reply, retry } = recovered
+                          stopToConsume = pendingStop
+                          // Release the lost session and its obsolete checkpoint
+                          // together so an interrupted fresh start can persist
+                          // its replacement via the normal session observer.
+                          if (
+                            retry.reason === "session_missing" &&
+                            (pendingStop !== null ||
+                              workItem.session_id !== null)
+                          ) {
+                            yield* replaceImplementStop(
+                              workItem.id,
+                              afterStart.id,
+                              pendingStop,
+                              null,
+                              workItem.session_id,
+                            )
+                            stopToConsume = null
+                          }
                           return yield* runHandler(
                             "implement",
                             {
                               ...context,
                               sessionId,
+                              implementRetry: retry,
                               ...(reply === undefined
                                 ? {}
                                 : { recoveredImplementReply: reply }),
@@ -7481,12 +7897,6 @@ export const makeWorkItemLifecycleLive = (
                       reasonCode: classification.reasonCode,
                       reasonMessage: timeoutMessage,
                       cause: handlerExit.cause,
-                      ...(consumedImplementStop !== null &&
-                      Option.isSome(handlerError) &&
-                      handlerError.value instanceof ImplementOpenCodeError &&
-                      handlerError.value.invalidReply
-                        ? { consumedImplementStop }
-                        : {}),
                       identity: {
                         provider: capturedStatus?.provider ?? null,
                       },
@@ -7565,7 +7975,7 @@ export const makeWorkItemLifecycleLive = (
                   const completed = yield* completeSuccessfulStep({
                     stepRun: afterStart,
                     workItem,
-                    consumedImplementStop,
+                    stopToConsume,
                     ciRepairRetry,
                     output: handlerExit.value,
                     revalidation,
@@ -9457,20 +9867,35 @@ export const makeWorkItemLifecycleLive = (
 
           const cleanupContext = toLifecycleStepContext(currentWorkItem)
 
-          if (currentWorkItem.pending_implement_stop != null) {
-            const target = yield* decodePendingImplementStop(
-              currentWorkItem.pending_implement_stop,
-            ).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new ResetCleanupError({
-                    workItemId,
-                    message:
-                      "Cannot read the pending OpenCode stop record. Reset kept the worktree.",
-                    cause,
-                  }),
-              ),
-            )
+          const target =
+            currentWorkItem.pending_implement_stop == null
+              ? null
+              : yield* decodePendingImplementStop(
+                  currentWorkItem.pending_implement_stop,
+                ).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new ResetCleanupError({
+                        workItemId,
+                        message:
+                          "Cannot read the pending OpenCode stop record. Reset kept the worktree.",
+                        cause,
+                      }),
+                  ),
+                )
+          if (
+            target &&
+            "backend" in target &&
+            target.backend !== currentWorkItem.agent_backend
+          )
+            return yield* new ResetCleanupError({
+              workItemId,
+              message:
+                "Cannot verify the saved Implement backend. Reset kept the worktree.",
+              cause: "Implement backend mismatch",
+            })
+          // A locally checkpointed result has no attached OpenCode process to revoke.
+          if (target && !("backend" in target)) {
             const cwd = cleanupContext.worktreePath
             const guidance =
               "invocation" in target

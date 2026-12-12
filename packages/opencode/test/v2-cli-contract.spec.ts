@@ -1236,7 +1236,10 @@ describe("installed OpenCode V2 production CLI contract", () => {
               expect(between.map((message) => message.type)).toEqual([
                 "assistant",
               ])
-              expect(yield* reconcile(completedTarget)).toEqual(reply)
+              expect(yield* reconcile(completedTarget)).toEqual({
+                ...reply,
+                completedAt: expect.any(Number),
+              })
               expect(
                 (yield* reconcile({
                   ...completedTarget,
@@ -1277,7 +1280,10 @@ describe("installed OpenCode V2 production CLI contract", () => {
               expect(
                 (yield* reconcile(interruptedTarget).pipe(Effect.flip)).message,
               ).toContain("still running")
-              expect(yield* reconcile(completedTarget)).toEqual(reply)
+              expect(yield* reconcile(completedTarget)).toEqual({
+                ...reply,
+                completedAt: expect.any(Number),
+              })
               yield* Fiber.interrupt(delivered)
               expect(
                 yield* Effect.promise(() => activeSessions(current.owned)),
@@ -1329,6 +1335,7 @@ describe("installed OpenCode V2 production CLI contract", () => {
             model: REPLY_MODEL,
             thinkingLevel: null,
           }
+          const missingSessionId = `ses_${crypto.randomUUID()}`
           const { started, resumed, continued } = await runOwned(
             mode,
             records,
@@ -1364,6 +1371,44 @@ describe("installed OpenCode V2 production CLI contract", () => {
                   started.sessionId,
                 ])
                 expect(cleared).toEqual(pending)
+                const first = pending[0]
+                if (!first?.promptDigest || !backend.recoverImplementTurn)
+                  throw new Error("Missing plain Implement recovery identity")
+                expect(first.promptDigest).not.toBe(pending[1]?.promptDigest)
+                const beforeRecovery = records.length
+                expect(
+                  yield* backend.recoverImplementTurn({
+                    ...first,
+                    promptDigest: first.promptDigest,
+                    cwd: current.cwd,
+                  }),
+                ).toEqual({ ...started, completedAt: expect.any(Number) })
+                if (mode !== "default") {
+                  // The client exited before submitting the next prompt. The
+                  // earlier identical handoffs must not supply its answer.
+                  expect(
+                    yield* backend.recoverImplementTurn({
+                      ...first,
+                      promptDigest: createHash("sha256")
+                        .update(crypto.randomUUID())
+                        .digest("hex"),
+                      cwd: current.cwd,
+                    }),
+                  ).toBe("unsubmitted")
+                  expect(
+                    yield* backend.recoverImplementTurn({
+                      ...first,
+                      sessionId: missingSessionId,
+                      promptDigest: first.promptDigest,
+                      cwd: current.cwd,
+                    }),
+                  ).toBe("missing")
+                }
+                expect(
+                  records
+                    .slice(beforeRecovery)
+                    .some(({ args }) => args[0] === "run"),
+                ).toBe(false)
                 const continued = yield* backend.continueTurn({
                   ...options,
                   sessionId: started.sessionId,
@@ -1402,7 +1447,18 @@ describe("installed OpenCode V2 production CLI contract", () => {
           expect(
             exports.map((record) => record.args),
             detail,
-          ).toEqual([trackedArgs, trackedArgs, exportArgs(mode === "explicit")])
+          ).toEqual([
+            trackedArgs,
+            trackedArgs,
+            ...(mode === "standalone"
+              ? [
+                  trackedArgs,
+                  trackedArgs,
+                  ["session", "export", missingSessionId],
+                ]
+              : []),
+            exportArgs(mode === "explicit"),
+          ])
           const exported = exports.at(-1)
           if (exported === undefined) throw new Error(detail)
           const transcript = parsedExport(exported.stdout)
@@ -2205,8 +2261,19 @@ describe("installed OpenCode V2 production CLI contract", () => {
               )
             }
             expect(confirmed).toBe(false)
+            yield* verifyStopped({
+              ...pending,
+              cwd: current.cwd,
+              forRetry: true,
+            }).pipe(Effect.flip)
+            expect(confirmed).toBe(false)
             yield* Fiber.interrupt(turn)
             expect(confirmed).toBe(true)
+            yield* verifyStopped({
+              ...pending,
+              cwd: current.cwd,
+              forRetry: true,
+            })
             yield* verifyStopped({ ...pending, cwd: current.cwd })
             while (
               !current.providerCancellations.some((body) =>

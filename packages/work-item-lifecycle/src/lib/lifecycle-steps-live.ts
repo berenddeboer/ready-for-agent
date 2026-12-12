@@ -26,6 +26,10 @@ import { createPr } from "./create-pr.js"
 import { createWorktree } from "./create-worktree.js"
 import { decidePrMerge } from "./decide-pr-merge.js"
 import { implement } from "./implement.js"
+import {
+  implementFingerprint,
+  unchangedSinceImplementReply,
+} from "./implement-recovery.js"
 import { installDependencies } from "./install-dependencies.js"
 import { LifecycleSteps } from "./lifecycle-steps.js"
 import { markPrReadyForReview } from "./mark-pr-ready-for-review.js"
@@ -167,6 +171,9 @@ export const LifecycleStepsLive = Layer.effect(
       installDependencies: (context) =>
         withServices(installDependencies(context)),
       implement: (context) => withServices(implement(context)),
+      implementFingerprint: (cwd) => withServices(implementFingerprint(cwd)),
+      unchangedSinceImplementReply: (cwd, completedAt) =>
+        withServices(unchangedSinceImplementReply(cwd, completedAt)),
       assessChanges: (context) => withServices(assessChanges(context)),
       preCommit: (context) => withServices(preCommit(context)),
       review: (context) => withServices(review(context)),

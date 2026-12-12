@@ -202,6 +202,8 @@ export const Codex = {
           readonly command?: string
           readonly timeout?: Duration.Input
           readonly onSessionId?: StartTurnInput["onSessionId"]
+          readonly onTerminalReply?: StartTurnInput["onTerminalReply"]
+          readonly onPromptAccepted?: ContinueTurnInput["onPromptAccepted"]
         }): Effect.Effect<
           { readonly sessionId: string; readonly assistantText: string },
           AgentBackendError
@@ -245,9 +247,17 @@ export const Codex = {
                 ? { onSessionId: input.onSessionId }
                 : {}),
               observerLabel: "Codex Build",
+              onTerminalReply: input.onTerminalReply,
               model: input.model,
               parseLine: (line) => {
+                const previous = stream
                 stream = foldCodexStreamLine(stream, line)
+                if (
+                  !previous.promptAccepted &&
+                  stream.promptAccepted &&
+                  stream.threadId === input.sessionId
+                )
+                  input.onPromptAccepted?.()
 
                 if (stream.malformedLine) {
                   return {}

@@ -722,6 +722,7 @@ describe("runCliTurn", () => {
 
   it("terminates the process tree on finalizeText", async () => {
     const markerDir = await mkdtemp(join(tmpdir(), "agent-backend-finalize-"))
+    const replies: unknown[] = []
     const childAlive = join(markerDir, "child-alive")
     const grandPidFile = join(markerDir, "grand.pid")
     try {
@@ -745,6 +746,12 @@ describe("runCliTurn", () => {
                 env: sanitizeInheritedEnvironment(),
                 timeout: Duration.seconds(5),
                 forceKillAfter: Duration.millis(100),
+                onTerminalReply: (reply) =>
+                  Effect.promise(async () => {
+                    const pid = Number(await Bun.file(grandPidFile).text())
+                    expect(isPidAlive(pid)).toBe(true)
+                    replies.push(reply)
+                  }),
                 parseLine: (line) => {
                   try {
                     const parsed = JSON.parse(line) as {
@@ -772,6 +779,7 @@ describe("runCliTurn", () => {
             sessionId: "ses_fin",
             assistantText: "done",
           })
+          expect(replies).toEqual([result])
           await Bun.sleep(300)
           const grandPid = Number(
             (

@@ -87,8 +87,12 @@ export const stubActiveAgentBackendLayer = (
       backendId: AgentBackendId,
       input: ContinueTurnInput,
     ) => Effect.Effect<AgentTurnResult, never>
+    readonly getSessionTelemetry: ActiveAgentBackend["Service"]["getSessionTelemetry"]
     readonly verifyImplementStopped: NonNullable<
       ActiveAgentBackend["Service"]["verifyImplementStopped"]
+    >
+    readonly recoverImplementTurn: NonNullable<
+      ActiveAgentBackend["Service"]["recoverImplementTurn"]
     >
     readonly reconcileQueuedImplementStop: NonNullable<
       ActiveAgentBackend["Service"]["reconcileQueuedImplementStop"]
@@ -220,6 +224,9 @@ export const stubActiveAgentBackendLayer = (
       ...(overrides.verifyImplementStopped === undefined
         ? {}
         : { verifyImplementStopped: overrides.verifyImplementStopped }),
+      ...(overrides.recoverImplementTurn === undefined
+        ? {}
+        : { recoverImplementTurn: overrides.recoverImplementTurn }),
       ...(overrides.reconcileQueuedImplementStop === undefined
         ? {}
         : {
@@ -228,13 +235,15 @@ export const stubActiveAgentBackendLayer = (
           }),
       inspectBackend: () =>
         Effect.die("stub ActiveAgentBackend.inspectBackend unused"),
-      getSessionTelemetry: (input) =>
-        Effect.succeed(
-          unsupportedSessionTelemetry(
-            input.sessionId ?? "",
-            registrationFor(input.backendId).descriptor,
-          ) satisfies SessionTelemetry,
-        ),
+      getSessionTelemetry:
+        overrides.getSessionTelemetry ??
+        ((input) =>
+          Effect.succeed(
+            unsupportedSessionTelemetry(
+              input.sessionId ?? "",
+              registrationFor(input.backendId).descriptor,
+            ) satisfies SessionTelemetry,
+          )),
       getAgentTurnTail: (input) =>
         Effect.succeed({
           availability: "unsupported" as const,

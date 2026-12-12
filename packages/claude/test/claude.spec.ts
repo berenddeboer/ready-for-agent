@@ -691,6 +691,7 @@ describe("Claude AgentBackend adapter (Agent Turns)", () => {
   })
 
   it("collects terminal result text", async () => {
+    const replies: unknown[] = []
     await withExecutable(
       [
         captureSessionScript,
@@ -698,8 +699,24 @@ describe("Claude AgentBackend adapter (Agent Turns)", () => {
         `printf '%s\\n' "{\\"type\\":\\"result\\",\\"session_id\\":\\"$sid\\",\\"is_error\\":false,\\"result\\":\\"final answer\\"}"`,
       ].join("\n"),
       async (binary) => {
-        const result = await Effect.runPromise(startTurn(binary, "2 seconds"))
+        const result = await Effect.runPromise(
+          Effect.gen(function* () {
+            const backend = yield* AgentBackend
+            return yield* backend.startTurn({
+              cwd: process.cwd(),
+              prompt: "test",
+              model: "sonnet",
+              thinkingLevel: null,
+              timeout: "2 seconds",
+              onTerminalReply: (reply) =>
+                Effect.sync(() => {
+                  replies.push(reply)
+                }),
+            })
+          }).pipe(Effect.provide(provide(binary))),
+        )
         expect(result.assistantText).toBe("final answer")
+        expect(replies).toEqual([result])
       },
     )
   })
@@ -734,6 +751,46 @@ describe("Claude AgentBackend adapter (Agent Turns)", () => {
       },
     )
   })
+
+  it.each([false, true])(
+    "reports continuation delivery on assistant activity before failure, not session init: %s",
+    async (accepted) => {
+      let receipts = 0
+      const sessionId = "00000000-0000-4000-8000-000000000099"
+      await withExecutable(
+        [
+          `echo '{"type":"system","subtype":"init","session_id":"${sessionId}"}'`,
+          ...(accepted
+            ? [
+                `echo '{"type":"assistant","session_id":"${sessionId}","message":{"content":[{"type":"tool_use"}]}}'`,
+              ]
+            : []),
+          "exit 1",
+        ].join("\n"),
+        async (binary) => {
+          await Effect.runPromise(
+            Effect.gen(function* () {
+              const backend = yield* AgentBackend
+              yield* backend
+                .continueTurn({
+                  cwd: process.cwd(),
+                  sessionId,
+                  prompt: "changed requirements",
+                  model: "opus",
+                  thinkingLevel: null,
+                  timeout: "2 seconds",
+                  onPromptAccepted: () => {
+                    receipts++
+                  },
+                })
+                .pipe(Effect.flip)
+            }).pipe(Effect.provide(provide(binary))),
+          )
+          expect(receipts).toBe(accepted ? 1 : 0)
+        },
+      )
+    },
+  )
 
   it("passes --session-id on start and --resume on continue with model/effort restated", async () => {
     await withExecutable(

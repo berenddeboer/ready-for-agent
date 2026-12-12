@@ -55,6 +55,16 @@ export class AgentBackend extends Context.Service<
         readonly forRetry?: boolean
       },
     ) => Effect.Effect<void, AgentBackendError>
+    /** Read-only. An unsubmitted prompt never delivered its inputs. Only a missing session permits a fresh start. */
+    readonly recoverImplementTurn?: (
+      input: PendingImplementStop & {
+        readonly promptDigest: string
+        readonly cwd: string
+      },
+    ) => Effect.Effect<
+      AgentTurnResult | "missing" | "unsubmitted" | undefined,
+      AgentBackendError
+    >
     /** Read-only recovery. No reply means the original prompt can no longer execute. */
     readonly reconcileQueuedImplementStop?: (
       input: AttachedImplementStop & {

@@ -81,6 +81,7 @@ const waitForSpawn = (
 
 type SessionBuffers = {
   readonly collecting: Set<string>
+  readonly acceptance: Map<string, () => void>
   readonly chunks: Map<string, string[]>
   readonly reported: Map<string, string>
 }
@@ -240,6 +241,8 @@ const attachConnection = (
     input: AcpPromptInput,
   ) {
     buffers.collecting.add(input.sessionId)
+    if (input.onPromptAccepted)
+      buffers.acceptance.set(input.sessionId, input.onPromptAccepted)
     buffers.chunks.delete(input.sessionId)
     buffers.reported.delete(input.sessionId)
     const result = yield* request("session/prompt", () =>
@@ -252,6 +255,7 @@ const attachConnection = (
       Effect.ensuring(
         Effect.sync(() => {
           buffers.collecting.delete(input.sessionId)
+          buffers.acceptance.delete(input.sessionId)
         }),
       ),
     )
@@ -354,11 +358,20 @@ const connect = Effect.fn("AcpClient.connect")(function* (
 
   const buffers: SessionBuffers = {
     collecting: new Set<string>(),
+    acceptance: new Map(),
     chunks: new Map<string, string[]>(),
     reported: new Map<string, string>(),
   }
   const collectSessionUpdate = (notification: acp.SessionNotification) => {
     const update = notification.update
+    if (
+      update.sessionUpdate === "agent_message_chunk" ||
+      update.sessionUpdate === "agent_thought_chunk" ||
+      update.sessionUpdate === "tool_call"
+    ) {
+      buffers.acceptance.get(notification.sessionId)?.()
+      buffers.acceptance.delete(notification.sessionId)
+    }
     if (
       update.sessionUpdate !== "agent_message_chunk" ||
       update.content.type !== "text"

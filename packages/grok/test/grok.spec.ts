@@ -15,6 +15,7 @@ import {
   AgentBackendTimeoutError,
   type OnSessionId,
   PROMPT_ARGV_BYTE_LIMIT,
+  type StartTurnInput,
 } from "@ready-for-agent/agent-backend"
 import {
   buildReasonDetail,
@@ -84,6 +85,8 @@ const continueTurn = (
   binary: string,
   input: {
     readonly sessionId?: string
+    readonly onPromptAccepted?: () => void
+    readonly onTerminalReply?: StartTurnInput["onTerminalReply"]
     readonly prompt?: string
     readonly model?: string
     readonly thinkingLevel?: string | null
@@ -98,6 +101,10 @@ const continueTurn = (
     return yield* backend.continueTurn({
       cwd: process.cwd(),
       sessionId: input.sessionId ?? SESSION_ID,
+      ...(input.onTerminalReply && { onTerminalReply: input.onTerminalReply }),
+      ...(input.onPromptAccepted
+        ? { onPromptAccepted: input.onPromptAccepted }
+        : {}),
       prompt: input.prompt ?? "second",
       model: input.model ?? "grok-code-fast-1",
       thinkingLevel:
@@ -265,10 +272,45 @@ describe("Grok AgentBackend adapter", () => {
 
   it("resumes exact session and can switch model/effort", async () => {
     await withAcpGrok(async (binary) => {
-      const continued = await Effect.runPromise(continueTurn(binary))
+      let receipts = 0
+      const replies: unknown[] = []
+      const continued = await Effect.runPromise(
+        continueTurn(binary, {
+          onTerminalReply: (reply) =>
+            Effect.sync(() => {
+              replies.push(reply)
+            }),
+          onPromptAccepted: () => {
+            receipts++
+          },
+        }),
+      )
+      expect(receipts).toBe(1)
+      expect(replies).toEqual([continued])
       expect(continued.sessionId).toBe(SESSION_ID)
       expect(continued.assistantText).toBe("hello from fake agent")
     })
+  })
+
+  it("does not treat restored history as delivery if the prompt fails", async () => {
+    await withAcpGrok(
+      async (binary) => {
+        let accepted = false
+        await Effect.runPromise(
+          continueTurn(binary, {
+            onPromptAccepted: () => {
+              accepted = true
+            },
+          }).pipe(Effect.flip),
+        )
+        expect(accepted).toBe(false)
+      },
+      [
+        `export ${FAKE_ACP_ENV.resumeFail}=1`,
+        `export ${FAKE_ACP_ENV.exitBeforePrompt}=1`,
+        `exec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeAcpAgentPath)}`,
+      ].join("\n"),
+    )
   })
 
   it("falls back to load then prompt when resume fails", async () => {
@@ -416,7 +458,10 @@ describe("Grok AgentBackend adapter", () => {
     await withAcpGrok(
       async (binary) => {
         const error = await Effect.runPromise(
-          continueTurn(binary).pipe(Effect.flip),
+          continueTurn(binary, {
+            onTerminalReply: () =>
+              Effect.die("Unexpected checkpoint for another session"),
+          }).pipe(Effect.flip),
         )
         expect(error).toBeInstanceOf(AgentBackendMalformedOutputError)
       },

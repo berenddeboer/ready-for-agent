@@ -782,6 +782,7 @@ describe("Codex AgentBackend adapter (Agent Turns)", () => {
         successfulTurnStream("thread-from-start"),
       ].join("\n"),
       async (binary) => {
+        const replies: unknown[] = []
         const outcome = await Effect.runPromise(
           Effect.gen(function* () {
             const backend = yield* AgentBackend
@@ -791,6 +792,10 @@ describe("Codex AgentBackend adapter (Agent Turns)", () => {
               model: "gpt-5.5",
               thinkingLevel: "low",
               timeout: "2 seconds",
+              onTerminalReply: (reply) =>
+                Effect.sync(() => {
+                  replies.push(reply)
+                }),
             })
             const continued = yield* backend.continueTurn({
               cwd: process.cwd(),
@@ -799,12 +804,17 @@ describe("Codex AgentBackend adapter (Agent Turns)", () => {
               model: "gpt-5.6-sol",
               thinkingLevel: "high",
               timeout: "2 seconds",
+              onTerminalReply: (reply) =>
+                Effect.sync(() => {
+                  replies.push(reply)
+                }),
             })
             return { started, continued }
           }).pipe(Effect.provide(provide(binary))),
         )
 
         expect(outcome.started.sessionId).toBe("thread-from-start")
+        expect(replies).toEqual([outcome.started, outcome.continued])
         expect(outcome.continued.sessionId).toBe(outcome.started.sessionId)
         expect(outcome.continued.assistantText).toBe("ok")
       },
@@ -826,6 +836,41 @@ describe("Codex AgentBackend adapter (Agent Turns)", () => {
       },
     )
   })
+
+  it.each([false, true])(
+    "reports continuation delivery on turn activity before failure, not thread startup: %s",
+    async (accepted) => {
+      let receipts = 0
+      await withExecutable(
+        [
+          `echo '{"type":"thread.started","thread_id":"prior"}'`,
+          ...(accepted ? [`echo '{"type":"turn.started"}'`] : []),
+          "exit 1",
+        ].join("\n"),
+        async (binary) => {
+          await Effect.runPromise(
+            Effect.gen(function* () {
+              const backend = yield* AgentBackend
+              yield* backend
+                .continueTurn({
+                  cwd: process.cwd(),
+                  sessionId: "prior",
+                  prompt: "changed requirements",
+                  model: "gpt-5.5",
+                  thinkingLevel: null,
+                  timeout: "2 seconds",
+                  onPromptAccepted: () => {
+                    receipts++
+                  },
+                })
+                .pipe(Effect.flip)
+            }).pipe(Effect.provide(provide(binary))),
+          )
+          expect(receipts).toBe(accepted ? 1 : 0)
+        },
+      )
+    },
+  )
 
   it("continueTurn succeeds without a second thread.started using seeded session id", async () => {
     await withExecutable(

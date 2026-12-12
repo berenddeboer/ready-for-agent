@@ -25,7 +25,11 @@ import {
   spawnOwned,
 } from "./invocation-ownership.js"
 import { sanitizeAgentBackendStderrTail } from "./sanitize-exit-message.js"
-import type { AgentBackendDescriptor, OnSessionId } from "./types.js"
+import type {
+  AgentBackendDescriptor,
+  OnSessionId,
+  StartTurnInput,
+} from "./types.js"
 
 /** Graceful terminate then force-kill bound for the Agent Turn process tree. */
 export const DEFAULT_FORCE_KILL_AFTER = Duration.seconds(2)
@@ -127,6 +131,7 @@ export type RunCliTurnInput = {
   readonly forceKillAfter?: Duration.Input
   readonly knownSessionId?: string
   readonly onSessionId?: OnSessionId
+  readonly onTerminalReply?: StartTurnInput["onTerminalReply"]
   readonly trackInvocation?: TrackOwnedInvocation
   readonly parseLine: (line: string) => CliLineEvent
   readonly observerLabel?: string
@@ -374,6 +379,21 @@ export const runCliTurn = (
 
                 const event = input.parseLine(line)
                 const sessionId = event.sessionId ?? acc.sessionId
+                // Only the adapter's validated terminal event can supply a
+                // reply. Don't wait for process termination or pipe drainage.
+                if (
+                  input.onTerminalReply &&
+                  event.finalizeText !== undefined &&
+                  sessionId?.trim() &&
+                  (knownSessionId === undefined || sessionId === knownSessionId)
+                ) {
+                  yield* Effect.uninterruptible(
+                    input.onTerminalReply({
+                      sessionId,
+                      assistantText: event.finalizeText,
+                    }),
+                  )
+                }
                 const errorClassification =
                   event.errorClassification ?? acc.errorClassification
                 const errorMessage = event.errorMessage ?? acc.errorMessage

@@ -116,8 +116,12 @@ export const reconcileQueuedPrompt = (
     }).pipe(Effect.mapError((error) => blocked(error.message)))
     if (execution.kind === "found" && execution.settlement !== "open") {
       const { outcome } = execution
-      if (outcome?.kind === "reply" && outcome.reply.assistantText) {
-        return { sessionId: sessionID, ...outcome.reply }
+      if (outcome?.kind === "reply") {
+        return {
+          sessionId: sessionID,
+          completedAt: outcome.completedAt,
+          ...outcome.reply,
+        }
       }
       if (execution.settlement === "idle") return undefined
     }
@@ -364,6 +368,9 @@ export const runQueuedPrompt = (input: {
       )
       const clear =
         track?.stopped(pending).pipe(Effect.mapError(stopError)) ?? Effect.void
+      const retainReply = Effect.suspend(
+        () => track?.replyReady?.(pending) ?? Effect.void,
+      ).pipe(Effect.mapError(stopError))
       const finished = yield* Effect.exit(restore(run))
       if (Exit.isFailure(finished)) {
         const original = Cause.findErrorOption(finished.cause)
@@ -374,10 +381,8 @@ export const runQueuedPrompt = (input: {
         yield* stop(allowInterrupt).pipe(
           Effect.flatMap((execution) => {
             const outcome = execution?.outcome
-            return track?.replyReady !== undefined &&
-              outcome?.kind === "reply" &&
-              outcome.reply.assistantText
-              ? Effect.void
+            return track?.replyReady !== undefined && outcome?.kind === "reply"
+              ? retainReply
               : clear
           }),
           Effect.mapError((cleanupError) => {
@@ -396,12 +401,8 @@ export const runQueuedPrompt = (input: {
       const execution = yield* inspectExecution(history)
       if (execution.kind === "missing") yield* stop(false)
       const { outcome } = execution
-      if (
-        outcome?.kind === "reply" &&
-        outcome.reply.assistantText &&
-        track?.replyReady !== undefined
-      ) {
-        track.replyReady(pending)
+      if (outcome?.kind === "reply" && track?.replyReady !== undefined) {
+        yield* retainReply
       } else {
         yield* clear
       }
