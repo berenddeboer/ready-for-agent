@@ -89,6 +89,10 @@ export const stubDbService = (
   addRepository: unused,
   updateRepositorySettings: unused,
   listCiGateDefinitions: () => Effect.succeed([]),
+  loadCiGateSelection: (repositoryId) =>
+    (
+      overrides.listCiGateDefinitions?.(repositoryId) ?? Effect.succeed([])
+    ).pipe(Effect.map((definitions) => ({ definitions, revision: null }))),
   listCiRepairBaselineBounds: () => Effect.succeed([]),
   loadCiGateSnapshot: () =>
     Effect.succeed({

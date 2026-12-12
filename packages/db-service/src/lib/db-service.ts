@@ -30,6 +30,7 @@ import {
   RepositoryHasRunningStepError,
   RepositoryIdentityChangeBlockedError,
   RepositoryNotFoundError,
+  StaleCiGateSelectionError,
 } from "./errors.js"
 import { repositorySubscriptions } from "./repository-subscriptions.js"
 import {
@@ -596,6 +597,13 @@ export interface DbServiceShape {
     readonly CiGateDefinitionRecord[],
     RepositoryNotFoundError | DatabaseError
   >
+  readonly loadCiGateSelection: (repositoryId: string) => Effect.Effect<
+    {
+      readonly definitions: readonly CiGateDefinitionRecord[]
+      readonly revision: string | null
+    },
+    RepositoryNotFoundError | DatabaseError
+  >
   readonly listCiRepairBaselineBounds: (
     repositoryId: string,
   ) => Effect.Effect<
@@ -624,7 +632,10 @@ export interface DbServiceShape {
   >
   readonly commitCiGateSnapshot: (
     input: CommitCiGateSnapshotInput,
-  ) => Effect.Effect<void, RepositoryNotFoundError | DatabaseError>
+  ) => Effect.Effect<
+    void,
+    RepositoryNotFoundError | DatabaseError | StaleCiGateSelectionError
+  >
   /**
    * Append-only CI Repair authorization history for one Work Item, oldest first.
    * Incident payloads are loaded with each row so GraphQL can project history
@@ -1860,10 +1871,17 @@ export const DbServiceLive = Layer.effect(
                 ],
               )
               .pipe(Effect.mapError(toDatabaseError))
-            if (input.selectedCiGateDefinitions !== undefined) {
+            // An identity round trip must retire the old observation revision
+            // even when the operator keeps the saved definitions.
+            if (
+              input.selectedCiGateDefinitions !== undefined ||
+              identityChanging
+            ) {
               yield* replaceCiGateDefinitions({
                 repositoryId: input.repositoryId,
-                definitions: input.selectedCiGateDefinitions,
+                definitions:
+                  input.selectedCiGateDefinitions ??
+                  (yield* listCiGateDefinitions(input.repositoryId)),
                 now,
               })
             }
@@ -1975,12 +1993,12 @@ export const DbServiceLive = Layer.effect(
       return decoded.map((row) => toRepositoryRecord(row))
     }).pipe(Effect.withSpan("DbService.listRepositories"))
 
-    const listCiGateDefinitions = Effect.fn("DbService.listCiGateDefinitions")(
+    const loadCiGateSelection = Effect.fn("DbService.loadCiGateSelection")(
       function* (repositoryId: string) {
         yield* ensureRepositoryExists(repositoryId)
         const rows = yield* sql
           .unsafe(
-            `SELECT identity,
+            `SELECT id, identity,
                     display_label,
                     kind,
                     diagnostic_metadata
@@ -1990,9 +2008,18 @@ export const DbServiceLive = Layer.effect(
             [repositoryId],
           )
           .pipe(Effect.mapError(toDatabaseError))
-        return yield* decodeCiGateDefinitionRows(rows)
+        const selected = yield* decodeCiGateDefinitionRows(rows)
+        // Replacement gives every row a fresh id, even for A -> B -> A.
+        return {
+          revision: selected[0]?.id ?? null,
+          definitions: selected.map(({ id: _id, ...definition }) => definition),
+        }
       },
     )
+    const listCiGateDefinitions = (repositoryId: string) =>
+      loadCiGateSelection(repositoryId).pipe(
+        Effect.map(({ definitions }) => definitions),
+      )
 
     const loadIncidentDefinitions = Effect.fn(
       "DbService.loadIncidentDefinitions",
@@ -2300,9 +2327,25 @@ export const DbServiceLive = Layer.effect(
       function* (input: CommitCiGateSnapshotInput) {
         yield* ensureRepositoryExists(input.repositoryId)
         const now = yield* Clock.currentTimeMillis
-        yield* sql
+        const committed = yield* sql
           .withTransaction(
             Effect.gen(function* () {
+              // Check in the same transaction as the latch and incident writes.
+              const expected = input.expectedSelection
+              if (expected !== undefined) {
+                const current = yield* sql`
+                  SELECT 1 FROM repository
+                  WHERE id = ${input.repositoryId}
+                    AND forge = ${expected.forge}
+                    AND forge_host = ${expected.forgeHost}
+                    AND lower(project_path) = lower(${expected.projectPath})
+                    AND (SELECT id FROM ci_gate_definition
+                         WHERE repository_id = ${input.repositoryId}
+                         ORDER BY display_label COLLATE NOCASE, identity LIMIT 1)
+                        IS ${expected.revision}
+                `.pipe(Effect.mapError(toDatabaseError))
+                if (current.length === 0) return false
+              }
               yield* sql
                 .unsafe(
                   `INSERT INTO ci_gate_state (
@@ -2422,6 +2465,7 @@ export const DbServiceLive = Layer.effect(
               for (const incident of input.incidentsToUpsert) {
                 yield* upsertIncident(incident, now)
               }
+              return true
             }),
           )
           .pipe(
@@ -2442,6 +2486,11 @@ export const DbServiceLive = Layer.effect(
               return toDatabaseError(error as SqlError)
             }),
           )
+        if (!committed) {
+          return yield* new StaleCiGateSelectionError({
+            repositoryId: input.repositoryId,
+          })
+        }
         yield* publishRepositoryChanged()
       },
     )
@@ -3063,6 +3112,7 @@ export const DbServiceLive = Layer.effect(
       addRepository,
       updateRepositorySettings,
       listCiGateDefinitions,
+      loadCiGateSelection,
       listCiRepairBaselineBounds,
       loadCiGateSnapshot,
       listResolvedCiFailureIncidents,

@@ -684,13 +684,21 @@ const resolveRepositoryCiGateSelection = Effect.fn(
     readonly forgeHost: string
     readonly projectPath: string
   }
-  readonly identities: readonly string[]
+  readonly identities: readonly string[] | null | undefined
+  readonly identityChanging: boolean
 }) {
-  if (input.identities.length === 0) {
-    return []
-  }
+  if (input.identities == null) return undefined
   const db = yield* DbService
   const existing = yield* db.listCiGateDefinitions(input.repository.id)
+  const requested = new Set(input.identities.map((id) => id.trim()))
+  if (
+    !input.identityChanging &&
+    input.identities.length === existing.length &&
+    existing.every(({ identity }) => requested.has(identity))
+  ) {
+    return undefined
+  }
+  if (input.identities.length === 0) return []
   const catalog = yield* loadCiGateCatalog(input.repository)
   return yield* resolveSelectedCiGateDefinitions({
     requestedIdentities: input.identities,
@@ -2494,7 +2502,7 @@ export const createGraphqlApi = <R>(
                   : nextIdentity
                 // Coordinate with Work Item creation when the effective backend
                 // may change so Implement Now cannot capture a pre-activate id.
-                const updated = yield* active.withConfigCoordination(
+                const saved = yield* active.withConfigCoordination(
                   Effect.gen(function* () {
                     // Catalog-only Agent Models (issue #838): validate explicit
                     // overrides against the next Effective Agent Backend —
@@ -2529,7 +2537,10 @@ export const createGraphqlApi = <R>(
                         harness: harnessPrefs,
                       },
                       onInvalid: (field, message) =>
-                        new InvalidRepositorySettingsError({ field, message }),
+                        new InvalidRepositorySettingsError({
+                          field,
+                          message,
+                        }),
                     })
                     if (
                       args.input.issueTracker !== undefined &&
@@ -2542,6 +2553,14 @@ export const createGraphqlApi = <R>(
                           "issueTracker must be a supported Issue Tracker",
                       })
                     }
+                    const selection = yield* resolveRepositoryCiGateSelection({
+                      repository: {
+                        id: repository.id,
+                        ...resolvedIdentity,
+                      },
+                      identities: args.input.selectedCiGateDefinitionIdentities,
+                      identityChanging,
+                    })
                     const updated = yield* db.updateRepositorySettings({
                       repositoryId: args.input.repositoryId,
                       ...(args.input.forge === undefined && !identityChanging
@@ -2594,18 +2613,9 @@ export const createGraphqlApi = <R>(
                               args.input.linearWorkflowStatuses,
                           }
                         : {}),
-                      ...(args.input.selectedCiGateDefinitionIdentities ===
-                        undefined ||
-                      args.input.selectedCiGateDefinitionIdentities === null
+                      ...(selection === undefined
                         ? {}
-                        : {
-                            selectedCiGateDefinitions:
-                              yield* resolveRepositoryCiGateSelection({
-                                repository,
-                                identities:
-                                  args.input.selectedCiGateDefinitionIdentities,
-                              }),
-                          }),
+                        : { selectedCiGateDefinitions: selection }),
                     })
                     // Sync Active set (activate missing, drop unused). Prefer
                     // setSelectedOrInUse over activate so repository Saves do
@@ -2620,26 +2630,51 @@ export const createGraphqlApi = <R>(
                       backendIds,
                       inspectInput(agentBackendCwd),
                     )
-                    if (
-                      args.input.selectedCiGateDefinitionIdentities !==
-                        undefined &&
-                      args.input.selectedCiGateDefinitionIdentities !== null
-                    ) {
-                      yield* observeRepositoryCiGate({
-                        repository: updated,
-                        origin: "operator",
-                      }).pipe(
-                        Effect.catch((error) =>
-                          Effect.logWarning(
-                            "CI Gate observation after settings save failed",
-                            { repositoryId: updated.id, error },
-                          ),
-                        ),
-                      )
-                    }
-                    return updated
+                    // Pin the revision before another save can replace it. A
+                    // failed refresh read must not fail the persisted save.
+                    const refreshSelection =
+                      selection !== undefined || identityChanging
+                        ? yield* Effect.exit(db.loadCiGateSelection(updated.id))
+                        : undefined
+                    return { updated, refreshSelection }
                   }),
                 )
+                const { updated, refreshSelection } = saved
+                if (refreshSelection !== undefined) {
+                  const refresh = refreshSelection.pipe(
+                    Effect.flatMap(({ revision }) =>
+                      observeRepositoryCiGate({
+                        repository: updated,
+                        origin: "operator",
+                        expectedRevision: revision,
+                      }),
+                    ),
+                    Effect.catchCause((cause) =>
+                      Effect.logWarning(
+                        "CI Gate observation after settings save failed",
+                        { repositoryId: updated.id, cause },
+                      ),
+                    ),
+                  )
+                  // Resolve incidents and wake held merges immediately on clear.
+                  // Remote observation belongs to the runtime, not the request.
+                  if (
+                    Exit.isSuccess(refreshSelection) &&
+                    refreshSelection.value.definitions.length === 0
+                  ) {
+                    yield* refresh
+                  } else {
+                    runtime.runFork(refresh)
+                  }
+                } else if (
+                  updated.automaticCiRepair &&
+                  !repository.automaticCiRepair
+                ) {
+                  const lifecycle = yield* WorkItemLifecycle
+                  runtime.runFork(
+                    lifecycle.considerAutomaticCiRepair(updated.id),
+                  )
+                }
                 if (
                   identityChanging ||
                   updated.issueTracker !== repository.issueTracker

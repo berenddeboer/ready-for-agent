@@ -1,4 +1,4 @@
-import { Duration, Effect, Layer, ManagedRuntime } from "effect"
+import { Duration, Effect, Layer, ManagedRuntime, Semaphore } from "effect"
 import { SqlClient } from "effect/sql"
 import {
   ActiveAgentBackend,
@@ -26,7 +26,12 @@ import { DirectoryPicker, LocalGit } from "@ready-for-agent/local-git"
 import { QueueService, makeJobId } from "@ready-for-agent/queue-service"
 import { stubQueueService } from "@ready-for-agent/queue-service/test"
 import { WorkItemLifecycle } from "@ready-for-agent/work-item-lifecycle"
-import { createGraphqlApi, observeRepositoryCiGate } from "../src/index.js"
+import {
+  type GraphqlApi,
+  createGraphqlApi,
+  observeRepositoryCiGate,
+} from "../src/index.js"
+import { trackSettingsRefresh } from "./settings-refresh.js"
 import { afterEach, describe, expect, test } from "bun:test"
 
 const unused = () => Effect.die("not used")
@@ -96,7 +101,7 @@ const readyRuntime = (): AgentBackendRuntimeStatus => ({
 
 const settingsInput = (
   repositoryId: string,
-  identities: readonly string[],
+  identities?: readonly string[] | null,
 ) => ({
   repositoryId,
   paused: true,
@@ -107,7 +112,7 @@ const settingsInput = (
   mergePolicy: "OFF",
   includeAllIssueAuthors: false,
   waitForReadyForReviewChecks: true,
-  selectedCiGateDefinitionIdentities: [...identities],
+  selectedCiGateDefinitionIdentities: identities,
 })
 
 const ciGateQuery = (repositoryId: string) => ({
@@ -177,6 +182,10 @@ describe("Repository CI Gate observation", () => {
   let observe: GitHubServiceShape["observeCiGate"] = () =>
     Effect.succeed({ defaultBranch: "main", observations: [] })
   const consideredRepositories: string[] = []
+  const releasedRepositories: string[] = []
+  const catalogRequests: string[] = []
+  const observations: string[] = []
+  const coordination = Effect.runSync(Semaphore.make(1))
   let listReadyIssues: GitHubServiceShape["listReadyIssues"] = () =>
     Effect.succeed([])
 
@@ -214,9 +223,14 @@ describe("Repository CI Gate observation", () => {
         "https://github.com/user-attachments/assets/00000000-0000-0000-0000-000000000001",
       ),
     ensureIssueCompletedWithSummary: () => Effect.void,
-    listCiGateCatalog: () => Effect.succeed([...catalog]),
-    observeCiGate: (repository, input, options) =>
-      observe(repository, input, options),
+    listCiGateCatalog: (repository) => {
+      catalogRequests.push(repository.projectPath)
+      return Effect.succeed([...catalog])
+    },
+    observeCiGate: (repository, input, options) => {
+      observations.push(...input.definitionIdentities)
+      return observe(repository, input, options)
+    },
     observeSpecs: () => Effect.succeed([]),
     publishSpecFollowUps: () => Effect.die("not used"),
     listReadyIssues: (repository, options) =>
@@ -351,7 +365,10 @@ describe("Repository CI Gate observation", () => {
       stopForCompetingIssueClosingPullRequests: () => Effect.succeed(0),
       admitWaitingWorkItems: Effect.succeed(0),
       releaseWaitingForBlockers: () => Effect.succeed(0),
-      releaseWaitingForCiRepair: () => Effect.succeed(0),
+      releaseWaitingForCiRepair: (id) => {
+        releasedRepositories.push(id)
+        return Effect.succeed(0)
+      },
       completeParkedAttentionWhenIssueNoLongerRelevant: () => Effect.succeed(0),
     }),
     Layer.succeed(ActiveAgentBackend, {
@@ -365,7 +382,7 @@ describe("Repository CI Gate observation", () => {
       drop: () => Effect.void,
       preview: () => Effect.succeed(readyRuntime()),
       refreshCatalog: () => Effect.succeed(readyRuntime()),
-      withConfigCoordination: (effect) => effect,
+      withConfigCoordination: coordination.withPermits(1),
       getRegistration: () =>
         Effect.succeed({
           descriptor: { id: "opencode", label: "OpenCode" },
@@ -418,6 +435,9 @@ describe("Repository CI Gate observation", () => {
     observe = () => Effect.succeed({ defaultBranch: "main", observations: [] })
     listReadyIssues = () => Effect.succeed([])
     consideredRepositories.length = 0
+    releasedRepositories.length = 0
+    catalogRequests.length = 0
+    observations.length = 0
     runtime = ManagedRuntime.make(runtimeLayer)
   })
 
@@ -515,32 +535,50 @@ describe("Repository CI Gate observation", () => {
     return repository.ciGate
   }
 
-  const saveSelection = async (
-    repositoryId: string,
-    identities: readonly string[],
+  const submitSettings = async (
+    api: GraphqlApi,
+    input: ReturnType<typeof settingsInput> & {
+      automaticCiRepair?: boolean
+      projectPath?: string
+    },
   ) => {
-    const response = await createGraphqlApi(runtime).fetch(
+    const response = await api.fetch(
       graphqlRequest({
         query: `mutation UpdateRepositorySettings($input: UpdateRepositorySettingsInput!) {
           updateRepositorySettings(input: $input) {
             id
+            mergePolicy
             selectedCiGateDefinitions { identity }
             ciGate { status enabled }
           }
         }`,
-        variables: { input: settingsInput(repositoryId, identities) },
+        variables: { input },
       }),
     )
     return response.json() as Promise<{
       data: {
         updateRepositorySettings: {
           id: string
+          mergePolicy: string
           selectedCiGateDefinitions: ReadonlyArray<{ identity: string }>
           ciGate: { status: string; enabled: boolean }
         }
       }
       errors?: unknown
     }>
+  }
+
+  const saveSelection = async (
+    repositoryId: string,
+    identities: readonly string[],
+  ) => {
+    const { api, join } = trackSettingsRefresh(runtime)
+    const saved = await submitSettings(
+      api,
+      settingsInput(repositoryId, identities),
+    )
+    await join()
+    return saved
   }
 
   const refresh = (repositoryId: string) =>
@@ -560,6 +598,267 @@ describe("Repository CI Gate observation", () => {
         })
       }),
     )
+
+  test("unrelated saves skip CI for empty, omitted, null and equivalent selections", async () => {
+    const repository = await addRepository()
+    await saveSelection(repository.id, [])
+    expect(consideredRepositories).toEqual([])
+    expect(releasedRepositories).toEqual([])
+    await saveSelection(repository.id, ["161335", "269289"])
+    const { api, join } = trackSettingsRefresh(runtime)
+    for (const identities of [
+      undefined,
+      null,
+      ["161335", "269289"],
+      ["269289", " 161335 "],
+    ]) {
+      const result = await submitSettings(api, {
+        ...settingsInput(repository.id, identities),
+        mergePolicy: "CLASSIFY",
+      })
+      expect(result.errors).toBeUndefined()
+      expect(result.data.updateRepositorySettings).toMatchObject({
+        mergePolicy: "CLASSIFY",
+        selectedCiGateDefinitions: [
+          { identity: "161335" },
+          { identity: "269289" },
+        ],
+      })
+    }
+    expect(await join()).toEqual([])
+    expect(catalogRequests).toEqual(["acme/widgets"])
+    expect(observations).toEqual(["161335", "269289"])
+  })
+
+  test("invalid selections cannot persist other preferences or start observation", async () => {
+    const repository = await addRepository()
+    await saveSelection(repository.id, ["161335", "269289"])
+    const { api, join } = trackSettingsRefresh(runtime)
+    for (const identities of [["999"], ["161335", " 161335 "], [" "]]) {
+      const result = await submitSettings(api, {
+        ...settingsInput(repository.id, identities),
+        mergePolicy: "ALWAYS",
+      })
+      expect(result.errors).toMatchObject([
+        { extensions: { code: "INVALID_REPOSITORY_SETTINGS" } },
+      ])
+    }
+    expect(await join()).toEqual([])
+    await runtime.runPromise(
+      Effect.gen(function* () {
+        const db = yield* DbService
+        expect((yield* db.listRepositories)[0]?.mergePolicy).toBe("off")
+        expect(yield* db.listCiGateDefinitions(repository.id)).toEqual(catalog)
+      }),
+    )
+  })
+
+  test("changing the Forge identity checks the destination catalog even with the same selection", async () => {
+    const repository = await addRepository()
+    await saveSelection(repository.id, ["161335"])
+    const { api, join } = trackSettingsRefresh(runtime)
+    const saved = await submitSettings(api, {
+      ...settingsInput(repository.id, ["161335"]),
+      projectPath: "acme/renamed",
+    })
+    expect(saved.errors).toBeUndefined()
+    await join()
+    expect(catalogRequests).toEqual(["acme/widgets", "acme/renamed"])
+    expect(observations).toEqual(["161335", "161335"])
+  })
+
+  test("a Forge identity round trip invalidates an in-flight refresh even when the selection is omitted", async () => {
+    const repository = await addRepository()
+    await saveSelection(repository.id, ["161335"])
+    const changePath = async (projectPath: string) => {
+      const { api, join } = trackSettingsRefresh(runtime)
+      const saved = await submitSettings(api, {
+        ...settingsInput(repository.id),
+        projectPath,
+      })
+      expect(saved.errors).toBeUndefined()
+      expect(
+        saved.data.updateRepositorySettings.selectedCiGateDefinitions,
+      ).toEqual([{ identity: "161335" }])
+      return join
+    }
+    const observation = (runIdentity: string, rawConclusion: string) => ({
+      defaultBranch: "main",
+      observations: [
+        observedDefinition("161335", [
+          observedRun({ runIdentity, rawStatus: "completed", rawConclusion }),
+        ]),
+      ],
+    })
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<CiGateObservation>()
+    observe = () =>
+      Effect.promise(() => {
+        started.resolve()
+        return release.promise
+      })
+    const first = await changePath("acme/renamed")
+    await started.promise
+    observe = () => Effect.succeed(observation("201:1", "success"))
+    const back = await changePath(repository.projectPath)
+    await back()
+    observe = () => Effect.succeed(observation("202:1", "failure"))
+    const latest = await changePath("acme/renamed")
+    await latest()
+    const closed = await fetchCiGate(repository.id)
+    expect(closed.status).toBe("CLOSED")
+    expect(closed.activeIncident?.status).toBe("OPEN")
+    releasedRepositories.length = 0
+    release.resolve(observation("200:1", "success"))
+    await first()
+    expect(await fetchCiGate(repository.id)).toEqual(closed)
+    expect(releasedRepositories).toEqual([])
+    expect(catalogRequests).toEqual(["acme/widgets"])
+  })
+
+  test("save releases coordination during observation and a late failure cannot undo a clear", async () => {
+    const repository = await addRepository()
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    observe = () =>
+      Effect.gen(function* () {
+        started.resolve()
+        yield* Effect.promise(() => release.promise)
+        return {
+          defaultBranch: "main",
+          observations: [
+            observedDefinition("161335", [
+              observedRun({
+                runIdentity: "100:1",
+                rawStatus: "completed",
+                rawConclusion: "failure",
+              }),
+            ]),
+          ],
+        }
+      })
+    const { api, join } = trackSettingsRefresh(runtime)
+    const saving = submitSettings(api, settingsInput(repository.id, ["161335"]))
+    await started.promise
+    const saved = await saving
+    expect(saved.errors).toBeUndefined()
+    expect(
+      saved.data.updateRepositorySettings.selectedCiGateDefinitions,
+    ).toEqual([{ identity: "161335" }])
+    const cleared = await submitSettings(api, settingsInput(repository.id, []))
+    expect(cleared.data.updateRepositorySettings.ciGate.status).toBe("DISABLED")
+    expect(releasedRepositories).toEqual([repository.id])
+    release.resolve()
+    await join()
+    expect(consideredRepositories).toEqual([repository.id])
+    expect(await fetchCiGate(repository.id)).toMatchObject({
+      status: "DISABLED",
+      activeIncident: null,
+      incidentHistory: [],
+    })
+  })
+
+  test("a delayed settings refresh cannot adopt a later save's selection", async () => {
+    const repository = await addRepository()
+    const start = Promise.withResolvers<void>()
+    const delayed = trackSettingsRefresh(
+      runtime,
+      Effect.promise(() => start.promise),
+    )
+    const first = await submitSettings(
+      delayed.api,
+      settingsInput(repository.id, ["161335"]),
+    )
+    expect(first.errors).toBeUndefined()
+
+    observe = () =>
+      Effect.succeed({
+        defaultBranch: "main",
+        observations: [
+          observedDefinition("269289", [
+            observedRun({
+              runIdentity: "201:1",
+              rawStatus: "completed",
+              rawConclusion: "failure",
+            }),
+          ]),
+        ],
+      })
+    await saveSelection(repository.id, ["269289"])
+    const closed = await fetchCiGate(repository.id)
+    expect(closed.status).toBe("CLOSED")
+    expect(closed.activeIncident?.status).toBe("OPEN")
+
+    observe = () =>
+      Effect.succeed({
+        defaultBranch: "main",
+        observations: [
+          observedDefinition("269289", [
+            observedRun({
+              runIdentity: "200:1",
+              rawStatus: "completed",
+              rawConclusion: "success",
+            }),
+          ]),
+        ],
+      })
+    start.resolve()
+    await delayed.join()
+    expect(await fetchCiGate(repository.id)).toEqual(closed)
+    expect(observations).toEqual(["269289"])
+    expect(releasedRepositories).toEqual([])
+  })
+
+  test("a background failure is visible and a later poll recovers the saved gate", async () => {
+    const repository = await addRepository()
+    observe = () =>
+      Effect.fail(
+        new GitHubRequestError({
+          message: "Actions read required",
+          statusCode: 403,
+          retryable: false,
+        }),
+      )
+    const saved = await saveSelection(repository.id, ["161335"])
+    expect(saved.errors).toBeUndefined()
+    const failed = await fetchCiGate(repository.id)
+    expect(failed.status).toBe("DEGRADED")
+    expect(failed.definitions[0]?.diagnostic).toContain("Actions read required")
+    observe = () =>
+      Effect.succeed({
+        defaultBranch: "main",
+        observations: [
+          observedDefinition("161335", [
+            observedRun({
+              runIdentity: "101:1",
+              rawStatus: "completed",
+              rawConclusion: "success",
+            }),
+          ]),
+        ],
+      })
+    await refresh(repository.id)
+    expect(await fetchCiGate(repository.id)).toMatchObject({
+      status: "OPEN",
+      definitions: [{ identity: "161335", diagnostic: null }],
+    })
+  })
+
+  test("enabling automatic repair considers the existing gate without another CI request", async () => {
+    const repository = await addRepository()
+    await saveSelection(repository.id, ["161335"])
+    consideredRepositories.length = 0
+    const { api, join } = trackSettingsRefresh(runtime)
+    const saved = await submitSettings(api, {
+      ...settingsInput(repository.id, ["161335"]),
+      automaticCiRepair: true,
+    })
+    expect(saved.errors).toBeUndefined()
+    await join()
+    expect(consideredRepositories).toEqual([repository.id])
+    expect(observations).toEqual(["161335"])
+    expect(catalogRequests).toHaveLength(1)
+  })
 
   test("empty selection disables the gate and save of a successful definition is Open", async () => {
     const repository = await addRepository()
@@ -1293,7 +1592,9 @@ describe("Repository CI Gate observation", () => {
       })
     await refresh(repository.id)
     expect((await fetchCiGate(repository.id)).status).toBe("CLOSED")
+    releasedRepositories.length = 0
     await saveSelection(repository.id, [])
+    expect(releasedRepositories).toEqual([repository.id])
     gate = await fetchCiGate(repository.id)
     expect(gate.status).toBe("DISABLED")
     expect(gate.enabled).toBe(false)

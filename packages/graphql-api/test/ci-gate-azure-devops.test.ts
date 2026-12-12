@@ -29,6 +29,7 @@ import { QueueService, makeJobId } from "@ready-for-agent/queue-service"
 import { stubQueueService } from "@ready-for-agent/queue-service/test"
 import { WorkItemLifecycle } from "@ready-for-agent/work-item-lifecycle"
 import { createGraphqlApi, observeRepositoryCiGate } from "../src/index.js"
+import { trackSettingsRefresh } from "./settings-refresh.js"
 import { afterEach, describe, expect, test } from "bun:test"
 
 const unused = () => Effect.die("not used")
@@ -485,7 +486,8 @@ describe("Azure DevOps Repository CI Gate", () => {
     repositoryId: string,
     identities: readonly string[],
   ) => {
-    const response = await createGraphqlApi(runtime).fetch(
+    const { api, join } = trackSettingsRefresh(runtime)
+    const response = await api.fetch(
       graphqlRequest({
         query: `mutation UpdateRepositorySettings($input: UpdateRepositorySettingsInput!) {
           updateRepositorySettings(input: $input) {
@@ -497,6 +499,7 @@ describe("Azure DevOps Repository CI Gate", () => {
         variables: { input: settingsInput(repositoryId, identities) },
       }),
     )
+    await join()
     return response.json() as Promise<{
       data: {
         updateRepositorySettings: {

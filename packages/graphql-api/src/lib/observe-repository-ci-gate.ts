@@ -7,8 +7,10 @@ import {
   type CiGateDefinitionRecord,
   type CiGateRecoveryReason,
   type CiGateSnapshotRecord,
+  type CommitCiGateSnapshotInput,
   DbService,
   type RepositoryRecord,
+  StaleCiGateSelectionError,
 } from "@ready-for-agent/db-service"
 import {
   CI_GATE_OBSERVATION_PAGE_SIZE,
@@ -496,13 +498,33 @@ const observationFromAdapter = (input: {
   })
 }
 
+type ObservationInput = {
+  readonly repository: RepositoryRecord
+  readonly origin: ForgeOperationOrigin
+  /** Settings refreshes belong to the selection persisted by that save. */
+  readonly expectedRevision?: string | null
+}
+
 const observeRepositoryCiGateBody = Effect.fn("observeRepositoryCiGate.body")(
-  function* (input: {
-    readonly repository: RepositoryRecord
-    readonly origin: ForgeOperationOrigin
-  }) {
+  function* (input: ObservationInput) {
     const db = yield* DbService
-    const definitions = yield* db.listCiGateDefinitions(input.repository.id)
+    const { definitions, revision } = yield* db.loadCiGateSelection(
+      input.repository.id,
+    )
+    if (
+      input.expectedRevision !== undefined &&
+      revision !== input.expectedRevision
+    ) {
+      return yield* new StaleCiGateSelectionError({
+        repositoryId: input.repository.id,
+      })
+    }
+    const expectedSelection = {
+      forge: input.repository.forge,
+      forgeHost: input.repository.forgeHost,
+      projectPath: input.repository.projectPath,
+      revision,
+    }
     const previous = yield* db.loadCiGateSnapshot(input.repository.id)
     const nowMs = yield* Clock.currentTimeMillis
     const observedAt = new Date(nowMs)
@@ -525,6 +547,7 @@ const observeRepositoryCiGateBody = Effect.fn("observeRepositoryCiGate.body")(
       }
       yield* db.commitCiGateSnapshot({
         repositoryId: input.repository.id,
+        expectedSelection,
         defaultBranch: previous.state?.defaultBranch ?? null,
         lastObservedAt: observedAt,
         observations: [],
@@ -623,6 +646,7 @@ const observeRepositoryCiGateBody = Effect.fn("observeRepositoryCiGate.body")(
         }
         yield* commitWithIncidents({
           repository: input.repository,
+          expectedSelection,
           defaultBranch,
           observedAt,
           definitions,
@@ -974,21 +998,22 @@ const observeRepositoryCiGateBody = Effect.fn("observeRepositoryCiGate.body")(
 )
 
 export const observeRepositoryCiGate = Effect.fn("observeRepositoryCiGate")(
-  function* (input: {
-    readonly repository: RepositoryRecord
-    readonly origin: ForgeOperationOrigin
-  }) {
+  function* (input: ObservationInput) {
     yield* observeRepositoryCiGateBody(input)
     const lifecycle = yield* WorkItemLifecycle
     // Every successful observation, including the first after startup.
     // The method cannot fail the caller.
     yield* lifecycle.considerAutomaticCiRepair(input.repository.id)
   },
+  Effect.catchTag("StaleCiGateSelectionError", () => Effect.void),
 )
 
 const commitWithIncidents = Effect.fn("commitCiGateIncidents")(
   function* (input: {
     readonly repository: RepositoryRecord
+    readonly expectedSelection: NonNullable<
+      CommitCiGateSnapshotInput["expectedSelection"]
+    >
     readonly defaultBranch: string | null
     readonly observedAt: Date
     readonly definitions: readonly CiGateDefinitionRecord[]
@@ -1187,6 +1212,7 @@ const commitWithIncidents = Effect.fn("commitCiGateIncidents")(
 
     yield* db.commitCiGateSnapshot({
       repositoryId: input.repository.id,
+      expectedSelection: input.expectedSelection,
       defaultBranch: input.defaultBranch,
       lastObservedAt: input.observedAt,
       observations: input.observations,
