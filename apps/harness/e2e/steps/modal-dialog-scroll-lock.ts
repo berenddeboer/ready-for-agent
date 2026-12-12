@@ -355,6 +355,8 @@ Given("the Harness has Implement With issue fixtures", async () => {
 When(
   "I prepare an overflowing page background at a nonzero scroll offset",
   async ({ page }) => {
+    // Late status banners can move the browser's scroll anchor without wheel input.
+    await page.addStyleTag({ content: "html { overflow-anchor: none; }" })
     const viewport = page.viewportSize()
     if (
       viewport !== null &&

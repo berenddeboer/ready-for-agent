@@ -43,5 +43,8 @@ describe("parseAllowedHostsFlagFromArgv", () => {
     expect(() => parseAllowedHostsFlagFromArgv(["--allowed-hosts"])).toThrow(
       "requires a comma-separated host list",
     )
+    expect(() =>
+      parseAllowedHostsFlagFromArgv(["--allowed-hosts", "--host", "localhost"]),
+    ).toThrow("requires a comma-separated host list")
   })
 })
