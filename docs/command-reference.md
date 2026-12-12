@@ -9,13 +9,16 @@ for installation and getting started.
 
 Default invocation (`ready-for-agent`) starts the Harness. It is classified write, matching `start`.
 
-Environment variables (documented here; runtime precedence and semantics are unchanged):
+Environment variables:
 
 NO_BROWSER
   When set to a non-empty value other than 0, false, no, or off, the default start does not open a browser. The --no-open flag also disables the browser independently of this variable.
 
 HOST
   Listen host for the default start and `start`. The --host flag wins when given. Bare --host binds all IPv4 interfaces (0.0.0.0).
+
+ALLOWED_HOSTS
+  Comma-separated additional allowed hostnames for the dev server. The --allowed-hosts flag wins when given.
 
 READY_FOR_AGENT_GRAPHQL_URL
   GraphQL endpoint for finite commands (add, candidates, intake, retry, set-model, status, jump). Defaults to http://127.0.0.1:6056/graphql. Does not start the Harness. `skills` is offline and does not use this variable.
@@ -138,9 +141,15 @@ Listen host (default 127.0.0.1). Bare --host binds all interfaces (0.0.0.0); --h
 
 **Environment Variable:** `HOST`
 
+### `--allowed-hosts <list>`
+
+Comma-separated additional allowed hostnames for the dev server. Env: ALLOWED_HOSTS (flag wins)
+
+**Environment Variable:** `ALLOWED_HOSTS`
+
 ## `ready-for-agent start`
 
-- **Usage**: `ready-for-agent start [--no-open] [--host [addr]]`
+- **Usage**: `ready-for-agent start [FLAGS]`
 - **Effect**: modifies state
 
 Start the full Harness (UI + backend); opens the browser unless --no-open / NO_BROWSER
@@ -156,6 +165,12 @@ Do not open the default browser after a successful start (also: NO_BROWSER)
 Listen host (default 127.0.0.1). Bare --host binds all interfaces (0.0.0.0); --host <addr> binds that address. Env: HOST (flag wins)
 
 **Environment Variable:** `HOST`
+
+#### `--allowed-hosts <list>`
+
+Comma-separated additional allowed hostnames for the dev server. Env: ALLOWED_HOSTS (flag wins)
+
+**Environment Variable:** `ALLOWED_HOSTS`
 
 ### Examples
 

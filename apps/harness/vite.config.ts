@@ -5,6 +5,7 @@ import { tanstackStart } from "@tanstack/react-start/plugin/vite"
 import react from "@vitejs/plugin-react"
 import { defineConfig } from "vite"
 import { VITE_LISTENING_MARKER } from "./scripts/dev-smoke-health.ts"
+import { parseAllowedHosts } from "./src/server/allowed-hosts.js"
 import { backendRuntimeRestart } from "./src/server/backend-runtime-restart.js"
 import {
   parseHostFlagFromArgv,
@@ -20,7 +21,7 @@ const listenHost = resolveListenHost({
 })
 const listenPort = Number(process.env.PORT ?? 6056)
 
-export default defineConfig({
+export default defineConfig(({ isPreview }) => ({
   plugins: [
     {
       name: "ready-for-agent-smoke-readiness",
@@ -53,10 +54,11 @@ export default defineConfig({
     host: listenHost,
     port: listenPort,
     strictPort: true,
+    allowedHosts: isPreview ? [] : parseAllowedHosts(process.env.ALLOWED_HOSTS),
   },
   preview: {
     host: listenHost,
     port: listenPort,
     strictPort: true,
   },
-})
+}))

@@ -38,6 +38,7 @@ export type StartHarnessOptions = {
    * argv expansion). Omitted means resolve from `HOST` env / default only.
    */
   readonly host?: string
+  readonly allowedHosts?: string
 }
 
 const databaseFilePath = (databasePath: string): string | undefined => {
@@ -144,6 +145,11 @@ export class StartHarness extends Context.Service<
 
       const startStandalone = Effect.fn("StartHarness.startStandalone")(
         function* (options: StartHarnessOptions) {
+          if (options.allowedHosts !== undefined) {
+            return yield* new StartHarnessFailed({
+              detail: "--allowed-hosts is only supported by the dev server.",
+            })
+          }
           yield* runPreflight()
           yield* ensureDatabaseParentDir()
           const hostname = resolveBindHost(options)
@@ -204,6 +210,9 @@ export class StartHarness extends Context.Service<
                   SQLITE_DATABASE_PATH: config.databasePath,
                   // Vite reads HOST for server.host / preview.host.
                   HOST: hostname,
+                  ...(options.allowedHosts === undefined
+                    ? {}
+                    : { ALLOWED_HOSTS: options.allowedHosts }),
                 },
                 extendEnv: true,
                 stdin: "inherit",
