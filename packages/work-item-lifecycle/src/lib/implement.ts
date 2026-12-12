@@ -37,6 +37,7 @@ import {
 import {
   type CiRepairTarget,
   buildCiRepairImplementPrompt,
+  ciRepairTargetUpdate,
   ciRetryReportInstruction,
 } from "./ci-repair-work-item.js"
 import {
@@ -56,12 +57,14 @@ import {
   ImplementWorktreeContextMissingError,
 } from "./implement-errors.js"
 import {
+  type ImplementAttempt,
   type ImplementInputs,
   digest,
-  implementInputDelivery,
   implementInstructions,
   loadImplementIssue,
+  observationReceipt,
   observeInputDelivery,
+  pendingImplementInputs,
 } from "./implement-recovery.js"
 import { issueOperationsForge } from "./issue-source-execution.js"
 import type { LifecycleStepContext } from "./lifecycle-steps.js"
@@ -348,7 +351,6 @@ const continuationPrompt = (
   retry: NonNullable<LifecycleStepContext["implementRetry"]>,
   worktreePath: string,
   inputs: ImplementInputs,
-  promptBody: string,
 ) => {
   const lines = [
     "Continue only unfinished implementation and verification in this session and worktree. Keep completed work; do not repeat completed checks unless affected by changes.",
@@ -360,7 +362,7 @@ const continuationPrompt = (
     )
   if (retry.reason === "no_turn_checkpoint")
     lines.push("Check the current task for changed requirements.")
-  if ("issue" in inputs) {
+  if (inputs._tag === "issue") {
     if (retry.instructionsChanged) {
       lines.push("The Issue changed. Apply the current requirements.")
       if (inputs.issue)
@@ -371,9 +373,13 @@ const continuationPrompt = (
     }
     lines.push("Leave the tracker open.")
   } else {
-    if (retry.instructionsChanged) lines.push(promptBody)
-    if (!inputs.canRequestRetry) lines.push("Do not request another CI retry.")
-    else if (!retry.instructionsChanged) lines.push(ciRetryReportInstruction)
+    if (retry.instructionsChanged)
+      lines.push(ciRepairTargetUpdate(inputs.target))
+    lines.push(
+      inputs.canRequestRetry
+        ? ciRetryReportInstruction
+        : "Do not request another CI retry.",
+    )
     if (inputs.observation) lines.push(inputs.observation)
   }
   if (retry.answerChanged)
@@ -424,23 +430,51 @@ const checkpointTurn = <R>(
   )
 }
 
-const runImplementTurn = (
+// A fresh session's ID is only known when the backend reports it. Bind
+// diagnostics to that ID at checkpoint time, including report corrections.
+const prepareAttempt = (
   context: LifecycleStepContext,
-  worktreePath: string,
-  promptBody: string,
-  failureMessage: string,
-  inputs: ImplementInputs,
-  onTurnAdmitted: Effect.Effect<void> = Effect.void,
-) =>
+  issue: { readonly title: string; readonly body: string } | null,
+  observation: string,
+  turn: Pick<ImplementAttempt, "clarification" | "continuation">,
+) => {
+  const instructions = implementInstructions(context, issue)
+  const answer = digest(context.resumeAnswer ?? null)
+  context.prepareImplementAttempt?.((sessionId) => {
+    const receipt = observationReceipt(sessionId, observation)
+    return {
+      instructions,
+      answer,
+      ...turn,
+      ...(receipt && { observation: receipt }),
+    }
+  })
+}
+
+const runImplementTurn = ({
+  context,
+  worktreePath,
+  promptBody,
+  failureMessage,
+  inputs,
+  onTurnAdmitted = Effect.void,
+}: {
+  readonly context: LifecycleStepContext
+  readonly worktreePath: string
+  readonly promptBody: string
+  readonly failureMessage: string
+  readonly inputs: ImplementInputs
+  readonly onTurnAdmitted?: Effect.Effect<void> | undefined
+}) =>
   Effect.gen(function* () {
     const db = yield* DbService
     const existingSessionId = priorSessionId(context)
+    const observation = inputs._tag === "ci_repair" ? inputs.observation : ""
     const {
       retry,
-      observationReceipt,
       pendingReceipt,
       inputs: pendingInputs,
-    } = implementInputDelivery(
+    } = pendingImplementInputs(
       existingSessionId,
       inputs,
       context.implementRetry,
@@ -450,13 +484,7 @@ const runImplementTurn = (
       existingSessionId !== null && retry?.reason !== "initial_not_submitted"
     const prompt =
       retry && continuing
-        ? continuationPrompt(
-            context,
-            retry,
-            worktreePath,
-            pendingInputs,
-            promptBody,
-          )
+        ? continuationPrompt(context, retry, worktreePath, pendingInputs)
         : [
             ...(retry && existingSessionId === null
               ? [
@@ -467,11 +495,11 @@ const runImplementTurn = (
               ? []
               : [decisionResumePromptSection(openDecision)]),
             ...resumeAnswerPromptSections(context.resumeAnswer),
-            "observation" in inputs && inputs.observation
+            observation
               ? [
                   promptBody,
                   "The one retry request for this CI Repair has been used. Use the observation below to finish the investigation; do not request another retry.",
-                  inputs.observation,
+                  observation,
                 ].join("\n")
               : promptBody,
             yield* loadScopeHandoff(context, worktreePath),
@@ -486,26 +514,23 @@ const runImplementTurn = (
                 ]
               : []),
           ].join("\n\n")
-    context.prepareImplementAttempt?.({
-      instructions: implementInstructions(
-        context,
-        "issue" in inputs ? inputs.issue : null,
-      ),
-      answer: digest(context.resumeAnswer ?? null),
-      clarification: false,
-      ...(observationReceipt && { observation: observationReceipt }),
-      ...(continuing
-        ? {
-            continuation: {
-              instructionsChanged: retry?.instructionsChanged ?? false,
-              answerChanged: retry?.answerChanged ?? true,
-              ...(observationReceipt && {
-                observationPending: pendingReceipt !== undefined,
-              }),
-            },
-          }
-        : {}),
-    })
+    prepareAttempt(
+      context,
+      inputs._tag === "issue" ? inputs.issue : null,
+      observation,
+      {
+        clarification: false,
+        ...(continuing && {
+          continuation: {
+            instructionsChanged: retry?.instructionsChanged ?? false,
+            answerChanged: retry?.answerChanged ?? true,
+            ...(observation && {
+              observationPending: pendingReceipt !== undefined,
+            }),
+          },
+        }),
+      },
+    )
     const resumingOpenCodeDecision =
       context.agentBackend === "opencode" &&
       existingSessionId !== null &&
@@ -560,22 +585,24 @@ const runImplementTurn = (
       ),
     )
 
-    return yield* parseImplementReply(context, worktreePath, result)
+    return yield* parseImplementReply(
+      context,
+      worktreePath,
+      result,
+      observation,
+    )
   })
 
 const correctDecisionReply = (
   context: LifecycleStepContext,
   worktreePath: string,
   sessionId: string,
+  observation: string,
 ) =>
   Effect.gen(function* () {
     const backendLabel = agentBackendLabel(context.agentBackend)
     const agentBackend = yield* AgentBackend
-    context.prepareImplementAttempt?.({
-      instructions: implementInstructions(context, null),
-      answer: digest(context.resumeAnswer ?? null),
-      clarification: true,
-    })
+    prepareAttempt(context, null, observation, { clarification: true })
     yield* Effect.logInfo("Implement report clarification", {
       workItemId: context.workItemId,
       reason: "missing_decision_request",
@@ -626,6 +653,7 @@ const parseImplementReply = (
   context: LifecycleStepContext,
   worktreePath: string,
   result: AgentTurnResult,
+  observation = "",
 ) =>
   Effect.gen(function* () {
     if (result.sessionId.trim() === "") {
@@ -655,6 +683,7 @@ const parseImplementReply = (
           context,
           worktreePath,
           result.sessionId,
+          observation,
         )
       }
       return yield* new ImplementOpenCodeError({
@@ -777,14 +806,18 @@ const implementCiRepairOrigin = (
       ),
     ].join("\n")
     const outcome = yield* context.recoveredImplementReply === undefined
-      ? runImplementTurn(context, worktreePath, promptBody, failureMessage, {
-          canRequestRetry,
-          observation,
+      ? runImplementTurn({
+          context,
+          worktreePath,
+          promptBody,
+          failureMessage,
+          inputs: { _tag: "ci_repair", target, canRequestRetry, observation },
         })
       : parseImplementReply(
           context,
           worktreePath,
           context.recoveredImplementReply,
+          observation,
         )
     if (outcome._tag !== "implemented") return outcome
     const marker = parseCiRepairRetryMarker(
@@ -902,13 +935,13 @@ const runIssueImplementTurn = (
       gitRepository,
       issueNumber,
     )
-    return yield* runImplementTurn(
+    return yield* runImplementTurn({
       context,
       worktreePath,
-      `${implementationPrompt}\nBefore requesting a rebase for a merged prerequisite, run \`git merge-base --is-ancestor <landed-oid> HEAD\` in this worktree and inspect the changed paths at HEAD. If missing ancestry is the only blocker, write \`Missing prerequisite commit: <full landed OID>\` immediately before the decision marker.`,
+      promptBody: `${implementationPrompt}\nBefore requesting a rebase for a merged prerequisite, run \`git merge-base --is-ancestor <landed-oid> HEAD\` in this worktree and inspect the changed paths at HEAD. If missing ancestry is the only blocker, write \`Missing prerequisite commit: <full landed OID>\` immediately before the decision marker.`,
       failureMessage,
-      { issue: liveIssue },
-      updateIssueStatus?.pipe(
+      inputs: { _tag: "issue", issue: liveIssue },
+      onTurnAdmitted: updateIssueStatus?.pipe(
         Effect.timeout("5 seconds"),
         Effect.catch((error) =>
           Effect.logWarning("Could not advance GitHub issue to In progress", {
@@ -923,7 +956,7 @@ const runIssueImplementTurn = (
         Effect.forkDetach({ startImmediately: true }),
         Effect.asVoid,
       ),
-    )
+    })
   })
 
 /**
@@ -967,12 +1000,16 @@ export const implement = (context: LifecycleStepContext) =>
 
     // One correction only: an ancestor may have been reverted. A decision
     // about the actual contents of HEAD must still reach the operator.
-    const corrected = yield* runImplementTurn(
-      { ...context, sessionId: outcome.sessionId, implementRetry: undefined },
+    const corrected = yield* runImplementTurn({
+      context: {
+        ...context,
+        sessionId: outcome.sessionId,
+        implementRetry: undefined,
+      },
       worktreePath,
-      `Git confirms ${oid} is already an ancestor of HEAD in this worktree. Inspect that commit's changed paths at HEAD. Continue implementation and verification if the prerequisite is present; if it was reverted or a decision is still needed, report that evidence. This check does not authorize a rebase.`,
+      promptBody: `Git confirms ${oid} is already an ancestor of HEAD in this worktree. Inspect that commit's changed paths at HEAD. Continue implementation and verification if the prerequisite is present; if it was reverted or a decision is still needed, report that evidence. This check does not authorize a rebase.`,
       failureMessage,
-      { issue: yield* loadImplementIssue(context) },
-    )
+      inputs: { _tag: "issue", issue: yield* loadImplementIssue(context) },
+    })
     return corrected._tag === "implemented" ? corrected.sessionId : corrected
   })

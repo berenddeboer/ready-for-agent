@@ -5,12 +5,16 @@ import { Deferred, Effect, Fiber, FileSystem, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import { DbService } from "@ready-for-agent/db-service"
 import { CurrentStepRun } from "./agent-turn-limiter.js"
+import { loadCiRepairRetryRequest } from "./ci-repair-retry.js"
+import type { CiRepairTarget } from "./ci-repair-work-item.js"
+import { LifecycleStepFailedError } from "./errors.js"
 import { runGit } from "./git.js"
 import type {
   LifecycleStepContext,
   LifecycleStepsShape,
 } from "./lifecycle-steps.js"
 import { isLinearIssueSource } from "./linear-milestones.js"
+import { promptUserContentSection } from "./sanitize-prompt-user-content.js"
 import { scopeHandoffPath } from "./scope-handoff.js"
 
 export const digest = (value: unknown) =>
@@ -46,6 +50,7 @@ export type ImplementRetry = {
     | "instructions_changed"
     | "operator_input_changed"
     | "worktree_changed"
+    | "ci_observation_changed"
   readonly instructionsChanged: boolean
   readonly deliveredInput?: string | null
   readonly answerChanged: boolean
@@ -53,37 +58,129 @@ export type ImplementRetry = {
 }
 
 export type ImplementInputs =
-  | { readonly issue: { readonly title: string; readonly body: string } | null }
-  | { readonly canRequestRetry: boolean; readonly observation: string }
+  | {
+      readonly _tag: "issue"
+      readonly issue: { readonly title: string; readonly body: string } | null
+    }
+  | {
+      readonly _tag: "ci_repair"
+      readonly target: CiRepairTarget
+      readonly canRequestRetry: boolean
+      readonly observation: string
+    }
 
-export const implementInputDelivery = (
+export const observationReceipt = (sessionId: string, observation: string) =>
+  observation ? digest([sessionId, "ci_observation", observation]) : undefined
+
+export const ciObservationChanged = (
+  sql: SqlClient.SqlClient,
+  workItemId: string,
+  sessionId: string,
+  attempt: ImplementAttempt,
+) =>
+  Effect.gen(function* () {
+    const request = yield* loadCiRepairRetryRequest(sql, workItemId).pipe(
+      Effect.mapError(
+        () =>
+          new LifecycleStepFailedError({
+            message:
+              "Cannot verify the CI observation for the saved Implement reply.",
+          }),
+      ),
+    )
+    if (!request) return attempt.observation !== undefined
+    // A poll must settle before a turn can report on it.
+    if (request.phase.kind !== "observed") return true
+    return (
+      attempt.observation !==
+      observationReceipt(
+        sessionId,
+        promptUserContentSection("diagnostics", request.phase.message),
+      )
+    )
+  })
+
+export const pendingImplementInputs = (
   sessionId: string | null,
   inputs: ImplementInputs,
   retry: ImplementRetry | undefined,
 ) => {
-  const observationReceipt =
-    sessionId && "observation" in inputs && inputs.observation
-      ? digest([sessionId, "ci_observation", inputs.observation])
-      : undefined
-  const issueReceipt =
-    sessionId && retry?.instructionsChanged && "issue" in inputs && inputs.issue
-      ? digest([sessionId, inputs.issue.title, inputs.issue.body])
-      : undefined
-  const receipt = issueReceipt ?? observationReceipt
-  const delivered = receipt !== undefined && receipt === retry?.deliveredInput
-  return {
-    retry:
-      delivered && issueReceipt && retry
-        ? { ...retry, instructionsChanged: false }
-        : retry,
-    observationReceipt,
-    pendingReceipt: delivered ? undefined : receipt,
-    inputs:
-      delivered && "observation" in inputs
-        ? { ...inputs, observation: "" }
-        : inputs,
+  if (!sessionId) return { inputs, retry, pendingReceipt: undefined }
+  if (inputs._tag === "ci_repair") {
+    const receipt = observationReceipt(sessionId, inputs.observation)
+    return receipt && receipt === retry?.deliveredInput
+      ? {
+          inputs: { ...inputs, observation: "" },
+          retry,
+          pendingReceipt: undefined,
+        }
+      : { inputs, retry, pendingReceipt: receipt }
   }
+  if (!retry?.instructionsChanged || !inputs.issue)
+    return { inputs, retry, pendingReceipt: undefined }
+  const receipt = digest([sessionId, inputs.issue.title, inputs.issue.body])
+  return receipt === retry.deliveredInput
+    ? {
+        inputs,
+        retry: { ...retry, instructionsChanged: false },
+        pendingReceipt: undefined,
+      }
+    : { inputs, retry, pendingReceipt: receipt }
 }
+
+const deliveryPath = "$.deliveredInput"
+
+// Legacy checkpoints and backends without turn tracking have no issue
+// digest. The reconciler only upserts issues whose stored data changed.
+// Keep the first attempt in this retry chain as the baseline. Selecting
+// a model for a retry does not prove its prompt reached the session.
+export const readImplementInputHistory = (
+  sql: SqlClient.SqlClient,
+  workItem: {
+    readonly id: string
+    readonly repository_id: string
+    readonly issue_tracker: string | null
+    readonly issue_native_id: string | null
+    readonly issue_number: number | null
+  },
+) =>
+  sql
+    .unsafe<{ deliveredInput: string | null; issueChanged: number }>(
+      `WITH attempts AS (
+           SELECT run.rowid AS position, run.reason_detail,
+                  COALESCE(model.created_at, run.started_at, run.queued_at) AS started
+           FROM step_run run
+           LEFT JOIN step_run_agent_model model ON model.step_run_id = run.id
+           WHERE run.work_item_id = ? AND run.step = 'implement'
+             AND run.status IN ('failed', 'interrupted')
+             AND run.rowid > COALESCE((
+               SELECT MAX(prior.rowid) FROM step_run prior
+               WHERE prior.work_item_id = run.work_item_id
+                 AND (prior.step != 'implement' OR prior.status = 'succeeded')
+             ), 0)
+         )
+       SELECT (
+         SELECT json_extract(reason_detail, '${deliveryPath}') FROM attempts
+         WHERE json_valid(reason_detail) AND json_type(reason_detail, '${deliveryPath}') = 'text'
+         ORDER BY position DESC LIMIT 1
+       ) AS deliveredInput, EXISTS (
+         SELECT 1 FROM issue
+         WHERE repository_id = ? AND issue_tracker = ? AND issue_native_id = ?
+           AND updated_at >= (SELECT MIN(started) FROM attempts)
+       ) AS issueChanged`,
+      [
+        workItem.id,
+        workItem.repository_id,
+        workItem.issue_tracker ?? "github",
+        workItem.issue_native_id || String(workItem.issue_number),
+      ],
+    )
+    .pipe(
+      Effect.map(([update]) => ({
+        instructionsChanged: Boolean(update?.issueChanged),
+        deliveredInput: update?.deliveredInput ?? null,
+      })),
+    )
 
 // Without transcript recovery, only an acknowledgement from the running
 // turn establishes delivery. Bind the receipt to the session and the exact
@@ -94,7 +191,7 @@ const recordInputDelivery = (workItemId: string, receipt: string) =>
     if (!step) return
     const sql = yield* SqlClient.SqlClient
     yield* sql.unsafe(
-      `UPDATE step_run SET reason_detail = json_set(COALESCE(reason_detail, '{}'), '$.deliveredInput', ?)
+      `UPDATE step_run SET reason_detail = json_set(COALESCE(reason_detail, '{}'), '${deliveryPath}', ?)
        WHERE id = ? AND work_item_id = ? AND step = 'implement' AND status = 'running'`,
       [receipt, step.stepRunId, workItemId],
     )
@@ -192,12 +289,17 @@ export const implementFingerprint = (cwd: string) =>
     }
     for (const path of paths) {
       hash.update(JSON.stringify(path))
-      if (!(yield* fs.exists(path))) {
+      const stat = yield* Effect.tryPromise(() => statIfPresent(path))
+      if (!stat) {
         hash.update("deleted")
         continue
       }
-      const stat = yield* fs.stat(path)
-      if (stat.type !== "File") return null
+      if (stat.isSymbolicLink()) {
+        // Git tracks the link text, even for a dangling or external target.
+        hash.update(digest(["symlink", yield* fs.readLink(path)]))
+        continue
+      }
+      if (!stat.isFile()) return null
       hash.update(digest(stat.mode))
       hash.update(
         createHash("sha256")
@@ -272,8 +374,13 @@ export const unchangedSinceImplementReply = (
       "--symbolic-full-name",
       "HEAD",
     )
-    const [common, head, reflog, index, ref] = metadata.trimEnd().split("\n")
+    // rev-parse prints one line per requested path/ref in argument order.
+    // An embedded newline or unexpected Git output makes attribution unsafe.
+    const fields = metadata.trimEnd().split("\n")
+    if (fields.length !== 5) return null
+    const [common, head, reflog, index, ref] = fields
     if (!common || !head || !reflog || !index || !ref) return null
+    if (ref !== "HEAD" && !ref.startsWith("refs/")) return null
     const files = yield* git("ls-files", "-co", "--exclude-standard", "-z")
     const required = new Set([root, head, index])
     const paths = new Set([...required, reflog])

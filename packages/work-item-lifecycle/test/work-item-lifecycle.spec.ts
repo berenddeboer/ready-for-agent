@@ -1,4 +1,11 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { BunServices } from "@effect/platform-bun"
@@ -13493,6 +13500,10 @@ describe("WorkItemLifecycle", () => {
       ["codex", "terminal before cleanup"],
       ["grok", "terminal before cleanup"],
       ["claude", "terminal before cleanup stale"],
+      ["claude", "symlink unchanged"],
+      ["claude", "symlink stale"],
+      ["claude", "CI observation saved"],
+      ["claude", "CI observation updated"],
       ["claude", "CI observation"],
       ["opencode", "CI observation"],
       ["opencode", "CI observation changed target"],
@@ -13517,6 +13528,11 @@ describe("WorkItemLifecycle", () => {
       const marker = "READY_FOR_AGENT_RESULT: DECISION_NEEDED"
       const repair = scenario.endsWith("clarification")
       const observation = scenario.startsWith("CI observation")
+      const savedObservation =
+        scenario === "CI observation saved" ||
+        scenario === "CI observation updated"
+      const updatedDiagnostics =
+        "GitHub replacement attempt 3 failed: inspect the new job"
       const diagnostics =
         "GitHub replacement attempt 2 finished with conclusion success"
       const prompts: string[] = []
@@ -13561,7 +13577,7 @@ describe("WorkItemLifecycle", () => {
               interruptedReplacement ? "fresh-session" : sessionId,
             )
             prompts.push(input.prompt)
-            if (observation && prompts.length <= 2) {
+            if (observation && !savedObservation && prompts.length <= 2) {
               if (backendId === "opencode") {
                 const track = input.trackImplementStop
                 if (!track) return yield* Effect.die("Missing stop tracker")
@@ -13649,6 +13665,8 @@ describe("WorkItemLifecycle", () => {
         })
       try {
         await Bun.$`git init -q ${worktreePath}`.quiet()
+        if (scenario.startsWith("symlink"))
+          await symlink("missing-target", join(worktreePath, "link"))
         await Bun.$`git -c user.name=Test -c user.email=test@example.org commit -qm initial --allow-empty`
           .cwd(worktreePath)
           .quiet()
@@ -13707,7 +13725,11 @@ describe("WorkItemLifecycle", () => {
           }).pipe(Effect.provide(layer())),
         )
         restarted = true
-        if (stale) await writeFile(join(worktreePath, "edit.txt"), "later edit")
+        if (scenario === "symlink stale") {
+          await rm(join(worktreePath, "link"))
+          await symlink("another-missing-target", join(worktreePath, "link"))
+        } else if (stale)
+          await writeFile(join(worktreePath, "edit.txt"), "later edit")
         await Effect.runPromise(
           Effect.gen(function* () {
             const lifecycle = yield* WorkItemLifecycle
@@ -13717,7 +13739,24 @@ describe("WorkItemLifecycle", () => {
               yield* runJob
               return yield* lifecycle.getWorkItem(id)
             })
+            if (scenario === "CI observation updated")
+              yield* (yield* SqlClient.SqlClient).unsafe(
+                "UPDATE work_item SET ci_repair_retry = json_set(ci_repair_retry, '$.phase.message', ?) WHERE id = ?",
+                [updatedDiagnostics, id],
+              )
             const item = yield* retry
+            if (savedObservation) {
+              expect(item.state).toBe("assess_changes")
+              expect(prompts).toHaveLength(
+                scenario === "CI observation updated" ? 2 : 1,
+              )
+              if (scenario === "CI observation updated") {
+                expect(prompts[1]).toContain(updatedDiagnostics)
+                expect(prompts[1]).not.toContain(diagnostics)
+                expect(prompts[1]).not.toContain("Inspect the failing runs")
+              }
+              return
+            }
             if (observation) {
               expect(prompts[1]).toContain(diagnostics)
               expect(prompts[1]).toContain("Do not request another CI retry")
@@ -13728,8 +13767,12 @@ describe("WorkItemLifecycle", () => {
                   [id],
                 )
               expect((yield* retry).state).toBe("assess_changes")
-              if (scenario === "CI observation changed target")
+              if (scenario === "CI observation changed target") {
                 expect(prompts[2]).toContain("CI on next")
+                expect(prompts[2]).toContain("10:1")
+                expect(prompts[2]).not.toContain("Inspect the failing runs")
+                expect(prompts[2]).toContain("Do not request another CI retry")
+              }
               expect(prompts).toHaveLength(3)
               expect(prompts[2]).not.toContain(diagnostics)
               return

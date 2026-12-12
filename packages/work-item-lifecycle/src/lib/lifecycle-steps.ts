@@ -134,7 +134,9 @@ export interface LifecycleStepContext {
   readonly trackImplementStop?: TrackImplementStop
   readonly recoveredImplementReply?: AgentTurnResult
   readonly implementRetry?: ImplementRetry
-  readonly prepareImplementAttempt?: (inputs: ImplementAttempt) => void
+  readonly prepareImplementAttempt?: (
+    forSession: (sessionId: string) => ImplementAttempt,
+  ) => void
   /** Backends without exact-turn export: reserve a clarification or retain the returned final. */
   readonly checkpointImplementReply?: (
     sessionId: string,

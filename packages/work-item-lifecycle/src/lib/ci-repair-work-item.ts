@@ -132,6 +132,14 @@ export interface CiRepairTarget {
   readonly failingRuns: readonly CiRepairFailingRun[]
 }
 
+export const ciRepairTargetUpdate = (target: CiRepairTarget) =>
+  [
+    `Updated CI on ${target.defaultBranch}${target.headSha ? ` at ${target.headSha}` : ""}. Current failing runs:`,
+    ...(target.failingRuns.length
+      ? failingRunLines(target.failingRuns)
+      : ["No run link was captured. Check the repository CI gate."]),
+  ].join("\n")
+
 export const ciRetryReportInstruction =
   "During investigation you may request one harness-mediated retry of an observed failing GitHub run, without a human or a code change. End this turn with exactly READY_FOR_AGENT_RESULT: RETRY_FAILED_JOBS: <runIdentity>, using one of the listed run identities."
 

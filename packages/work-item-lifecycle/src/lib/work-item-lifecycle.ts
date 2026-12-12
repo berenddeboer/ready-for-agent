@@ -177,9 +177,11 @@ import { resolveForgeObservation } from "./forge-observation.js"
 import {
   ImplementAttempt,
   type ImplementRetry,
+  ciObservationChanged,
   digest,
   implementInstructions,
   loadImplementIssue,
+  readImplementInputHistory,
   verifyImplementWorktree,
 } from "./implement-recovery.js"
 import { selectJumpAgentModel } from "./jump-agent-model.js"
@@ -2206,49 +2208,10 @@ export const makeWorkItemLifecycleLive = (
           return reply
         })
 
-      // Legacy checkpoints and backends without turn tracking have no issue
-      // digest. The reconciler only upserts issues whose stored data changed.
-      // Keep the first attempt in this retry chain as the baseline. Selecting
-      // a model for a retry does not prove its prompt reached the session.
       const loadRetryInputHistory = (workItem: WorkItemRow) =>
-        sql
-          .unsafe<{ deliveredInput: string | null; issueChanged: number }>(
-            `WITH attempts AS (
-                 SELECT run.rowid AS position, run.reason_detail,
-                        COALESCE(model.created_at, run.started_at, run.queued_at) AS started
-                 FROM step_run run
-                 LEFT JOIN step_run_agent_model model ON model.step_run_id = run.id
-                 WHERE run.work_item_id = ? AND run.step = 'implement'
-                   AND run.status IN ('failed', 'interrupted')
-                   AND run.rowid > COALESCE((
-                     SELECT MAX(prior.rowid) FROM step_run prior
-                     WHERE prior.work_item_id = run.work_item_id
-                       AND (prior.step != 'implement' OR prior.status = 'succeeded')
-                   ), 0)
-               )
-             SELECT (
-               SELECT json_extract(reason_detail, '$.deliveredInput') FROM attempts
-               WHERE json_valid(reason_detail) AND json_type(reason_detail, '$.deliveredInput') = 'text'
-               ORDER BY position DESC LIMIT 1
-             ) AS deliveredInput, EXISTS (
-               SELECT 1 FROM issue
-               WHERE repository_id = ? AND issue_tracker = ? AND issue_native_id = ?
-                 AND updated_at >= (SELECT MIN(started) FROM attempts)
-             ) AS issueChanged`,
-            [
-              workItem.id,
-              workItem.repository_id,
-              workItem.issue_tracker ?? "github",
-              workItem.issue_native_id || String(workItem.issue_number),
-            ],
-          )
-          .pipe(
-            Effect.mapError(toDatabaseError),
-            Effect.map(([update]) => ({
-              instructionsChanged: Boolean(update?.issueChanged),
-              deliveredInput: update?.deliveredInput ?? null,
-            })),
-          )
+        readImplementInputHistory(sql, workItem).pipe(
+          Effect.mapError(toDatabaseError),
+        )
 
       const resumableImplementSession = (
         backendId: string,
@@ -2361,12 +2324,27 @@ export const makeWorkItemLifecycleLive = (
                     "Cannot verify the worktree at the end of the original Implement turn. Inspect the session and worktree before recovery.",
                 })
               }
-              if (instructionsChanged || answerChanged || !unchanged) {
+              const observationChanged =
+                current.origin === "ci_repair" &&
+                (yield* ciObservationChanged(
+                  sql,
+                  workItem.id,
+                  target.sessionId,
+                  attempt,
+                ))
+              if (
+                instructionsChanged ||
+                answerChanged ||
+                !unchanged ||
+                observationChanged
+              ) {
                 reason = instructionsChanged
                   ? "instructions_changed"
                   : answerChanged
                     ? "operator_input_changed"
-                    : "worktree_changed"
+                    : !unchanged
+                      ? "worktree_changed"
+                      : "ci_observation_changed"
                 reply = undefined
               }
             }
@@ -7575,7 +7553,9 @@ export const makeWorkItemLifecycleLive = (
               // The adapters await each callback in order. Each write also
               // compares the expected record and running Step Run in SQL.
               let stopToConsume: string | null = null
-              let attempt: ImplementAttempt | undefined
+              let attemptForSession:
+                | ((sessionId: string) => ImplementAttempt)
+                | undefined
               const snapshotImplementWorktree = () =>
                 steps.implementFingerprint && workItem.worktree_path
                   ? steps.implementFingerprint(workItem.worktree_path)
@@ -7586,6 +7566,7 @@ export const makeWorkItemLifecycleLive = (
                 stage?: "terminal",
               ) =>
                 Effect.gen(function* () {
+                  const attempt = attemptForSession?.(sessionId)
                   if (!attempt)
                     return yield* new WorkItemLifecycleDatabaseError({
                       message: "Missing Implement turn identity for recovery.",
@@ -7615,6 +7596,7 @@ export const makeWorkItemLifecycleLive = (
                 stopped: boolean,
               ) =>
                 Effect.gen(function* () {
+                  const attempt = attemptForSession?.(target.sessionId)
                   const tracked =
                     attempt !== undefined &&
                     (target.promptDigest !== undefined ||
@@ -7679,8 +7661,8 @@ export const makeWorkItemLifecycleLive = (
                 maxDuration,
                 ...(stepRun.step === "implement"
                   ? {
-                      prepareImplementAttempt: (inputs) => {
-                        attempt = inputs
+                      prepareImplementAttempt: (forSession) => {
+                        attemptForSession = forSession
                       },
                       ...(workItem.agent_backend === "opencode"
                         ? {}
@@ -7689,7 +7671,7 @@ export const makeWorkItemLifecycleLive = (
                         started: (target) => saveTurn(target, false),
                         stopped: (target) => saveTurn(target, true),
                         replyReady: (target) => {
-                          if (attempt) return saveTurn(target, true)
+                          if (attemptForSession) return saveTurn(target, true)
                           stopToConsume = JSON.stringify(target)
                           return undefined
                         },
