@@ -116,7 +116,7 @@ jobs:
       # package, then pin --version so the installer does not call its
       # unauthenticated latest endpoint.
       - name: Install OpenCode
-        if: matrix.project == 'core'
+        if: matrix.project == 'core' || matrix.project == 'ready-for-agent'
         run: |
           set -euo pipefail
           VERSION=$(curl -fsSL https://registry.npmjs.org/@opencode/cli/latest \
@@ -124,7 +124,7 @@ jobs:
           test -n "$VERSION"
           curl -fsSL https://opencode.ai/v2/install | bash -s -- --version "$VERSION" --no-modify-path
       - name: Add OpenCode to PATH
-        if: matrix.project == 'core'
+        if: matrix.project == 'core' || matrix.project == 'ready-for-agent'
         run: echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
 
       - run: bun install --no-cache --frozen-lockfile --linker=isolated && bun install --no-cache --frozen-lockfile --linker=isolated
@@ -141,20 +141,25 @@ jobs:
       - uses: nrwl/nx-set-shas@e602fada7ad5987b0f7b1905e7a99ea1c661514c # v5.1.0
 
       - name: Quality gates
+        shell: bash
         env:
           PROJECT: ${{ matrix.project }}
         run: |
           if [[ "$PROJECT" == core ]]; then
             exclude='work-item-lifecycle,ready-for-agent,harness'
           else
+            # Fail visibly if a project is renamed instead of silently running an empty leg.
+            bun nx show projects --projects="$PROJECT" --json | jq -e --arg project "$PROJECT" '. == [$project]'
             exclude="*,!$PROJECT"
           fi
+          # check-usage is explicitly scheduled below, even without task dependencies.
+          export RFA_SEPARATE_USAGE_CHECKS=1
           bash scripts/ci-owned-execution.sh bun nx affected -t lint knip test typecheck check-usage --exclude="$exclude"
 
       # Production SSE idle-timeout (~13s) is excluded from harness:test so the
       # default suite can run with Bun --parallel. Keep the real heartbeat gate.
       - name: Harness slow tests
-        if: matrix.project == 'core'
+        if: matrix.project == 'harness'
         run: bash scripts/ci-owned-execution.sh bunx nx run harness:slow-test
 
   # Preserve the required check name, including when a matrix leg fails.
@@ -165,7 +170,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - run: test "$RESULT" = success
+      - run: |
+          echo "Quality matrix result: $RESULT"
+          test "$RESULT" = success
         env:
           RESULT: ${{ needs.quality-gates.result }}
 

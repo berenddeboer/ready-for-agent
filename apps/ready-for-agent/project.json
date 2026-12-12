@@ -215,6 +215,7 @@
         "command": "bash scripts/run-unit-tests.sh"
       },
       "inputs": [
+        { "env": "RFA_SEPARATE_USAGE_CHECKS" },
         "default",
         "^production",
         "{workspaceRoot}/README.md",

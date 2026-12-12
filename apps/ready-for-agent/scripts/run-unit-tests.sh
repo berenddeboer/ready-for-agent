@@ -14,9 +14,9 @@ for pattern in "${effect_ignore[@]}"; do
   ignore_args+=(--path-ignore-patterns="$pattern")
 done
 
-# The Nx test target already depends on check-usage, which runs these
-# suites against the same generated embed. Keep standalone runs complete.
-if [[ "${NX_TASK_TARGET_TARGET:-}" == test ]]; then
+# Only opt out when CI explicitly schedules check-usage alongside test.
+# Standalone runs (including Nx without dependencies) stay complete.
+if [[ "${RFA_SEPARATE_USAGE_CHECKS:-}" == 1 ]]; then
   ignore_args+=(
     --path-ignore-patterns="**/cli-usage-parity.test.ts"
     --path-ignore-patterns="**/generate-usage-completions.test.ts"
