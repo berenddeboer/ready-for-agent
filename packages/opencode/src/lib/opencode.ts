@@ -1048,12 +1048,22 @@ export const Opencode = {
                   env: turnEnv,
                   timeout,
                 })
-                const outcome = parsePromptReply({
+                const execution = parsePromptReply({
                   transcript: exported.stdout,
                   sessionId: streamed.sessionId,
                   submittedPrompt: prompt,
                 })
-                if (outcome === undefined) {
+                if (execution.kind === "ambiguous") {
+                  return yield* new AgentBackendConfigError({
+                    message: execution.message,
+                  })
+                }
+                const outcome =
+                  execution.kind === "found" ? execution.outcome : undefined
+                if (
+                  outcome === undefined ||
+                  outcome.kind === "pending-assistant"
+                ) {
                   return yield* new AgentBackendMalformedOutputError({
                     cwd: input.cwd,
                     byteLength: Buffer.byteLength(exported.stdout, "utf8"),

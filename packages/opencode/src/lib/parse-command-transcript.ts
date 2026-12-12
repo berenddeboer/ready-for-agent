@@ -147,17 +147,39 @@ const isStructuredError = (error: unknown): error is OpenCodeStructuredError =>
   typeof error.type === "string" &&
   typeof error.message === "string"
 
+type ReplyOutcome =
+  | {
+      readonly kind: "reply"
+      readonly reply: {
+        readonly assistantText: string
+        readonly precedingAssistantText: string
+      }
+    }
+  | { readonly kind: "error"; readonly error: OpenCodeStructuredError }
+  | { readonly kind: "pending-assistant"; readonly id: string }
+
+type PromptExecution =
+  | { readonly kind: "missing" }
+  | { readonly kind: "ambiguous"; readonly message: string }
+  | {
+      readonly kind: "found"
+      readonly boundary: "idle" | "later-user" | "open"
+      readonly outcome: ReplyOutcome | undefined
+    }
+
+const ambiguousUserMessage = {
+  kind: "ambiguous",
+  message:
+    "OpenCode could not attribute the reply: another user message appeared without evidence it continued the submitted turn. Check the original session before retrying.",
+} satisfies PromptExecution
+
 /**
  * The export lists messages in projection order (not by message ID or time).
  * For queued submission the API accepts the user message ID. `run` does not
- * expose it, so use the unique prompt we sent on stdin. Tool steps can precede
- * the final answer; OpenCode also continues steps cut short by an output
- * limit or that failed with a provider error. Keep these earlier steps
- * separate so even an empty final answer cannot make an earlier line look
- * final. OpenCode records failed idle before starting a separate execution.
- * Synthetic notices can also arrive within the current execution, including
- * before a recovered step. After a successful stop, another reply can follow
- * without an idle boundary in between.
+ * expose it, so use the unique prompt we sent on stdin. OpenCode can deliver
+ * steering between a tool step and its continuation. A user message alone
+ * doesn't establish that continuity. A completed stop owns the reply even
+ * if OpenCode processes another exchange before recording idle.
  */
 export const parsePromptReply = (
   input: {
@@ -167,22 +189,13 @@ export const parsePromptReply = (
     | { readonly submittedPrompt: string }
     | { readonly submittedMessageId: string }
   ),
-):
-  | {
-      readonly kind: "reply"
-      readonly reply: {
-        readonly assistantText: string
-        readonly precedingAssistantText: string
-      }
-    }
-  | { readonly kind: "error"; readonly error: OpenCodeStructuredError }
-  | undefined => {
+): PromptExecution => {
   let parsed = input.transcript
   if (typeof parsed === "string") {
     try {
       parsed = JSON.parse(parsed)
     } catch {
-      return undefined
+      return { kind: "missing" }
     }
   }
   if (
@@ -191,7 +204,7 @@ export const parsePromptReply = (
     parsed.info.id !== input.sessionId ||
     !Array.isArray(parsed.messages)
   ) {
-    return undefined
+    return { kind: "missing" }
   }
   const messages = parsed.messages.filter(isRecord)
   const isSubmission = (message: Record<string, unknown>) =>
@@ -200,31 +213,69 @@ export const parsePromptReply = (
       ? message.id === input.submittedMessageId
       : message.text === input.submittedPrompt)
   const start = messages.findIndex(isSubmission)
+  if (start < 0) return { kind: "missing" }
   if (
-    start < 0 ||
     messages.some((message, index) => index > start && isSubmission(message))
   ) {
-    return undefined
+    return {
+      kind: "ambiguous",
+      message:
+        "OpenCode could not attribute the reply: the submitted prompt appears more than once. Check the original session before retrying.",
+    }
   }
+
+  const afterPrompt = messages.slice(start + 1)
+  const idleIndex = afterPrompt.findIndex((message) => message.type === "idle")
+  const idle = afterPrompt[idleIndex]
+  const steps = idleIndex < 0 ? afterPrompt : afterPrompt.slice(0, idleIndex)
+  const found = (
+    outcome?: ReplyOutcome,
+    laterUser = false,
+  ): PromptExecution => ({
+    kind: "found",
+    boundary: idle !== undefined ? "idle" : laterUser ? "later-user" : "open",
+    outcome,
+  })
+  const followedByUser = (index: number) =>
+    steps.slice(index + 1).some((message) => message.type === "user")
+  const invalid = (index: number) =>
+    followedByUser(index) ? ambiguousUserMessage : found()
+
   const preceding: string[] = []
   let unrecoveredError: OpenCodeStructuredError | undefined
-  for (const message of messages.slice(start + 1)) {
-    if (message.type === "user") break
-    if (message.type === "idle") {
-      if (isStructuredError(message.error)) {
-        return { kind: "error", error: message.error }
+  let continuingTools = false
+  for (const [index, message] of steps.entries()) {
+    if (message.type === "user") {
+      if (continuingTools) continue
+      if (unrecoveredError !== undefined) {
+        return found({ kind: "error", error: unrecoveredError }, true)
       }
-      break
+      return ambiguousUserMessage
     }
     if (message.type !== "assistant") continue
-    if (!isRecord(message.time) || typeof message.time.completed !== "number") {
-      return undefined
+    if (!isRecord(message.time) || !Array.isArray(message.content)) {
+      return invalid(index)
     }
-    if (!Array.isArray(message.content)) return undefined
+    if (message.time.completed === undefined) {
+      // Live history includes the step blocked on a tool permission. Export
+      // may only show a missing/incomplete result; neither is a final answer.
+      if (index === steps.length - 1 && typeof message.id === "string") {
+        return found({ kind: "pending-assistant", id: message.id })
+      }
+      return invalid(index)
+    }
+    if (
+      typeof message.time.completed !== "number" ||
+      !Number.isFinite(message.time.completed)
+    ) {
+      return invalid(index)
+    }
     const text = textFromContent(message.content)
+    continuingTools = false
     if (message.finish === "error") {
       const error = message.error
-      if (error !== undefined && !isStructuredError(error)) return undefined
+      if (error !== undefined && !isStructuredError(error))
+        return invalid(index)
       unrecoveredError = error
       preceding.push(text)
       continue
@@ -233,36 +284,56 @@ export const parsePromptReply = (
       message.finish === "content-filter" &&
       isStructuredError(message.error)
     ) {
-      return { kind: "error", error: message.error }
+      return found(
+        { kind: "error", error: message.error },
+        followedByUser(index),
+      )
     }
+    if (message.error !== undefined) return invalid(index)
     // A later assistant step supersedes the failed attempt. If it never
     // reaches a valid stop, only a new failure can supply a diagnostic.
     unrecoveredError = undefined
-    // Some providers report "stop" even on steps with local tool calls.
-    if (
+    // OpenCode can deliver steering after local tools even when the
+    // provider reports "stop" or "length" instead of "tool-calls".
+    continuingTools =
       message.finish === "tool-calls" ||
-      message.finish === "length" ||
-      (message.finish === "stop" &&
+      ((message.finish === "stop" || message.finish === "length") &&
         message.content.some(
           (part: unknown) =>
             isRecord(part) && part.type === "tool" && part.executed !== true,
         ))
-    ) {
+    if (continuingTools || message.finish === "length") {
       preceding.push(text)
       continue
     }
-    if (message.finish !== "stop") return undefined
-    return {
-      kind: "reply",
-      reply: {
-        assistantText: text,
-        precedingAssistantText: preceding.join("\n"),
-      },
+    if (message.finish !== "stop") return invalid(index)
+    const laterUser = followedByUser(index)
+    // Idle settles the busy period. A failure belongs to this reply only
+    // if no later user exchange or background assistant step intervenes.
+    if (
+      (idle?.outcome === "failed" || idle?.error !== undefined) &&
+      !laterUser &&
+      !steps.slice(index + 1).some((step) => step.type === "assistant")
+    ) {
+      return found(
+        isStructuredError(idle.error)
+          ? { kind: "error", error: idle.error }
+          : undefined,
+      )
     }
+    return found(
+      {
+        kind: "reply",
+        reply: {
+          assistantText: text,
+          precedingAssistantText: preceding.join("\n"),
+        },
+      },
+      laterUser,
+    )
   }
-  return unrecoveredError === undefined
-    ? undefined
-    : { kind: "error", error: unrecoveredError }
+  const error = isStructuredError(idle?.error) ? idle.error : unrecoveredError
+  return found(error === undefined ? undefined : { kind: "error", error })
 }
 
 /**

@@ -84,14 +84,6 @@ export const verifyQueuedPromptStopped = (
     }),
   )
 
-const stepsAfterPrompt = (transcript: Transcript, promptId: string) => {
-  const start = transcript.messages.findIndex(
-    (message) => message.type === "user" && message.id === promptId,
-  )
-  if (start < 0) return undefined
-  return transcript.messages.slice(start + 1)
-}
-
 export const reconcileQueuedPrompt = (
   client: Client,
   sessionID: string,
@@ -117,29 +109,21 @@ export const reconcileQueuedPrompt = (
         "the original session history could not be verified.",
       )
     }
-    const steps = stepsAfterPrompt(history, promptId)
-    // Queued turns can share one busy period. The next user message bounds
-    // the saved prompt's reply even when there is no idle entry between them.
-    const boundary = steps?.find(
-      (message) => message.type === "idle" || message.type === "user",
-    )
-    // Idle describes the session's busy period; it can be interrupted after
-    // this prompt's terminal reply was already recorded.
-    if (boundary !== undefined) {
-      const outcome = parsePromptReply({
-        transcript: history,
-        sessionId: sessionID,
-        submittedMessageId: promptId,
-      })
+    const execution = parsePromptReply({
+      transcript: history,
+      sessionId: sessionID,
+      submittedMessageId: promptId,
+    })
+    if (execution.kind === "ambiguous") return yield* blocked(execution.message)
+    if (execution.kind === "found" && execution.boundary !== "open") {
+      const { outcome } = execution
       if (outcome?.kind === "reply" && outcome.reply.assistantText) {
         return { sessionId: sessionID, ...outcome.reply }
       }
+      if (execution.boundary === "idle") return undefined
     }
-    // Idle settles the busy period, including any earlier delivered prompt.
-    // Only reply attribution is limited by the next user message.
-    if (steps?.some((message) => message.type === "idle")) return undefined
 
-    if (steps === undefined) {
+    if (execution.kind === "missing") {
       // An absent inbox item could be an unacknowledged POST or a delivery in
       // progress. Require the durable cancellation of this exact item.
       const cancelled = yield* api(
@@ -173,8 +157,8 @@ export const reconcileQueuedPrompt = (
       client.session.active({ signal }),
     )
     if (
-      steps !== undefined &&
-      boundary === undefined &&
+      execution.kind === "found" &&
+      execution.boundary === "open" &&
       Object.hasOwn(active, sessionID)
     ) {
       return yield* blocked("the turn is still running.")
@@ -222,7 +206,7 @@ export const runQueuedPrompt = (input: {
       const transcript = api("read session history", (signal) =>
         client.session.export({ sessionID }, { signal }),
       )
-      const readOutcome = (history: Transcript) =>
+      const inspectExecution = (history: Transcript) =>
         parsePromptReply({
           transcript: history,
           sessionId: sessionID,
@@ -262,15 +246,24 @@ export const runQueuedPrompt = (input: {
             ),
           )
           const history = yield* transcript
-          const steps = stepsAfterPrompt(history, id)
-          if (steps === undefined) {
+          if (history.info.id !== sessionID) return yield* stopError()
+          const execution = inspectExecution(history)
+          if (execution.kind === "ambiguous") {
+            return yield* new AgentBackendConfigError({
+              message: execution.message,
+            })
+          }
+          if (execution.kind === "missing") {
             if (submission !== "acknowledged") return yield* stopError()
             return
           }
-          if (steps.some((message) => message.type === "idle")) {
+          if (execution.boundary === "idle") {
             return history
           }
-          if (steps.some((message) => message.type === "user")) {
+          if (
+            execution.boundary === "later-user" ||
+            execution.outcome?.kind === "reply"
+          ) {
             yield* wait
             return track?.replyReady === undefined
               ? undefined
@@ -285,7 +278,6 @@ export const runQueuedPrompt = (input: {
         }).pipe(
           Effect.interruptible,
           Effect.timeoutOrElse({ duration: "10 seconds", orElse: stopError }),
-          Effect.mapError(stopError),
         )
 
       const approvePermissions = Effect.gen(function* () {
@@ -295,7 +287,7 @@ export const runQueuedPrompt = (input: {
         if (requests.length === 0) return
         // Export omits steps blocked on permission. Read the live projection
         // in order; the prompt and its assistant can share a timestamp.
-        const assistantIds = new Set<string>()
+        const messages: Transcript["messages"] = []
         let cursor: string | undefined
         let promptIsCurrent = false
         while (!promptIsCurrent) {
@@ -307,20 +299,28 @@ export const runQueuedPrompt = (input: {
           )
           for (const message of page.data) {
             if (message.type === "idle") return
-            if (message.type === "user") {
-              if (message.id !== id) return
+            messages.push(message)
+            if (message.type === "user" && message.id === id) {
               promptIsCurrent = true
               break
             }
-            if (message.type === "assistant") assistantIds.add(message.id)
           }
           const next = page.cursor.next
           if (!promptIsCurrent && (next == null || next === cursor)) return
           cursor = next ?? undefined
         }
+        const execution = parsePromptReply({
+          transcript: { info: { id: sessionID }, messages: messages.reverse() },
+          sessionId: sessionID,
+          submittedMessageId: id,
+        })
+        if (
+          execution.kind !== "found" ||
+          execution.outcome?.kind !== "pending-assistant"
+        )
+          return
         for (const request of requests) {
-          const messageID = request.source?.messageID
-          if (messageID === undefined || !assistantIds.has(messageID)) continue
+          if (request.source?.messageID !== execution.outcome.id) continue
           yield* api("approve the tool request", (signal) =>
             client.permission.reply(
               { sessionID, requestID: request.id, decision: "once" },
@@ -380,7 +380,16 @@ export const runQueuedPrompt = (input: {
             if (track?.replyReady === undefined || history === undefined) {
               return clear
             }
-            const outcome = readOutcome(history)
+            const execution = inspectExecution(history)
+            if (execution.kind === "ambiguous") {
+              return Effect.fail(
+                new AgentBackendConfigError({
+                  message: execution.message,
+                }),
+              )
+            }
+            const outcome =
+              execution.kind === "found" ? execution.outcome : undefined
             return outcome?.kind === "reply" && outcome.reply.assistantText
               ? Effect.void
               : clear
@@ -398,9 +407,14 @@ export const runQueuedPrompt = (input: {
         return yield* Effect.failCause(finished.cause)
       }
       const history = finished.value
-      const outcome = readOutcome(history)
-      const steps = stepsAfterPrompt(history, id)
-      if (steps === undefined) yield* stop(false)
+      const execution = inspectExecution(history)
+      if (execution.kind === "ambiguous") {
+        return yield* new AgentBackendConfigError({
+          message: execution.message,
+        })
+      }
+      if (execution.kind === "missing") yield* stop(false)
+      const outcome = execution.kind === "found" ? execution.outcome : undefined
       if (
         outcome?.kind === "reply" &&
         outcome.reply.assistantText &&
