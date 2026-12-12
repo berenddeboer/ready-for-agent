@@ -185,20 +185,29 @@ or when the recorded local server process is gone and the replacement
 reports the session idle. A different server identity alone does not prove
 that the original process exited.
 If the session is still active, the operator can wait for it to finish before
-retrying Implement. OpenCode v2 interrupts by session, so concurrent use of
-that same session by another OpenCode client during Implement or Reset is
-not covered.
+retrying Implement. OpenCode v2 interrupts by session, so operators should let
+Reset finish before starting new work in that session.
 
-`session export` preserves user, assistant, and synthetic messages in
-projection order. Assistant
-messages carry a `finish` reason; tool steps precede the terminal answer.
-A synthetic background notice can start another reply before an `idle`
-message is recorded, so idle alone is not sufficient. CLI stdout exposes
-assistant message IDs but not the submitting user message ID. OpenCode can
-emit both the requested and background replies. Read the first settled
-answer after the exact stored prompt, not
-the latest reply or a timestamp window. Export is read-only; the harness
-does not stop the CLI early or cancel jobs to collect an outcome.
+`session export` preserves projection order. The harness finds the exact
+stored CLI prompt (stdout does not expose its user message ID) or the known
+queued message ID. OpenCode can deliver operator steering between a tool step
+and its continuation. The harness keeps that tool step's text separate from
+the final answer and accepts subsequent user messages while the tool work is
+continuing. If another user message appears without evidence of continuity,
+the harness reports ambiguous attribution without quoting the conversation.
+
+For a pending tool permission, the live message list includes the blocked
+assistant step. Trailing user messages do not change who requested permission.
+Only requests naming that step in the queued execution are approved.
+
+A completed stop with no local tools closes reply attribution. A new user
+exchange or a synthetic background notice can start another reply before
+`idle`, and a later reply cannot replace the completed answer. An idle entry
+before a completed stop ends the search. A failed idle or an idle carrying an
+error invalidates a completed stop if no later user message or assistant step
+intervenes. Retry uses the same boundaries when checking a queued prompt and
+requires idle or a later exchange before recovering a completed answer.
+Export is read-only.
 
 ## Not a harness invocation
 

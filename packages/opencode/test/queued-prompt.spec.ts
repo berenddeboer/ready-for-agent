@@ -5,86 +5,146 @@ import {
   reconcileQueuedPrompt,
   runQueuedPrompt,
 } from "../src/lib/queued-prompt.js"
-import { promptReplyCases } from "./prompt-reply-fixture.js"
+import {
+  failedIdle,
+  operatorMessage,
+  promptReplyCases,
+  tools,
+} from "./prompt-reply-fixture.js"
 import { expect, spyOn, test } from "bun:test"
 
+const completedReply = {
+  type: "assistant",
+  finish: "stop",
+  time: { created: 3, completed: 4 },
+  content: [{ type: "text", text: "Resumed successfully" }],
+}
+const interruptedIdle = { type: "idle", outcome: "interrupted" }
+const unrelated = [
+  { type: "user", id: "msg_unrelated" },
+  { ...completedReply, content: [{ type: "text", text: "Different reply" }] },
+]
+
 test.each([
-  ["a finished reply", "stop", false, "Resumed successfully"],
-  ["a truncated reply", "length", false, undefined],
-  ["a truncated reply and a later user turn", "length", true, undefined],
-] as const)(
-  "reconciles %s followed by an interrupted idle",
-  async (_scenario, finish, laterUserTurn, expectedReply) => {
-    const sessionId = "ses_interrupted_resume"
-    const promptId = "msg_saved_resume"
-    const server = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch(request) {
-        const { pathname } = new URL(request.url)
-        if (request.method === "GET" && pathname.endsWith("/inbox")) {
-          return Response.json({ data: [] })
-        }
-        if (request.method === "GET" && pathname.endsWith("/active")) {
-          return Response.json({ data: {} })
-        }
-        if (request.method === "GET" && pathname.endsWith("/export")) {
-          return Response.json({
-            data: {
-              info: { id: sessionId },
-              messages: [
-                { type: "user", id: promptId },
-                {
-                  type: "assistant",
-                  finish,
-                  time: { created: 1, completed: 2 },
-                  content: [{ type: "text", text: "Resumed successfully" }],
-                },
-                ...(laterUserTurn
-                  ? [
-                      { type: "user", id: "msg_later" },
-                      {
-                        type: "assistant",
-                        finish: "stop",
-                        time: { created: 3, completed: 4 },
-                        content: [{ type: "text", text: "A different reply" }],
-                      },
-                    ]
-                  : []),
-                { type: "idle", outcome: "interrupted" },
-              ],
-            },
-          })
-        }
-        return new Response(null, { status: 404 })
-      },
+  [
+    "a completed reply before interrupted idle",
+    [completedReply, interruptedIdle],
+    false,
+    "reply",
+  ],
+  [
+    "a truncated reply before interrupted idle",
+    [{ ...completedReply, finish: "length" }, interruptedIdle],
+    false,
+    "no reply",
+  ],
+  [
+    "an ambiguous reply after truncation",
+    [{ ...completedReply, finish: "length" }, ...unrelated, interruptedIdle],
+    false,
+    "could not attribute the reply",
+  ],
+  [
+    "a completed steered reply before idle",
+    [
+      tools,
+      operatorMessage,
+      completedReply,
+      { type: "idle", outcome: "succeeded" },
+    ],
+    false,
+    "reply",
+  ],
+  [
+    "a completed steered reply followed by failed idle",
+    [tools, operatorMessage, completedReply, failedIdle],
+    false,
+    "no reply",
+  ],
+  [
+    "a completed steered reply followed by successful idle with an error",
+    [
+      tools,
+      operatorMessage,
+      completedReply,
+      { ...failedIdle, outcome: "succeeded" },
+    ],
+    false,
+    "no reply",
+  ],
+  [
+    "a completed steered reply before a later exchange without idle",
+    [tools, operatorMessage, completedReply, ...unrelated],
+    true,
+    "reply",
+  ],
+  [
+    "an active steered execution without a final answer",
+    [tools, operatorMessage],
+    true,
+    "still running",
+  ],
+  [
+    "a steered execution interrupted before unrelated success",
+    [tools, operatorMessage, interruptedIdle, ...unrelated],
+    false,
+    "no reply",
+  ],
+] as const)("reconciles %s", async (_scenario, messages, active, expected) => {
+  const sessionId = "ses_interrupted_resume"
+  const promptId = "msg_saved_resume"
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const { pathname } = new URL(request.url)
+      if (request.method === "GET" && pathname.endsWith("/inbox")) {
+        return Response.json({ data: [] })
+      }
+      if (request.method === "GET" && pathname.endsWith("/active")) {
+        return Response.json({ data: active ? { [sessionId]: {} } : {} })
+      }
+      if (request.method === "GET" && pathname.endsWith("/export")) {
+        return Response.json({
+          data: {
+            info: { id: sessionId },
+            messages: [{ type: "user", id: promptId }, ...messages],
+          },
+        })
+      }
+      return new Response(null, { status: 404 })
+    },
+  })
+  try {
+    const client = makeQueuedPromptClient({
+      baseUrl: server.url.origin,
+      cwd: "/tmp",
     })
-    try {
-      const client = makeQueuedPromptClient({
-        baseUrl: server.url.origin,
-        cwd: "/tmp",
+    const reconcile = reconcileQueuedPrompt(client, sessionId, promptId)
+    if (expected === "reply") {
+      expect(await Effect.runPromise(reconcile)).toEqual({
+        sessionId,
+        assistantText: "Resumed successfully",
+        precedingAssistantText: messages.some((message) => message === tools)
+          ? "Pushing the fix."
+          : "",
       })
-      const result = await Effect.runPromise(
-        reconcileQueuedPrompt(client, sessionId, promptId),
-      )
-      expect(result).toEqual(
-        expectedReply === undefined
-          ? undefined
-          : {
-              sessionId,
-              assistantText: expectedReply,
-              precedingAssistantText: "",
-            },
-      )
-    } finally {
-      await server.stop(true)
+    } else if (expected === "no reply") {
+      expect(await Effect.runPromise(reconcile)).toBeUndefined()
+    } else {
+      const error = await Effect.runPromise(reconcile.pipe(Effect.flip))
+      expect(error.message).toContain(expected)
+      expect(error.message).not.toContain("Different reply")
     }
-  },
-)
+  } finally {
+    await server.stop(true)
+  }
+})
 
 const queuedResumeFixture = (
   waitStatus = 204,
   settledMessages?: ReadonlyArray<unknown>,
+  activeMessages: ReadonlyArray<unknown> = [],
 ) => {
   const sessionId = "ses_resume_wait"
   const requests: string[] = []
@@ -142,7 +202,7 @@ const queuedResumeFixture = (
                     },
                     { type: "idle", time },
                   ])
-                : []),
+                : activeMessages),
             ],
           },
         })
@@ -269,8 +329,21 @@ test("reports a rejected wait without interrupting the delivered turn", async ()
   }
 })
 
-test("interrupts the delivered turn when the step deadline expires", async () => {
-  const fixture = queuedResumeFixture()
+test("keeps the attribution diagnostic when a rejected wait leaves ownership unclear", async () => {
+  const fixture = queuedResumeFixture(401, undefined, unrelated)
+  try {
+    const error = await Effect.runPromise(fixture.run.pipe(Effect.flip))
+    expect(error.message).toContain("could not wait for the session")
+    expect(error.message).toContain("could not attribute the reply")
+    expect(error.message).not.toContain("Different reply")
+    expect(fixture.requests).not.toContain("interrupt")
+  } finally {
+    await fixture.close()
+  }
+})
+
+test("interrupts the steered turn when the step deadline expires", async () => {
+  const fixture = queuedResumeFixture(204, undefined, [tools, operatorMessage])
   try {
     const error = await Effect.runPromise(
       Effect.gen(function* () {
@@ -298,14 +371,24 @@ test("interrupts the delivered turn when the step deadline expires", async () =>
   }
 })
 
-test("approves only the queued turn's permission when messages share a timestamp", async () => {
+test("approves only the queued tool when steered before and during its permission wait", async () => {
   const sessionId = "ses_permission_replay"
   const approvals: string[] = []
   const approved = Promise.withResolvers<void>()
   const time = { created: 5, completed: 5 }
   const operatorPrompt = { id: "operator", type: "user", time }
   const operatorStep = { id: "operator-step", type: "assistant", time }
-  const harnessStep = { id: "harness-step", type: "assistant", time }
+  const harnessStep = {
+    id: "harness-step",
+    type: "assistant",
+    time: { created: time.created },
+    content: [{ type: "tool", state: { status: "running" } }],
+  }
+  const steering = [
+    { ...tools, time },
+    { ...operatorMessage, time },
+  ]
+  const whileBlocked = { ...operatorMessage, id: "msg_while_blocked", time }
   let promptId = ""
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -325,7 +408,10 @@ test("approves only the queued turn's permission when messages share a timestamp
               id: "operator-permission",
               source: { messageID: operatorStep.id },
             },
-            { id: "harness-permission", source: { messageID: harnessStep.id } },
+            {
+              id: "harness-permission",
+              source: { messageID: harnessStep.id },
+            },
           ],
         })
       }
@@ -335,7 +421,7 @@ test("approves only the queued turn's permission when messages share a timestamp
         }
         if (!searchParams.has("cursor")) {
           return Response.json({
-            data: [harnessStep],
+            data: [whileBlocked, harnessStep, ...steering.toReversed()],
             cursor: { next: "older" },
           })
         }
@@ -365,9 +451,12 @@ test("approves only the queued turn's permission when messages share a timestamp
               operatorPrompt,
               operatorStep,
               harnessPrompt,
+              ...steering,
+              { ...tools, id: harnessStep.id, time },
+              whileBlocked,
               {
-                ...harnessStep,
-                finish: "stop",
+                ...completedReply,
+                time,
                 content: [{ type: "text", text: "Which migration?" }],
               },
               { type: "idle", time },
@@ -402,78 +491,86 @@ test("approves only the queued turn's permission when messages share a timestamp
   }
 })
 
-test("reports submission failure alongside unconfirmed stop and keeps the stop record", async () => {
-  const sessionId = "ses_submission_failure"
-  let submissions = 0
-  let stopsRecorded = 0
-  let stopsCleared = 0
-  let cancelledId: string | undefined
-  let submittedId: string | undefined
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    async fetch(request) {
-      const { pathname } = new URL(request.url)
-      if (pathname.endsWith("/model")) {
-        return new Response(null, { status: 204 })
-      }
-      if (pathname.endsWith("/prompt")) {
-        submissions++
-        const body: unknown = await request.json()
-        if (
-          typeof body === "object" &&
-          body !== null &&
-          "id" in body &&
-          typeof body.id === "string"
-        ) {
-          submittedId = body.id
+test.each([204, 503])(
+  "reports submission failure and keeps the unconfirmed stop record (cancel %i)",
+  async (cancelStatus) => {
+    const sessionId = "ses_submission_failure"
+    let submissions = 0
+    let stopsRecorded = 0
+    let stopsCleared = 0
+    let cancelledId: string | undefined
+    let submittedId: string | undefined
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const { pathname } = new URL(request.url)
+        if (pathname.endsWith("/model")) {
+          return new Response(null, { status: 204 })
         }
-        return new Response(null, { status: 503 })
-      }
-      if (request.method === "DELETE" && pathname.includes("/inbox/")) {
-        cancelledId = pathname.split("/").at(-1)
-        return new Response(null, { status: 204 })
-      }
-      if (pathname.endsWith("/export")) {
-        return Response.json({
-          data: { info: { id: sessionId }, messages: [] },
-        })
-      }
-      return new Response(null, { status: 404 })
-    },
-  })
+        if (pathname.endsWith("/prompt")) {
+          submissions++
+          const body: unknown = await request.json()
+          if (
+            typeof body === "object" &&
+            body !== null &&
+            "id" in body &&
+            typeof body.id === "string"
+          ) {
+            submittedId = body.id
+          }
+          return new Response(null, { status: 503 })
+        }
+        if (request.method === "DELETE" && pathname.includes("/inbox/")) {
+          cancelledId = pathname.split("/").at(-1)
+          return new Response(null, { status: cancelStatus })
+        }
+        if (pathname.endsWith("/export")) {
+          return Response.json({
+            data: { info: { id: sessionId }, messages: [] },
+          })
+        }
+        return new Response(null, { status: 404 })
+      },
+    })
 
-  try {
-    const error = await Effect.runPromise(
-      runQueuedPrompt({
-        client: makeQueuedPromptClient({
-          baseUrl: server.url.origin,
+    try {
+      const error = await Effect.runPromise(
+        runQueuedPrompt({
+          client: makeQueuedPromptClient({
+            baseUrl: server.url.origin,
+            cwd: "/tmp",
+          }),
+          target: { sessionId, serverKey: "fixture" },
+          track: {
+            started: () =>
+              Effect.sync(() => {
+                stopsRecorded += 1
+              }),
+            stopped: () =>
+              Effect.sync(() => {
+                stopsCleared += 1
+              }),
+          },
+          prompt: "Resume",
           cwd: "/tmp",
-        }),
-        target: { sessionId, serverKey: "fixture" },
-        track: {
-          started: () =>
-            Effect.sync(() => {
-              stopsRecorded += 1
-            }),
-          stopped: () =>
-            Effect.sync(() => {
-              stopsCleared += 1
-            }),
-        },
-        prompt: "Resume",
-        cwd: "/tmp",
-        model: "fixture/model",
-        thinkingLevel: null,
-        timeout: "2 seconds",
-      }).pipe(Effect.flip),
-    )
-    expect(error.message).toContain("could not submit the queued prompt")
-    expect(error.message).toContain("Could not confirm queued Implement Resume")
-    expect(submittedId).toBeDefined()
-    expect(cancelledId).toBe(submittedId)
-    expect([submissions, stopsRecorded, stopsCleared]).toEqual([1, 1, 0])
-  } finally {
-    await server.stop(true)
-  }
-})
+          model: "fixture/model",
+          thinkingLevel: null,
+          timeout: "2 seconds",
+        }).pipe(Effect.flip),
+      )
+      expect(error.message).toContain("could not submit the queued prompt")
+      expect(error.message).toContain(
+        "Could not confirm queued Implement Resume",
+      )
+      expect(error.message).toContain(
+        "Retry can check the original prompt again",
+      )
+      expect(submittedId).toBeDefined()
+      expect(cancelledId).toBe(submittedId)
+      expect([submissions, stopsRecorded, stopsCleared]).toEqual([1, 1, 0])
+    } finally {
+      await server.stop(true)
+    }
+  },
+)

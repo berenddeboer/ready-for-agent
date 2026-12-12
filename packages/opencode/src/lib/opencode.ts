@@ -54,7 +54,7 @@ import { parseCommandTaskResultFromLine } from "./parse-command-task-result.js"
 import {
   parseCommandTranscript,
   parseCreatedSessionId,
-  parsePromptReply,
+  readPromptExecution,
 } from "./parse-command-transcript.js"
 import {
   openCodePromptExitError,
@@ -1048,12 +1048,15 @@ export const Opencode = {
                   env: turnEnv,
                   timeout,
                 })
-                const outcome = parsePromptReply({
+                const { outcome } = yield* readPromptExecution({
                   transcript: exported.stdout,
                   sessionId: streamed.sessionId,
                   submittedPrompt: prompt,
                 })
-                if (outcome === undefined) {
+                if (
+                  outcome === undefined ||
+                  outcome.kind === "pending-assistant"
+                ) {
                   return yield* new AgentBackendMalformedOutputError({
                     cwd: input.cwd,
                     byteLength: Buffer.byteLength(exported.stdout, "utf8"),
