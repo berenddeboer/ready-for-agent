@@ -74,9 +74,14 @@ jobs:
       - name: Lint GitHub Actions workflows
         run: jactionlint --format github
 
-  # Quality gates + cheap harness slow-test (SSE idle-timeout). Parallel with
-  # the live e2e jobs; no artifact handoff between them.
+  # Give the three longest test suites their own runners. Nx still decides
+  # which projects are affected; new projects automatically run in core.
   quality-gates:
+    name: Quality (${{ matrix.project }})
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [core, work-item-lifecycle, ready-for-agent, harness]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -95,6 +100,7 @@ jobs:
           install_args: bun
 
       - name: Install Usage CLI
+        if: matrix.project == 'ready-for-agent' || matrix.project == 'core'
         run: |
           set -euo pipefail
           VERSION="$(sed -n 's/^usage = "\([^"]*\)"/\1/p' mise.toml)"
@@ -110,6 +116,7 @@ jobs:
       # package, then pin --version so the installer does not call its
       # unauthenticated latest endpoint.
       - name: Install OpenCode
+        if: matrix.project == 'core'
         run: |
           set -euo pipefail
           VERSION=$(curl -fsSL https://registry.npmjs.org/@opencode/cli/latest \
@@ -117,11 +124,13 @@ jobs:
           test -n "$VERSION"
           curl -fsSL https://opencode.ai/v2/install | bash -s -- --version "$VERSION" --no-modify-path
       - name: Add OpenCode to PATH
+        if: matrix.project == 'core'
         run: echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
 
       - run: bun install --no-cache --frozen-lockfile --linker=isolated && bun install --no-cache --frozen-lockfile --linker=isolated
 
       - name: Restore/save Nx cache
+        if: matrix.project == 'core'
         uses: ./.github/actions/nx-cache
         with:
           mode: pr
@@ -132,12 +141,33 @@ jobs:
       - uses: nrwl/nx-set-shas@e602fada7ad5987b0f7b1905e7a99ea1c661514c # v5.1.0
 
       - name: Quality gates
-        run: bash scripts/ci-owned-execution.sh bun nx affected -t lint knip test typecheck check-usage
+        env:
+          PROJECT: ${{ matrix.project }}
+        run: |
+          if [[ "$PROJECT" == core ]]; then
+            exclude='work-item-lifecycle,ready-for-agent,harness'
+          else
+            exclude="*,!$PROJECT"
+          fi
+          bash scripts/ci-owned-execution.sh bun nx affected -t lint knip test typecheck check-usage --exclude="$exclude"
 
       # Production SSE idle-timeout (~13s) is excluded from harness:test so the
       # default suite can run with Bun --parallel. Keep the real heartbeat gate.
       - name: Harness slow tests
+        if: matrix.project == 'core'
         run: bash scripts/ci-owned-execution.sh bunx nx run harness:slow-test
+
+  # Preserve the required check name, including when a matrix leg fails.
+  quality-result:
+    name: quality-gates
+    needs: quality-gates
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: test "$RESULT" = success
+        env:
+          RESULT: ${{ needs.quality-gates.result }}
 
   # Live-Forge e2e (issue #999): add/refresh, Intake, catalog-only fixture path.
   # Parallel with UI-history. Same-repo PRs fail closed without the vault
