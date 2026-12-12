@@ -16,6 +16,9 @@ describe("skills fast-path detection", () => {
     )
     expect(isSkillsInvocation(["--host=0.0.0.0", "skills", "list"])).toBe(false)
     expect(isSkillsInvocation(["--no-open", "skills", "list"])).toBe(false)
+    expect(isSkillsInvocation(["--allowed-hosts", "skills", "list"])).toBe(
+      false,
+    )
   })
 
   test("leaves other commands and metadata switches on the full CLI", () => {

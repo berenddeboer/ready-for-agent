@@ -65,6 +65,17 @@ const hostFlag = Flag.String("host").pipe(
   Flag.optional,
 )
 
+const startFlags = {
+  noOpen: noOpenFlag,
+  host: hostFlag,
+  allowedHosts: Flag.String("allowed-hosts").pipe(
+    Flag.withDescription(
+      "Comma-separated additional allowed hostnames for the dev server. Env: ALLOWED_HOSTS (flag wins)",
+    ),
+    Flag.optional,
+  ),
+}
+
 const forgeHostFlag = Flag.String("forge-host").pipe(
   Flag.withDescription(
     "Correct the forge host inferred from the repository remote",
@@ -150,12 +161,21 @@ const maxAutonomousRetriesFlag = Flag.Int("max-autonomous-retries").pipe(
   Flag.optional,
 )
 
-const startHarnessWorkflow = Effect.fn("Cli.startHarness")(function* (
-  noOpen: boolean,
-  host: string | undefined,
-) {
+const startHarnessWorkflow = Effect.fn("Cli.startHarness")(function* ({
+  noOpen,
+  host,
+  allowedHosts,
+}: {
+  noOpen: boolean
+  host: Option.Option<string>
+  allowedHosts: Option.Option<string>
+}) {
   const startHarnessService = yield* StartHarness
-  yield* startHarnessService.start({ noOpen, host })
+  yield* startHarnessService.start({
+    noOpen,
+    host: Option.getOrUndefined(host),
+    allowedHosts: Option.getOrUndefined(allowedHosts),
+  })
 })
 
 const repositoryIdentityCommandFailed = (
@@ -604,9 +624,8 @@ const jumpWorkflow = Effect.fn("Cli.jump")(function* (sessionId: string) {
 
 const startCommand = Command.make(
   "start",
-  { noOpen: noOpenFlag, host: hostFlag },
-  ({ noOpen, host }) =>
-    startHarnessWorkflow(noOpen, Option.getOrUndefined(host)),
+  startFlags,
+  startHarnessWorkflow,
 ).pipe(
   Command.withDescription(
     "Start the full Harness (UI + backend); opens the browser unless --no-open / NO_BROWSER",
@@ -741,9 +760,8 @@ const jumpCommand = Command.make(
 
 export const cli = Command.make(
   "ready-for-agent",
-  { noOpen: noOpenFlag, host: hostFlag },
-  ({ noOpen, host }) =>
-    startHarnessWorkflow(noOpen, Option.getOrUndefined(host)),
+  startFlags,
+  startHarnessWorkflow,
 ).pipe(
   Command.withDescription(
     "Ready for Agent operator binary (start Harness, add repositories, intake, retry, set-model, Kanban status, jump, skills)",

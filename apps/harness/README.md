@@ -45,6 +45,27 @@ READY_FOR_AGENT_GRAPHQL_URL=http://<reachable-host>:<port>/graphql \
   bun run ready-for-agent add /path/to/local/repo
 ```
 
+### Allow a reverse proxy hostname
+
+Use `--allowed-hosts <list>` with either dev start command, or set
+`ALLOWED_HOSTS`, to add hostnames to Vite's defaults. Both take a
+comma-separated list; the flag takes precedence. A leading dot matches the
+domain and its subdomains.
+
+For Tailscale Serve, keep the dev server on loopback and allow the hostname
+Serve reports (replace `your-machine.your-tailnet.ts.net`):
+
+```bash
+PORT=7000 bunx nx run harness:dev --allowed-hosts your-machine.your-tailnet.ts.net
+# Or: PORT=7000 ALLOWED_HOSTS=your-machine.your-tailnet.ts.net bun run ready-for-agent start
+
+# In a second terminal:
+tailscale serve --https=7443 http://127.0.0.1:7000
+```
+
+Connect to `/mcp` on the HTTPS URL reported by Serve. The Harness MCP
+endpoint has no authentication; allow only hostnames you trust.
+
 ## Database
 
 - **Operator binary / product default:** platform data dir

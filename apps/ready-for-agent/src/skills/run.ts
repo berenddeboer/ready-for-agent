@@ -9,7 +9,7 @@ import { skillsCommand } from "./command.ts"
 const FLAGS_WITH_VALUES = new Set(["--log-level", "--completions"])
 
 /** Root start flags belong to the full CLI, not the offline skills fast path. */
-const ROOT_START_FLAGS = new Set(["--host", "--no-open"])
+const ROOT_START_FLAGS = new Set(["--allowed-hosts", "--host", "--no-open"])
 
 /** True when the first non-global-flag token is `skills`. */
 export const isSkillsInvocation = (userArgs: readonly string[]): boolean => {

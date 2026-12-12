@@ -2159,7 +2159,7 @@ describe("operator binary CLI seam", () => {
       }),
   )
 
-  it.live("default and start accept --host (bare and with address)", () =>
+  it.live("default and start accept bind host and dev allowed host flags", () =>
     Effect.gen(function* () {
       const layer = mockStart.pipe(
         Layer.provideMerge(mockLocalGit),
@@ -2171,9 +2171,13 @@ describe("operator binary CLI seam", () => {
         ),
       )
 
-      yield* runOperator(["--host"], layer)
+      yield* runOperator(["--host", "--allowed-hosts", ".ts.net"], layer)
       expect(started).toBe(1)
-      expect(lastStartOptions).toEqual({ noOpen: false, host: "0.0.0.0" })
+      expect(lastStartOptions).toEqual({
+        noOpen: false,
+        host: "0.0.0.0",
+        allowedHosts: ".ts.net",
+      })
 
       yield* runOperator(["start", "--host", "192.168.1.10"], layer)
       expect(started).toBe(2)
@@ -2182,11 +2186,22 @@ describe("operator binary CLI seam", () => {
         host: "192.168.1.10",
       })
 
-      yield* runOperator(["start", "--host", "0.0.0.0", "--no-open"], layer)
+      yield* runOperator(
+        [
+          "start",
+          "--host",
+          "0.0.0.0",
+          "--no-open",
+          "--allowed-hosts",
+          ".ts.net,harness.example",
+        ],
+        layer,
+      )
       expect(started).toBe(3)
       expect(lastStartOptions).toEqual({
         noOpen: true,
         host: "0.0.0.0",
+        allowedHosts: ".ts.net,harness.example",
       })
     }),
   )
