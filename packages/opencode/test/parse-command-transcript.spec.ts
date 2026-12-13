@@ -47,20 +47,20 @@ it("follows only the submitted turn's completed shell work and retains all earli
   const marker = "READY_FOR_AGENT_RESULT: CHECKS_TRIGGERED"
   const resumed = [{ ...stop("Pushing."), finish: "tool-calls" }, stop(marker)]
   const steering = { type: "user", text: "Keep the PR updated." }
+  const execution = (...messages: unknown[]) =>
+    Effect.runPromise(
+      readPromptExecution({
+        sessionId: "ses_pr",
+        submittedPrompt: prompt.text,
+        hasBackgroundResult: (text) => /^READY_FOR_AGENT_RESULT/im.test(text),
+        transcript: {
+          info: { id: "ses_pr" },
+          messages: [prompt, commit, ...messages],
+        },
+      }),
+    )
   const read = async (...messages: unknown[]) =>
-    (
-      await Effect.runPromise(
-        readPromptExecution({
-          sessionId: "ses_pr",
-          submittedPrompt: prompt.text,
-          hasBackgroundResult: (text) => /^READY_FOR_AGENT_RESULT/im.test(text),
-          transcript: {
-            info: { id: "ses_pr" },
-            messages: [prompt, commit, ...messages],
-          },
-        }),
-      )
-    ).outcome
+    (await execution(...messages)).outcome
   for (const after of [
     [],
     [completion, ...resumed],
@@ -93,8 +93,20 @@ it("follows only the submitted turn's completed shell work and retains all earli
       reply: { assistantText: "Waiting for pre-commit." },
     })
   }
+  const direct = { ...stop(marker), time: { completed: 5 } }
+  expect(await execution(progress, idle, completion, direct, idle)).toEqual({
+    kind: "found",
+    settlement: "idle",
+    outcome: {
+      kind: "reply",
+      completedAt: 5,
+      reply: {
+        assistantText: marker,
+        precedingAssistantText: "Waiting for pre-commit.",
+      },
+    },
+  })
   for (const continuation of [
-    [stop(marker)],
     [{ ...stop("Checking the replacement"), finish: "length" }, stop(marker)],
     [resumed[0], steering, stop(marker)],
     [resumed[0], notice("sh_other"), stop(marker)],
