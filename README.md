@@ -306,6 +306,12 @@ takes one `workItemId` and grants bypass for the active CI Failure Incident.
 There is no authentication or confirmation: binding remotely grants reachable
 clients write access.
 
+To hold one Work Item, call [`pause`](docs/command-reference.md#pause-and-unpause-a-work-item)
+with `{"workItemId":"wi-..."}`. The current Step Run can finish. Call `unpause`
+with the same ID to allow further work. For a Needs Human decision, use
+[`resume`](docs/command-reference.md#resume-a-work-item) instead, for example
+`{"workItemId":"wi-...","answer":"Keep the current defaults."}`.
+
 ### Wake a Grok Bot routine on repository events
 
 Create a [webhook trigger in Grok](https://docs.grok.com/grok-bot/routine-triggers#webhooks).

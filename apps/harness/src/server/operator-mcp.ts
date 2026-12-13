@@ -568,12 +568,49 @@ export async function handleOperatorMcp(
       }),
   )
 
+  const pauseToolConfig = {
+    inputSchema: z.strictObject({ workItemId }),
+    outputSchema: operatorResults.updatedWorkItem,
+    annotations: { ...write, destructiveHint: false, idempotentHint: true },
+  }
+  server.registerTool(
+    "pause",
+    {
+      ...pauseToolConfig,
+      description:
+        "Pause one Work Item without interrupting its running Step Run. Use status to find the Work Item ID.",
+    },
+    (args) =>
+      result(async () => {
+        const { pauseWorkItem: workItem } = await client.mutation({
+          pauseWorkItem: { __args: args, ...itemStatus },
+        })
+        return { workItem }
+      }),
+  )
+  // Unpause uses Start; only resume can answer a Needs Human handoff.
+  server.registerTool(
+    "unpause",
+    {
+      ...pauseToolConfig,
+      description:
+        "Start a paused Work Item when eligible. Use retry for failed work and resume for a Needs Human handoff.",
+    },
+    (args) =>
+      result(async () => {
+        const { startWorkItem: workItem } = await client.mutation({
+          startWorkItem: { __args: args, ...itemStatus },
+        })
+        return { workItem }
+      }),
+  )
+
   server.registerTool(
     "resume",
     {
       description:
         "Resume an eligible Needs Human handoff in the existing agent session. Use status to find a Work Item with canResume and read its decision request. Include an operator answer when needed.",
-      outputSchema: operatorResults.resume,
+      outputSchema: operatorResults.updatedWorkItem,
       annotations: { ...write, destructiveHint: false },
       inputSchema: z.strictObject({
         workItemId,
@@ -660,7 +697,7 @@ export async function handleOperatorMcp(
     {
       description:
         "Change the model profile from the next Step Run. Does not unpause a Work Item.",
-      outputSchema: operatorResults.setModel,
+      outputSchema: operatorResults.updatedWorkItem,
       annotations: write,
       inputSchema: z.strictObject({
         repository,

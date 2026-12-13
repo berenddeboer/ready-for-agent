@@ -521,6 +521,24 @@ ready-for-agent skills get core --json
 ```
 <!-- usage:end -->
 
+## Pause and unpause a Work Item
+
+Use `status` on the Harness's `/mcp` endpoint to find the Work Item ID.
+Call `pause` to prevent the next Step Run from starting. A running Step Run
+can finish. When ready, call `unpause` with the same arguments:
+
+```json
+{"workItemId":"wi-..."}
+```
+
+Both tools follow the UI's **Pause** and **Start** rules. Each returns the
+updated Work Item in `result.workItem`, including `id` and `paused`. Call
+`status` with the same ID to verify the change. Repeating either request
+doesn't toggle the pause or queue duplicate work.
+
+Use `unpause` to release a pause, `retry` for a retryable failure, and
+[`resume`](#resume-a-work-item) to respond to a Needs Human handoff.
+
 ## Resume a Work Item
 
 For a Work Item with `canResume: true`, use the MCP `resume` tool on the

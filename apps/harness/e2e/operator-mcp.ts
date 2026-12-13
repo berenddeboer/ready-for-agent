@@ -239,11 +239,13 @@ try {
     "intake",
     "list-subscriptions",
     "models",
+    "pause",
     "resume",
     "retry",
     "set-model",
     "status",
     "subscribe",
+    "unpause",
   ])
   assert.deepEqual(
     tools
@@ -252,16 +254,24 @@ try {
       .sort(),
     ["candidates", "list-subscriptions", "models", "status"],
   )
-  const authorizeTool = tools.find((tool) => tool.name === authorize)
-  assert.equal(authorizeTool?.annotations?.readOnlyHint, false)
-  assert.deepEqual(authorizeTool?.inputSchema.required, ["workItemId"])
-  assert.deepEqual(Object.keys(authorizeTool?.inputSchema.properties ?? {}), [
-    "workItemId",
-  ])
-  assert.equal(authorizeTool?.inputSchema.additionalProperties, false)
-  assert(authorizeTool?.outputSchema)
-  await rejects(authorize, {})
-  await rejects(authorize, { workItemId: "  " })
+  for (const name of [authorize, "pause", "unpause"]) {
+    const tool = tools.find((tool) => tool.name === name)
+    assert.equal(tool?.annotations?.readOnlyHint, false)
+    assert.deepEqual(tool?.inputSchema.required, ["workItemId"])
+    assert.deepEqual(Object.keys(tool?.inputSchema.properties ?? {}), [
+      "workItemId",
+    ])
+    assert.equal(tool?.inputSchema.additionalProperties, false)
+    assert(tool?.outputSchema)
+    await rejects(name, {})
+    await rejects(name, { workItemId: "  " })
+    await expectToolError(
+      name,
+      "wi-01AAAAAAAAAAAAAAAAAAAAAAAA",
+      "WORK_ITEM_NOT_FOUND",
+      /Work Item not found/,
+    )
+  }
   const filter = {
     repository,
     destination: "routine",
@@ -395,6 +405,35 @@ try {
     outcome: "already_started",
     workItemId: id,
   })
+  const queued = await call("intake", { repository, issue: "2" })
+  assert.equal(queued.outcome, "created")
+  const queuedId = z.string().parse(queued.workItemId)
+  const other = { workItemId: queuedId }
+  const beforePause = await call("status", other)
+  for (const name of ["pause", "unpause"]) {
+    await rejects(name, { workItemId: id, all: true })
+    await expectToolError(
+      name,
+      queuedId,
+      "WORK_ITEM_WAITING_FOR_BLOCKERS",
+      /Waiting for blockers/,
+    )
+  }
+  const target = { workItemId: id }
+  const checkPause = async (name: "pause" | "unpause") => {
+    const { workItem } = await call(name, target)
+    z.object({ id: z.literal(id), paused: z.literal(name === "pause") }).parse(
+      workItem,
+    )
+    assert.deepEqual((await call("status", target)).workItems, [workItem])
+    assert.deepEqual(await call("status", other), beforePause)
+  }
+  const stepStatuses = async () => {
+    const item = await runtime.runPromise(
+      WorkItemLifecycle.use((lifecycle) => lifecycle.getWorkItem(id)),
+    )
+    return item.stepRuns.map((run) => run.status)
+  }
   const running = runNext(id)
   try {
     await Promise.race([
@@ -403,6 +442,9 @@ try {
         throw new Error("Step never started")
       }),
     ])
+    await checkPause("pause")
+    await checkPause("pause")
+    assert.deepEqual(await stepStatuses(), ["running"])
     await call("set-model", {
       repository,
       workItemId: id,
@@ -413,6 +455,13 @@ try {
     await running
   }
   assert.equal(selections[0], pinned)
+  z.tuple([z.object({ paused: z.literal(true) })]).parse(
+    (await call("status", target)).workItems,
+  )
+  assert.deepEqual(await stepStatuses(), ["succeeded"])
+  await checkPause("unpause")
+  await checkPause("unpause")
+  assert.deepEqual(await stepStatuses(), ["succeeded", "queued"])
   await runNext(id)
   await runNext(id)
   assert.deepEqual(selections, [pinned, "default"])
@@ -434,6 +483,8 @@ try {
   const apiHandoff = z
     .object({ data: z.object({ workItem: handoff }) })
     .parse(await parity.json()).data.workItem
+  await rejects("unpause", { ...target, answer: "Do not resume" })
+  await expectToolError("unpause", id, "WORK_ITEM_TERMINAL", /needs_human/)
   for (const selector of [
     { repository, issue: "1" },
     { workItemId: id },
@@ -467,8 +518,6 @@ try {
   await runNext(id)
   assert.deepEqual(resumeAnswers, [undefined, answer, undefined, undefined])
 
-  const queued = await call("intake", { repository, issue: "2" })
-  assert.equal(queued.outcome, "created")
   const bulk = await call("intake", { repository, all: true })
   const [third] = z
     .tuple([
@@ -509,6 +558,11 @@ try {
   }).parse(changed.workItem)
   assert.deepEqual((await call("retry", { repository, all: true })).results, [])
   await runNext(third.workItem.id)
+  const failedTarget = { workItemId: third.workItem.id }
+  const failed = await call("status", failedTarget)
+  await call("pause", failedTarget)
+  await call("unpause", failedTarget)
+  assert.deepEqual(await call("status", failedTarget), failed)
   for (let attempt = 0; attempt < 3; attempt++) {
     z.tuple([
       z.object({ __typename: z.literal("RetryWorkItemsRetried") }),
@@ -617,12 +671,6 @@ try {
   await update("UPDATE work_item SET state='complete' WHERE id=?", [id])
   await expectToolError(authorize, id, "WORK_ITEM_TERMINAL", /already complete/)
   assert.deepEqual(await authorizations(id), pausedAuthorizations)
-  await expectToolError(
-    authorize,
-    "wi-01AAAAAAAAAAAAAAAAAAAAAAAA",
-    "WORK_ITEM_NOT_FOUND",
-    /Work Item not found/,
-  )
   await expectToolError("cancel", id, "CANCEL_NOT_ELIGIBLE", /COMPLETE/)
   z.tuple([
     z.object({ id: z.literal(id), state: z.literal("COMPLETE") }),
@@ -673,7 +721,6 @@ try {
       { id: third.workItem.id, state: "FAILED", canRetry: false },
     )
   }
-  const queuedId = z.string().parse(queued.workItemId)
   assert.deepEqual(await call("cancel", { workItemId: queuedId }), {
     outcome: "cancelled",
     workItemId: queuedId,
