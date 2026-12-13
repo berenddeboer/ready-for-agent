@@ -306,13 +306,15 @@ const opencodeWith = (
 
 const replayOpenCodeHandoff = async (input: {
   readonly reply: readonly string[]
-  readonly backgroundReply: string
+  readonly backgroundReply?: string
+  readonly backgroundCommit?: "failed" | "cancelled"
   readonly toolStepText?: string
 }) =>
   withOpenCodeHandoffReplay(
     {
       reply: input.reply,
-      backgroundReplies: [input.backgroundReply],
+      backgroundReplies: input.backgroundReply ? [input.backgroundReply] : [],
+      backgroundCommit: input.backgroundCommit,
       toolStepText: input.toolStepText,
       sessionId: "ses_implement",
     },
@@ -346,6 +348,169 @@ const replayOpenCodeHandoff = async (input: {
   )
 
 describe("PR status check steps", () => {
+  it.each([
+    {
+      change: "replacement",
+      redBatch: null,
+      compactAfterFirst: false,
+      pr: 1496,
+    },
+    {
+      change: "first green after red",
+      redBatch: "first",
+      compactAfterFirst: false,
+      pr: 1496,
+    },
+    {
+      change: "first red after green",
+      redBatch: "second",
+      compactAfterFirst: false,
+      pr: 1496,
+    },
+    {
+      change: "lost context",
+      redBatch: null,
+      compactAfterFirst: true,
+      pr: 1496,
+    },
+    {
+      change: "different PR",
+      redBatch: null,
+      compactAfterFirst: false,
+      pr: 1497,
+    },
+  ])(
+    "reassesses checks and review with appropriate instructions: $change",
+    ({ redBatch, compactAfterFirst, pr }) =>
+      withOpenCodeHandoffReplay(
+        {
+          sessionId: "ses_implement",
+          backgroundCommit: "tools",
+          compactAfterFirst,
+          reply: [
+            "Pushed and posted the summary.\nREADY_FOR_AGENT_RESULT: CHECKS_TRIGGERED",
+          ],
+          backgroundReplies: [],
+          resumeReply: [
+            redBatch === "second"
+              ? "Fixed lint and pushed.\nREADY_FOR_AGENT_RESULT: CHECKS_TRIGGERED"
+              : "Latest review is complete.\nREADY_FOR_AGENT_RESULT: PROCESSED",
+          ],
+        },
+        async (replay) => {
+          const observed: string[] = []
+          await Effect.runPromise(
+            Effect.gen(function* () {
+              yield* seedWorkItem
+              const sql = yield* SqlClient.SqlClient
+              for (const [id, pullRequestNumber] of [
+                ["first", 1496],
+                ["second", pr],
+              ] as const) {
+                const red = id === redBatch
+                yield* seedStatusCheck({
+                  id,
+                  externalId: "actions-job:" + id,
+                  name: red ? "lint" : "Claude Code Review/claude-review",
+                  outcome: red ? "red" : "green",
+                })
+                const result = yield* investigatePrStatusChecks({
+                  ...context,
+                  worktreePath: replay.cwd,
+                  pullRequestNumber,
+                })
+                expect(result).toMatchObject({
+                  _tag:
+                    id === "first" || red ? "checks_triggered" : "processed",
+                  handledCheckIds: [id],
+                })
+                yield* sql.unsafe(
+                  "UPDATE pr_status_check SET handled_at = 1 WHERE id = ?",
+                  [id],
+                )
+              }
+            }).pipe(
+              Effect.provide(
+                Layer.mergeAll(
+                  db,
+                  keymaxxer,
+                  replay.layer,
+                  DatabaseTest,
+                  githubWith(
+                    { _tag: "succeeded", ...mergeable, terminalChecks: [] },
+                    {
+                      observeAutomatedReviewEvidence: (
+                        _repository,
+                        _branch,
+                        checks,
+                      ) => {
+                        observed.push(
+                          ...checks.map((check) => check.externalId),
+                        )
+                        return Effect.succeed({
+                          _tag: "positive" as const,
+                          kind: "executed_reviewer_job" as const,
+                          detail: "Latest review ran",
+                        })
+                      },
+                    },
+                  ),
+                ),
+              ),
+            ),
+          )
+          expect(observed).toEqual(
+            ["first", "second"]
+              .filter((id) => id !== redBatch)
+              .map((id) => "actions-job:" + id),
+          )
+          const prompts = await replay.prompts()
+          expect(prompts).toHaveLength(2)
+          const [first, second] = prompts
+          expect(first).toContain("actions-job:first")
+          expect(first).toContain("A session-only explanation")
+          const reviewRules = "One or more automated reviews may have completed"
+          expect(second).toContain("actions-job:second")
+          expect(second).not.toContain("actions-job:first")
+          expect(second).toContain("READY_FOR_AGENT_RESULT:")
+          expect(second).toContain("RERUN_REVIEW:")
+          expect(first).toContain(reviewRules)
+          if (!compactAfterFirst && pr === 1496) {
+            expect(second!.length).toBeLessThan(first!.length / 3)
+            expect(second).toContain("latest relevant review run and comment")
+            expect(second).toContain("never duplicate")
+            expect(second).not.toContain("A session-only explanation")
+            expect(second).not.toContain(reviewRules)
+            if (redBatch === "second") {
+              expect(first).not.toContain("restart the failed checks")
+              expect(second).toContain("restart the failed checks")
+            }
+          } else {
+            expect(second).toContain(reviewRules)
+            expect(second).toContain("A session-only explanation")
+          }
+        },
+      ),
+  )
+
+  it.each(["failed", "cancelled"] as const)(
+    "uses classification once after a %s background continuation",
+    async (backgroundCommit) => {
+      const { result, prompts } = await replayOpenCodeHandoff({
+        backgroundCommit,
+        reply: ["READY_FOR_AGENT_RESULT: PROCESSED"],
+      })
+      expect(result).toMatchObject({
+        _tag: "Success",
+        success: { _tag: "checks_triggered" },
+      })
+      expect(prompts).toHaveLength(2)
+      expect(prompts[1]).toContain(
+        "Based only on the PR status-check work you just did",
+      )
+    },
+  )
+
   it("uses classification when only an earlier turn and background reply contain markers", async () => {
     const { result, prompts } = await replayOpenCodeHandoff({
       reply: ["Queued a replacement execution."],
@@ -1252,7 +1417,10 @@ describe("PR status check steps", () => {
     expect(prompts[0]).toContain(
       "Use Keymaxxer secret GITHUB_TOKEN_ACME_WIDGETS via keymaxxer_run",
     )
-    expect(prompts[0]).not.toContain("automated reviews may have completed")
+    expect(prompts[0]).toContain(
+      "Inspect the latest relevant automated-review run and comment",
+    )
+    expect(prompts[0]).toContain("the harness authorizes and executes reruns")
     expect(prompts[0]).toContain("restart the failed checks when appropriate")
     expect(prompts[0]).toContain("READY_FOR_AGENT_RESULT: CHECKS_TRIGGERED")
     expect(prompts[0]).toContain("READY_FOR_AGENT_RESULT: PROCESSED")

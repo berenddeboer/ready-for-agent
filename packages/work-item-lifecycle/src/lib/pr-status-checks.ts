@@ -668,13 +668,13 @@ const sourceLabel = (externalId: string): string => {
   return "unknown source"
 }
 
-/** Format one red check line for investigation prompts (exported for tests). */
-export const formatRedCheckLine = (check: {
+/** Format one terminal check line for investigation prompts. */
+export const formatCheckLine = (check: {
   readonly name: string
   readonly external_id: string
 }): string =>
-  // Check names are mid-line fragments: sanitize tags only (no wrap).
-  `- ${sanitizePromptUserContent(check.name)} (external id: ${check.external_id}, source: ${sourceLabel(check.external_id)})`
+  // Names and external IDs are mid-line fragments: strip boundary tags without wrapping.
+  `- ${sanitizePromptUserContent(check.name)} (external id: ${sanitizePromptUserContent(check.external_id)}, source: ${sourceLabel(check.external_id)})`
 
 /** Format one harness diagnostic block for investigation prompts (exported for tests). */
 export const formatDiagnosticBlock = (
@@ -709,17 +709,45 @@ const buildInvestigationWorkPrompt = (
   forge: Forge,
   checks: readonly ObservedPrStatusCheckRow[],
   diagnostics: readonly PrStatusCheckDiagnostic[],
+  target: string,
+  credentials: string,
+  history: readonly string[] = [],
 ): string => {
   const redChecks = checks.filter((check) => check.outcome === "red")
-  const hasGreen = checks.some((check) => check.outcome === "green")
+  const greenChecks = checks.filter((check) => check.outcome === "green")
+  const heading = `PR Status Check Handoff: ${target}`
+  const publication = [
+    "When you intentionally decline, defer, or leave requested PR feedback unaddressed, post one comment on the existing pull request even if you create no commit. Identify the finding (link the source review or comment when available), state the disposition, and give a concrete reason. For a deferral, include the known prerequisite or condition for revisiting it; do not invent a deadline or follow-up ticket.",
+    "A session-only explanation, result marker, or source-code comment is not a substitute for that PR-visible explanation.",
+    "When you create a commit during this handoff, after pushing it post one comment on the existing pull request that includes the commit SHA, summarizes the changes and verification, identifies the review feedback addressed, and lists any review feedback declined or deferred with a concrete reason (or says none was declined). Keep addressed and unaddressed feedback in that single summary.",
+    "Before posting, check whether the same decision and rationale are already explained on the PR. Reprocessing or retrying the same review must not duplicate that explanation; a new or changed decision must remain visible. Existing pull-request body disclosure may be referenced rather than copied at length.",
+    "Leave the pull request quiet when there is no relevant review, a skipped reviewer without output, a successful terminal review without a comment, or a review with no requested changes. Distinguish those cases from feedback considered but declined as not worthwhile.",
+    "Do not create or merge another pull request.",
+  ].join("\n")
+  const contract = investigationOutcomeContractLines(forge).join("\n")
+  const prior = history.filter((prompt) => prompt.startsWith(heading + "\n"))
+  const continuing = prior.some(
+    (prompt) => prompt.includes(publication) && prompt.endsWith(contract),
+  )
   const lines = [
-    "Process the following PR Status Check results for the pull request on this worktree.",
+    heading,
+    continuing
+      ? "Continue under the prior instructions. Reassess the new checks and latest relevant review run and comment from scratch; do not reuse the previous verdict. Keep the same publication rules: explain declined or deferred feedback on the PR, summarize pushes, and never duplicate an explanation."
+      : "Process the following PR Status Check results for the pull request on this worktree.",
   ]
+  // A green-only handoff may not have supplied failure diagnostics guidance.
+  const includeNew = (instructions: readonly string[]) => {
+    const block = instructions.join("\n")
+    if (!continuing || !prior.some((prompt) => prompt.includes(block)))
+      lines.push(block)
+  }
   if (redChecks.length > 0) {
     lines.push(
       "Diagnose and fix these failing checks when possible:",
-      ...redChecks.map(formatRedCheckLine),
-      ...(forge === "github"
+      ...redChecks.map(formatCheckLine),
+    )
+    includeNew(
+      forge === "github"
         ? [
             "Fine-grained GitHub PATs often cannot use the Checks API; HTTP 403 on Checks endpoints is expected and is not a credential failure by itself. Prefer Actions job logs for external ids of the form actions-job:<id>.",
             "When calling `gh api` with query parameters on GET endpoints, pass `--method GET` with `-f` (or use a GET-safe invocation). Bare `-f` defaults to POST and can produce misleading 404 responses.",
@@ -733,7 +761,7 @@ const buildInvestigationWorkPrompt = (
           : [
               "Use the supplied Azure DevOps build validation / branch policy diagnostics first; call the Azure DevOps REST API only when more detail is needed.",
               "For transient infrastructure failures (for example Azure DevOps outages or flaky network during the check), restart the failed checks when appropriate so new executions can run before concluding the handoff cannot progress.",
-            ]),
+            ],
     )
     if (diagnostics.length > 0) {
       const forgeLabel = forgeDisplayName(forge)
@@ -746,8 +774,11 @@ const buildInvestigationWorkPrompt = (
       "Fix the underlying problem when possible, verify the fix, commit it, and push it to the existing PR branch.",
     )
   }
-  if (hasGreen && forge === "github") {
-    lines.push(
+  if (greenChecks.length > 0) {
+    lines.push("New green checks:", ...greenChecks.map(formatCheckLine))
+  }
+  if (forge === "github") {
+    includeNew([
       "One or more automated reviews may have completed, but an automated reviewer can stop semantically incomplete even when GitHub reports its check and workflow as successful. Inspect the latest relevant automated-review run and comment, when either exists, before deciding what to do.",
       'Do not assume an automated review exists merely because CI is present. Workflow or job names alone (including names containing "review" or "PR Review") are not positive review evidence. Positive evidence requires an executed reviewer job or step, or a comment from a recognized automated reviewer; ordinary CI, repository configuration, and generic bot activity are not review evidence.',
       "A skipped workflow or job with no executed reviewer steps and no recognized automated-review comment is not an incomplete review and is not review evidence. Treat it as not applicable: there is no review output to process.",
@@ -759,16 +790,23 @@ const buildInvestigationWorkPrompt = (
       "Requesting a terminal incomplete review rerun is required recovery, not optional feedback handling. Report FAILED for a technical inability to inspect the relevant review state. Report NEEDS_HUMAN only when evidence shows that an operator must perform or decide the required action.",
       "For a genuinely completed latest review, address worthwhile feedback. A completed review with no worthwhile feedback, or a successful terminal review with no relevant comment, still needs no changes or rerun.",
       "If review feedback requires changes, verify them, commit them, and push the commit to the existing PR branch.",
-    )
+    ])
   }
-  lines.push(
-    "When you intentionally decline, defer, or leave requested PR feedback unaddressed, post one comment on the existing pull request even if you create no commit. Identify the finding (link the source review or comment when available), state the disposition, and give a concrete reason. For a deferral, include the known prerequisite or condition for revisiting it; do not invent a deadline or follow-up ticket.",
-    "A session-only explanation, result marker, or source-code comment is not a substitute for that PR-visible explanation.",
-    "When you create a commit during this handoff, after pushing it post one comment on the existing pull request that includes the commit SHA, summarizes the changes and verification, identifies the review feedback addressed, and lists any review feedback declined or deferred with a concrete reason (or says none was declined). Keep addressed and unaddressed feedback in that single summary.",
-    "Before posting, check whether the same decision and rationale are already explained on the PR. Reprocessing or retrying the same review must not duplicate that explanation; a new or changed decision must remain visible. Existing pull-request body disclosure may be referenced rather than copied at length.",
-    "Leave the pull request quiet when there is no relevant review, a skipped reviewer without output, a successful terminal review without a comment, or a review with no requested changes. Distinguish those cases from feedback considered but declined as not worthwhile.",
-    "Do not create or merge another pull request.",
-  )
+  if (!continuing) lines.push(publication)
+  lines.push(credentials)
+  // Keep the result format last, even when its definitions are already in context.
+  if (continuing) {
+    lines.push(
+      "End with exactly one READY_FOR_AGENT_RESULT: <outcome> line. Use CHECKS_TRIGGERED, PROCESSED, FAILED: <reason>, or NEEDS_HUMAN: <reason>.",
+      ...(forge === "github"
+        ? [
+            "For a positively identified incomplete review use RERUN_REVIEW: <workflow_run_id> [workflow_name]. Only the harness may authorize and rerun it.",
+          ]
+        : []),
+    )
+  } else {
+    lines.push(contract)
+  }
   return lines.join("\n")
 }
 
@@ -1093,6 +1131,7 @@ export const investigatePrStatusChecks = (context: LifecycleStepContext) =>
     const continueInvestigationTurn = (
       prompt: string,
       phase: string,
+      promptFromHistory?: (prompts: readonly string[]) => string,
     ): Effect.Effect<AgentTurnResult, PrStatusChecksOpenCodeError> =>
       agentBackend
         .continueTurn({
@@ -1103,6 +1142,11 @@ export const investigatePrStatusChecks = (context: LifecycleStepContext) =>
           thinkingLevel: context.thinkingLevel,
           timeout,
           replyToPromptOnly: true,
+          hasBackgroundResult:
+            phase === "work" || phase === "recovery"
+              ? hasInvestigationResultLine
+              : undefined,
+          promptFromHistory,
         })
         .pipe(
           Effect.mapError(
@@ -1149,31 +1193,41 @@ export const investigatePrStatusChecks = (context: LifecycleStepContext) =>
         return outcome
       })
 
+    const target =
+      context.pullRequestNumber === undefined
+        ? branch
+        : `${repository.forgeHost}/${repository.projectPath} PR #${context.pullRequestNumber}`
+    const credentials = agentTurnForgeCredentialGuidance(
+      repository,
+      auth,
+      ((): string => {
+        switch (repository.forge) {
+          case "github":
+            return "GitHub CLI, API, commit, or push access"
+          case "gitlab":
+            return "GitLab API, commit, or push access"
+          case "azure-devops":
+            return "Azure DevOps REST API, commit, or push access"
+          default: {
+            const _exhaustive: never = repository.forge
+            return _exhaustive
+          }
+        }
+      })(),
+    )
+    const workPrompt = (history?: readonly string[]) =>
+      buildInvestigationWorkPrompt(
+        repository.forge,
+        unhandled,
+        diagnostics,
+        target,
+        credentials,
+        history,
+      )
     const work = yield* continueInvestigationTurn(
-      [
-        buildInvestigationWorkPrompt(repository.forge, unhandled, diagnostics),
-        agentTurnForgeCredentialGuidance(
-          repository,
-          auth,
-          ((): string => {
-            switch (repository.forge) {
-              case "github":
-                return "GitHub CLI, API, commit, or push access"
-              case "gitlab":
-                return "GitLab API, commit, or push access"
-              case "azure-devops":
-                return "Azure DevOps REST API, commit, or push access"
-              default: {
-                const _exhaustive: never = repository.forge
-                return _exhaustive
-              }
-            }
-          })(),
-        ),
-        // Outcome contract must remain last so the final-line rule is not diluted.
-        ...investigationOutcomeContractLines(repository.forge),
-      ].join("\n"),
+      workPrompt(),
       "work",
+      context.pullRequestNumber === undefined ? undefined : workPrompt,
     )
     let investigation = yield* parseWithMissingOutcomeFallback(
       work,
