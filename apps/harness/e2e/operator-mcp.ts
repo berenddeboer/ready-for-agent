@@ -443,6 +443,7 @@ try {
       }),
     ])
     await checkPause("pause")
+    await checkPause("pause")
     assert.deepEqual(await stepStatuses(), ["running"])
     await call("set-model", {
       repository,
@@ -454,7 +455,9 @@ try {
     await running
   }
   assert.equal(selections[0], pinned)
-  await checkPause("pause")
+  z.tuple([z.object({ paused: z.literal(true) })]).parse(
+    (await call("status", target)).workItems,
+  )
   assert.deepEqual(await stepStatuses(), ["succeeded"])
   await checkPause("unpause")
   await checkPause("unpause")

@@ -568,7 +568,7 @@ export async function handleOperatorMcp(
       }),
   )
 
-  const pauseControls = {
+  const pauseToolConfig = {
     inputSchema: z.strictObject({ workItemId }),
     outputSchema: operatorResults.updatedWorkItem,
     annotations: { ...write, destructiveHint: false, idempotentHint: true },
@@ -576,7 +576,7 @@ export async function handleOperatorMcp(
   server.registerTool(
     "pause",
     {
-      ...pauseControls,
+      ...pauseToolConfig,
       description:
         "Pause one Work Item without interrupting its running Step Run. Use status to find the Work Item ID.",
     },
@@ -588,10 +588,11 @@ export async function handleOperatorMcp(
         return { workItem }
       }),
   )
+  // Unpause uses Start; only resume can answer a Needs Human handoff.
   server.registerTool(
     "unpause",
     {
-      ...pauseControls,
+      ...pauseToolConfig,
       description:
         "Start a paused Work Item when eligible. Use retry for failed work and resume for a Needs Human handoff.",
     },
