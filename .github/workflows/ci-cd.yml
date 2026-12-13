@@ -145,6 +145,7 @@ jobs:
       # Push to main: affected quality gates. Manual release dispatch: full suite.
       - name: Quality gates
         run: |
+          export RFA_SEPARATE_USAGE_CHECKS=1
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             bash scripts/ci-owned-execution.sh bun nx run-many -t lint knip test typecheck check-usage
           else
