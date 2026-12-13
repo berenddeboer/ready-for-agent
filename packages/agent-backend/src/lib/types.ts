@@ -139,9 +139,9 @@ export interface StartTurnInput {
 
 export interface ContinueTurnInput extends StartTurnInput {
   readonly sessionId: string
-  /** Adapt the full prompt only when the backend can verify retained harness prompts. */
+  /** OpenCode adapts the prompt from verified history. Other backends use the full prompt. */
   readonly promptFromHistory?: (prompts: readonly string[]) => string
-  /** Opt into owned shell continuations; identify result attempts, even malformed ones. */
+  /** OpenCode only: identify result attempts (even malformed ones) in owned shell continuations. */
   readonly hasBackgroundResult?: (text: string) => boolean
   /** Evidence the session received this prompt, not just that the client started. */
   readonly onPromptAccepted?: () => void

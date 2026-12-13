@@ -669,14 +669,12 @@ const sourceLabel = (externalId: string): string => {
 }
 
 /** Format one terminal check line for investigation prompts. */
-const formatCheckLine = (check: {
+export const formatCheckLine = (check: {
   readonly name: string
   readonly external_id: string
 }): string =>
-  // Check names are mid-line fragments: sanitize tags only (no wrap).
+  // Names and external IDs are mid-line fragments: strip boundary tags without wrapping.
   `- ${sanitizePromptUserContent(check.name)} (external id: ${sanitizePromptUserContent(check.external_id)}, source: ${sourceLabel(check.external_id)})`
-
-export { formatCheckLine as formatRedCheckLine }
 
 /** Format one harness diagnostic block for investigation prompts (exported for tests). */
 export const formatDiagnosticBlock = (

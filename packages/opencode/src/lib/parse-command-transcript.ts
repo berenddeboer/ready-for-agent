@@ -486,49 +486,14 @@ const parseReplySteps = (
       idle.error === undefined &&
       ownsShellCompletion(steps, afterPrompt[idleIndex + 1])
     ) {
-      const resumed = afterPrompt.slice(idleIndex + 2)
-      const resumedIdle = resumed.find((step) => step.type === "idle")
-      if (resumed[0]?.type === "assistant" && resumedIdle) {
-        const continuation = parseReplySteps(
-          resumed,
-          recovering,
-          hasBackgroundResult,
-        )
-        if (
-          continuation.kind === "found" &&
-          continuation.outcome?.kind === "reply"
-        ) {
-          const { reply } = continuation.outcome
-          // A plain summary cannot replace a settled answer. Keep all marker
-          // attempts, including non-final ones, for strict lifecycle validation.
-          if (
-            hasBackgroundResult(reply.assistantText) ||
-            hasBackgroundResult(reply.precedingAssistantText)
-          ) {
-            return found({
-              ...continuation.outcome,
-              reply: {
-                ...reply,
-                precedingAssistantText: [
-                  ...preceding,
-                  text,
-                  reply.precedingAssistantText,
-                ]
-                  .filter(Boolean)
-                  .join("\n"),
-              },
-            })
-          }
-        } else if (
-          resumedIdle.outcome === "succeeded" &&
-          resumedIdle.error === undefined &&
-          !hasBackgroundResult(text)
-        ) {
-          // Preserve attribution errors on successful runs. Failed or cancelled
-          // continuations leave the settled reply eligible for missing-outcome recovery.
-          return continuation
-        }
-      }
+      const continuation = settleBackgroundContinuation({
+        resumed: afterPrompt.slice(idleIndex + 2),
+        recovering,
+        hasBackgroundResult,
+        preceding,
+        text,
+      })
+      if (continuation) return continuation
     }
     // Idle settles the busy period. A failure belongs to this reply only
     // if no later user exchange or background assistant step intervenes.
@@ -559,6 +524,64 @@ const parseReplySteps = (
   }
   const error = isStructuredError(idle?.error) ? idle.error : unrecoveredError
   return found(error === undefined ? undefined : { kind: "error", error })
+}
+
+const settleBackgroundContinuation = ({
+  resumed,
+  recovering,
+  hasBackgroundResult,
+  preceding,
+  text,
+}: {
+  readonly resumed: readonly Message[]
+  readonly recovering: boolean
+  readonly hasBackgroundResult: (text: string) => boolean
+  readonly preceding: readonly string[]
+  readonly text: string
+}): PromptExecution | undefined => {
+  if (resumed[0]?.type !== "assistant") return
+  const idle = resumed.find((step) => step.type === "idle")
+  if (!idle) return
+
+  // Each recursive call starts after the prior idle and its owned shell notice,
+  // so the remaining transcript strictly shrinks.
+  const continuation = parseReplySteps(resumed, recovering, hasBackgroundResult)
+  if (continuation.kind !== "found" || continuation.outcome?.kind !== "reply") {
+    // Preserve attribution errors on successful runs. Failed or cancelled
+    // continuations leave the original reply eligible for missing-outcome recovery.
+    if (
+      idle.outcome === "succeeded" &&
+      idle.error === undefined &&
+      !hasBackgroundResult(text)
+    )
+      return continuation
+    return
+  }
+
+  // Keep every marker attempt for strict validation, but never replace the
+  // original reply with a plain background summary.
+  const { reply } = continuation.outcome
+  if (
+    !hasBackgroundResult(reply.assistantText) &&
+    !hasBackgroundResult(reply.precedingAssistantText)
+  )
+    return
+  return {
+    ...continuation,
+    outcome: {
+      ...continuation.outcome,
+      reply: {
+        ...reply,
+        precedingAssistantText: [
+          ...preceding,
+          text,
+          reply.precedingAssistantText,
+        ]
+          .filter(Boolean)
+          .join("\n"),
+      },
+    },
+  }
 }
 
 export const readPromptExecution = (
