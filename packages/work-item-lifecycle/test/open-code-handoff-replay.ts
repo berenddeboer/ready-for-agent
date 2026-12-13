@@ -13,6 +13,13 @@ export const withOpenCodeHandoffReplay = async <A>(
     readonly backgroundReplies: readonly string[]
     readonly toolStepText?: string
     readonly resumeReply?: readonly string[]
+    readonly backgroundCommit?:
+      | "tools"
+      | "direct"
+      | "steered"
+      | "failed"
+      | "cancelled"
+    readonly compactAfterFirst?: boolean
   },
   use: (replay: {
     readonly cwd: string
@@ -39,24 +46,37 @@ const assistant = (id, content, finish = "stop") => ({
   type: "assistant", id, finish, time: {created: 1, completed: 1}, content,
 })
 const user = (id, text) => ({type: "user", id, text, time: {created: 1}})
-const idle = (id) => ({type: "idle", id, outcome: "succeeded", time: {created: 1}})
+const idle = (id, outcome = "succeeded") => ({type: "idle", id, outcome, time: {created: 1}})
 const messages = (prompt, index) => {
   const id = String(index)
+  const afterCommit = index === 0 ? scenario.backgroundCommit : undefined
   const reply = index === 0 ? scenario.reply : scenario.resumeReply ?? ["READY_FOR_AGENT_RESULT: CHECKS_TRIGGERED"]
   return [
     user("prompt-" + id, prompt),
-    assistant(
+    ...(afterCommit ? [
+      assistant("commit", [{type: "tool", name: "shell", executed: false,
+        state: {status: "completed", metadata: {status: "running", shellID: "sh_commit"}}}], "tool-calls"),
+      assistant("progress", [textPart("Pre-commit checks are running.")]),
+      idle("progress-idle"),
+      {type: "synthetic", metadata: {source: "shell", shellID: "sh_commit", jobID: "sh_commit",
+        state: "completed", exit: 0}, text: '<background-result kind="shell" id="sh_commit" state="completed"/>'},
+    ] : []),
+    ...(afterCommit === "direct" ? [] : [assistant(
       "tool-" + id,
       [textPart(scenario.toolStepText ?? "Inspecting the failure."), {type: "tool", executed: false}],
       scenario.toolStepText === undefined ? "stop" : "tool-calls",
-    ),
+    )]),
+    ...(afterCommit === "steered" ? [user("steer", "Keep the PR updated.")] : []),
     assistant("reply-" + id, reply.map(textPart)),
     ...scenario.backgroundReplies.flatMap((text, job) => [
       {type: "synthetic", id: "notice-" + id + "-" + job, metadata: {source: "shell"},
         text: "Background tests completed.", time: {created: 1}},
       assistant("background-" + id + "-" + job, [textPart(text)]),
     ]),
-    idle("idle-" + id),
+    idle("idle-" + id, afterCommit === "failed" || afterCommit === "cancelled" ? afterCommit : "succeeded"),
+    ...(index === 0 && scenario.compactAfterFirst ? [
+      {type: "compaction", metadata: {keepID: "reply-0"}},
+    ] : []),
   ]
 }
 if (command === "run") {

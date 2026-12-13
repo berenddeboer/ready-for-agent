@@ -184,6 +184,125 @@ const ambiguousUserMessage = {
 export const promptDigest = (prompt: string) =>
   createHash("sha256").update(prompt).digest("hex")
 
+type Message = Record<string, unknown>
+
+// Export also contains messages removed from model context by compaction.
+// Only trust the retained suffix and successfully settled harness prompts.
+export const retainedPrompts = (
+  history: Message | undefined,
+  sessionId: string,
+) => {
+  if (
+    !isRecord(history?.info) ||
+    history.info.id !== sessionId ||
+    !Array.isArray(history.messages) ||
+    !history.messages.every(isRecord)
+  )
+    return []
+  const messages: Message[] = history.messages
+  let start = 0
+  const prompts: string[] = []
+  let pending: string | undefined
+  for (const [index, message] of messages.entries()) {
+    if (message.type === "compaction") {
+      const keep = isRecord(message.metadata)
+        ? message.metadata.keepID
+        : undefined
+      const retained =
+        typeof keep === "string" ? messages.findIndex((m) => m.id === keep) : -1
+      start = Math.max(
+        start,
+        retained >= 0 && retained < index ? retained : index + 1,
+      )
+    }
+  }
+  let continuingTools = false
+  for (const message of messages.slice(start)) {
+    if (message.type === "assistant") continuingTools = continuesTools(message)
+    if (message.type === "user") {
+      const prompt =
+        typeof message.text === "string"
+          ? /^\[Ready for Agent turn [\da-f-]+\]\n\n([\s\S]+)$/.exec(
+              message.text,
+            )?.[1]
+          : undefined
+      // Operator steering during tool work belongs to the pending turn.
+      if (continuingTools && !prompt) continue
+      pending = prompt
+      continuingTools = false
+    }
+    if (message.type === "idle") {
+      if (
+        pending &&
+        message.outcome === "succeeded" &&
+        message.error === undefined
+      ) {
+        prompts.push(pending)
+      }
+      pending = undefined
+      continuingTools = false
+    }
+  }
+  return prompts
+}
+
+// OpenCode can deliver steering after local tools even when the
+// provider reports "stop" or "length" instead of "tool-calls".
+const continuesTools = (message: Message) =>
+  message.finish === "tool-calls" ||
+  ((message.finish === "stop" || message.finish === "length") &&
+    Array.isArray(message.content) &&
+    message.content.some(
+      (part: unknown) =>
+        isRecord(part) && part.type === "tool" && part.executed !== true,
+    ))
+
+// A notice alone is session-wide. Link it to an outstanding local shell
+// started during this busy period, using structured IDs, never output text.
+const ownsShellCompletion = (
+  steps: readonly Message[],
+  notice: Message | undefined,
+) => {
+  if (notice?.type !== "synthetic" || !isRecord(notice.metadata)) return false
+  const { source, state, shellID, jobID, exit } = notice.metadata
+  if (
+    source !== "shell" ||
+    state !== "completed" ||
+    exit !== 0 ||
+    typeof shellID !== "string" ||
+    !shellID ||
+    jobID !== shellID
+  )
+    return false
+  return (
+    steps.some(
+      (step) =>
+        step.type === "assistant" &&
+        step.error === undefined &&
+        step.finish !== "error" &&
+        Array.isArray(step.content) &&
+        step.content.some(
+          (part: unknown) =>
+            isRecord(part) &&
+            part.type === "tool" &&
+            part.name === "shell" &&
+            part.executed !== true &&
+            isRecord(part.state) &&
+            part.state.status === "completed" &&
+            isRecord(part.state.metadata) &&
+            part.state.metadata.status === "running" &&
+            part.state.metadata.shellID === shellID,
+        ),
+    ) &&
+    !steps.some(
+      (step) =>
+        step.type === "synthetic" &&
+        isRecord(step.metadata) &&
+        step.metadata.shellID === shellID,
+    )
+  )
+}
+
 /**
  * The export lists messages in projection order (not by message ID or time).
  * For queued submission the API accepts the user message ID. `run` does not
@@ -203,6 +322,7 @@ const parsePromptReply = (
   input: {
     readonly transcript: unknown
     readonly sessionId: string
+    readonly hasBackgroundResult?: (text: string) => boolean
   } & (
     | { readonly submittedPrompt: string }
     | { readonly promptDigest: string }
@@ -259,7 +379,20 @@ const parsePromptReply = (
     }
   }
 
-  const afterPrompt = messages.slice(start + 1)
+  return parseReplySteps(
+    messages.slice(start + 1),
+    "promptDigest" in input,
+    messages.length === parsed.messages.length
+      ? input.hasBackgroundResult
+      : undefined,
+  )
+}
+
+const parseReplySteps = (
+  afterPrompt: readonly Message[],
+  recovering: boolean,
+  hasBackgroundResult: ((text: string) => boolean) | undefined,
+): PromptExecution => {
   const idleIndex = afterPrompt.findIndex((message) => message.type === "idle")
   const idle = afterPrompt[idleIndex]
   const steps = idleIndex < 0 ? afterPrompt : afterPrompt.slice(0, idleIndex)
@@ -276,7 +409,7 @@ const parsePromptReply = (
   const invalid = (index: number): PromptExecution =>
     followedByUser(index)
       ? ambiguousUserMessage
-      : "promptDigest" in input
+      : recovering
         ? {
             kind: "ambiguous",
             message:
@@ -336,25 +469,73 @@ const parsePromptReply = (
     // A later assistant step supersedes the failed attempt. If it never
     // reaches a valid stop, only a new failure can supply a diagnostic.
     unrecoveredError = undefined
-    // OpenCode can deliver steering after local tools even when the
-    // provider reports "stop" or "length" instead of "tool-calls".
-    continuingTools =
-      message.finish === "tool-calls" ||
-      ((message.finish === "stop" || message.finish === "length") &&
-        message.content.some(
-          (part: unknown) =>
-            isRecord(part) && part.type === "tool" && part.executed !== true,
-        ))
+    continuingTools = continuesTools(message)
     if (continuingTools || message.finish === "length") {
       preceding.push(text)
       continue
     }
     if (message.finish !== "stop") return invalid(index)
     const laterUser = followedByUser(index)
+    // Only cross a successful stop/idle immediately followed by our shell
+    // completion. Attribute the whole continuation before looking for markers:
+    // its first step may be truncated or still using tools.
+    if (
+      hasBackgroundResult &&
+      index === steps.length - 1 &&
+      idle?.outcome === "succeeded" &&
+      idle.error === undefined &&
+      ownsShellCompletion(steps, afterPrompt[idleIndex + 1])
+    ) {
+      const resumed = afterPrompt.slice(idleIndex + 2)
+      const resumedIdle = resumed.find((step) => step.type === "idle")
+      if (resumed[0]?.type === "assistant" && resumedIdle) {
+        const continuation = parseReplySteps(
+          resumed,
+          recovering,
+          hasBackgroundResult,
+        )
+        if (
+          continuation.kind === "found" &&
+          continuation.outcome?.kind === "reply"
+        ) {
+          const { reply } = continuation.outcome
+          // A plain summary cannot replace a settled answer. Keep all marker
+          // attempts, including non-final ones, for strict lifecycle validation.
+          if (
+            hasBackgroundResult(reply.assistantText) ||
+            hasBackgroundResult(reply.precedingAssistantText)
+          ) {
+            return found({
+              ...continuation.outcome,
+              reply: {
+                ...reply,
+                precedingAssistantText: [
+                  ...preceding,
+                  text,
+                  reply.precedingAssistantText,
+                ]
+                  .filter(Boolean)
+                  .join("\n"),
+              },
+            })
+          }
+        } else if (
+          resumedIdle.outcome === "succeeded" &&
+          resumedIdle.error === undefined &&
+          !hasBackgroundResult(text)
+        ) {
+          // Preserve attribution errors on successful runs. Failed or cancelled
+          // continuations leave the settled reply eligible for missing-outcome recovery.
+          return continuation
+        }
+      }
+    }
     // Idle settles the busy period. A failure belongs to this reply only
     // if no later user exchange or background assistant step intervenes.
     if (
-      (idle?.outcome === "failed" || idle?.error !== undefined) &&
+      (idle?.outcome === "failed" ||
+        idle?.error !== undefined ||
+        (hasBackgroundResult && idle && idle.outcome !== "succeeded")) &&
       !laterUser &&
       !steps.slice(index + 1).some((step) => step.type === "assistant")
     ) {

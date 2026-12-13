@@ -6074,14 +6074,19 @@ describe("WorkItemLifecycle", () => {
       )
     })
 
-    it("returns to delayed Watch after CHECKS_TRIGGERED followed by an OpenCode background reply", () =>
+    const checkDelayedWatch = (
+      backgroundCommit: "tools" | "direct" | "steered" | undefined,
+    ) =>
       withOpenCodeHandoffReplay(
         {
           sessionId: "ses_test_implement_session",
           reply: [
             "Queued a replacement execution.\nREADY_FOR_AGENT_RESULT: CHECKS_TRIGGERED",
           ],
-          backgroundReplies: ["Twenty local scenarios passed."],
+          backgroundCommit,
+          backgroundReplies: backgroundCommit
+            ? []
+            : ["Twenty local scenarios passed."],
         },
         async (replay) => {
           const checkId = "psc-checks-triggered"
@@ -6179,7 +6184,10 @@ describe("WorkItemLifecycle", () => {
 
                   const delayed = (yield* sql.unsafe(
                     `SELECT available_at, created_at FROM job_queue`,
-                  )) as readonly { available_at: number; created_at: number }[]
+                  )) as readonly {
+                    available_at: number
+                    created_at: number
+                  }[]
                   expect(delayed).toHaveLength(1)
                   expect(
                     delayed[0]!.available_at - delayed[0]!.created_at,
@@ -6201,7 +6209,11 @@ describe("WorkItemLifecycle", () => {
           )
           expect(await replay.prompts()).toHaveLength(1)
         },
-      ))
+      )
+    it.each([undefined, "tools", "direct", "steered"] as const)(
+      "returns to delayed Watch once after CHECKS_TRIGGERED (background commit: %s)",
+      checkDelayedWatch,
+    )
 
     it("retires completed checks atomically when conflict resolution is queued and returns to delayed Watch", () => {
       const checkId = "psc-conflict-retired"

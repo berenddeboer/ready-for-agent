@@ -134,7 +134,7 @@ the parser misses fails the case instead of being treated as compatibility.
 | `run` Implement with service disabled | tracked plain prompts without a shared service | `run --standalone` in the CLI invocation boundary | plain prompt interrupt | persist the exact boundary before inference; only confirm once cleanup is verified and the private provider request is cancelled; no shared service is contacted |
 | `run` resume | `AgentBackend.continueTurn` | `--session`, null thinking omits `#variant`; both connection modes | resume turn | same session; variant absent; exact model diagnostic |
 | prompt stdin | `AgentBackend.startTurn` when the prompt has a newline or exceeds the argv limit | stdin, not argv tokens | stdin prompt | stored message equals the prompt, including newlines |
-| PR Status Check Handoff | `AgentBackend.continueTurn` with `replyToPromptOnly` | `run` on stdin with a unique prompt reference, then `session export` in the same connection mode (default discovery, explicit `--server` after `export`, or service disabled) | prompt-scoped reply | the durably stored user prompt identifies the terminal answer and earlier assistant steps, including an output-limit continuation; earlier turns and subsequent background replies cannot supply the outcome |
+| PR Status Check Handoff | `AgentBackend.continueTurn` with `replyToPromptOnly` | optional `session export` to check retained instructions, `run` on stdin with a unique prompt reference, then `session export` in the same connection mode (default discovery, explicit `--server` after `export`, or service disabled) | prompt-scoped reply | the retained prompt selects the continuation; the submitted prompt identifies the terminal answer and earlier assistant steps, including an output-limit continuation; unrelated background replies cannot supply the outcome |
 | Ordinary and CI Repair Implement start/continue | tracked `AgentBackend.startTurn` / `continueTurn` with `replyToPromptOnly` | `run` on stdin with a unique prompt reference, then `session export` pinned to the Implement server (`--server` after `export`), or local export when the service is disabled | prompt-scoped reply | tracked fresh and continued turns return the submitted reply, even with identical prompt bodies; both stop obligations clear. Decision handoff parsing uses only the final assistant step |
 | Implement decision Resume | tracked `AgentBackend.continueTurn` with `replyToPromptOnly` and `queueOpenCodePrompt` | on the attached server, the V2 client pins the model, posts the prompt with `delivery: "queue"` and a known message ID, waits and exports via HTTP; service-disabled runs use the existing private prompt-scoped CLI path | queued Implement Resume; prompt-scoped reply | cancelling before delivery removes only the harness inbox item, leaving the operator active; after delivery the API export identifies the reply by the queued message ID, even without an idle entry between the turns |
 | oversized non-owned Agent Command | `AgentBackend.startTurn` with `command` | refusal before spawn | command argv refusal | config error, OpenCode was not started |
@@ -219,6 +219,18 @@ error invalidates a completed stop if no later user message or assistant step
 intervenes. Retry uses the same boundaries when checking a queued prompt and
 requires idle or a later exchange before recovering a completed answer.
 Export is read-only.
+
+Status Check investigations can opt into a narrower continuation across
+successful idle: the immediately following synthetic completion must match
+a still-running shell launched by the submitted turn. A settled continuation
+can report its outcome directly or resume tools under the same steering
+rules. A standalone report without a result or a failed or cancelled
+continuation leaves the original reply intact, including its eligibility
+for one classification turn if it omitted the outcome.
+Earlier progress remains visible for duplicate outcome detection. There is
+no wait for future completions.
+The optional pre-turn export uses the same session and server. Unavailable
+history or compaction that loses the prior instructions means a full prompt.
 
 ## Not a harness invocation
 
