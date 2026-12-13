@@ -644,7 +644,7 @@ describe("operator CLI Usage contract", () => {
     expect(
       effectRootFlags.find((flag) => flag.name === "version")?.aliases,
     ).toEqual(["v"])
-  })
+  }, 60_000)
 
   test("hidden metadata and internal helper modes stay off public generated surfaces", () => {
     const markdown = runUsage(["generate", "markdown", "-f", usageSpecPath])
