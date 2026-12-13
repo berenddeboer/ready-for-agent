@@ -1412,7 +1412,13 @@ describe("installed OpenCode V2 production CLI contract", () => {
                 const continued = yield* backend.continueTurn({
                   ...options,
                   sessionId: started.sessionId,
-                  prompt: CURRENT_HANDOFF,
+                  prompt: "Missing retained handoff",
+                  promptFromHistory: (prompts) =>
+                    prompts.includes(PREVIOUS_HANDOFF)
+                      ? CURRENT_HANDOFF
+                      : "Wrong retained handoff",
+                  hasBackgroundResult: (text) =>
+                    /^READY_FOR_AGENT_RESULT/im.test(text),
                   replyToPromptOnly: true,
                 })
                 return { started, resumed, continued }
@@ -1457,6 +1463,7 @@ describe("installed OpenCode V2 production CLI contract", () => {
                   ["session", "export", missingSessionId],
                 ]
               : []),
+            exportArgs(mode === "explicit"),
             exportArgs(mode === "explicit"),
           ])
           const exported = exports.at(-1)

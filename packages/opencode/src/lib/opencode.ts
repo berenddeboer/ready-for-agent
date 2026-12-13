@@ -58,6 +58,7 @@ import {
   parseCreatedSessionId,
   promptDigest,
   readPromptExecution,
+  retainedPrompts,
 } from "./parse-command-transcript.js"
 import {
   openCodePromptExitError,
@@ -700,6 +701,28 @@ export const Opencode = {
           const command = input.command
           const scopedReply =
             command === undefined && input.replyToPromptOnly === true
+          if (scopedReply && input.sessionId && input.promptFromHistory) {
+            const { sessionId, promptFromHistory, ...turn } = input
+            return captureAt(
+              input.cwd,
+              turnEnvironment(input.cwd),
+              explicitServerUrl,
+            )(buildSessionExportArgs(sessionId)).pipe(
+              Effect.map(({ stdout }) =>
+                retainedPrompts(jsonRecord(stdout), sessionId),
+              ),
+              Effect.orElseSucceed(() => []),
+              Effect.flatMap((prompts) =>
+                runTurn({
+                  ...turn,
+                  sessionId,
+                  prompt: prompts.length
+                    ? promptFromHistory(prompts)
+                    : input.prompt,
+                }),
+              ),
+            )
+          }
           // The CLI generates its own user message ID, which it doesn't print.
           // A unique reference in the submitted user message makes the
           // transcript lookup unambiguous, including on identical retries.
@@ -1151,6 +1174,7 @@ export const Opencode = {
                   transcript: exported.stdout,
                   sessionId: streamed.sessionId,
                   submittedPrompt: prompt,
+                  hasBackgroundResult: input.hasBackgroundResult,
                 })
                 if (
                   outcome === undefined ||

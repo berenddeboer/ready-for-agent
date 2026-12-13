@@ -4,6 +4,7 @@ import { join } from "node:path"
 import { BunServices } from "@effect/platform-bun"
 import { Clock, Duration, Effect, Layer, Option } from "effect"
 import { SqlClient } from "effect/sql"
+import { TestClock } from "effect/testing"
 import { AgentBackend } from "@ready-for-agent/agent-backend"
 import { DatabaseTest } from "@ready-for-agent/db/test"
 import { DbService, DbServiceLive } from "@ready-for-agent/db-service"
@@ -517,9 +518,11 @@ describe("Review no-progress timeout", () => {
       return runWithSteps(
         reviewSteps(root, (input) =>
           Effect.gen(function* () {
+            // Apply and re-review together exceed the interval. Only the
+            // verified-apply checkpoint between them can renew the budget.
+            if (reviewingTurns > 0) yield* TestClock.adjust(fixtureMillis(80))
             if (isReviewingTurn(input.prompt)) {
               reviewingTurns += 1
-              yield* Effect.sleep(fixtureMillis(80))
               return {
                 sessionId: "ses_implement_session",
                 assistantText:
@@ -545,7 +548,8 @@ describe("Review no-progress timeout", () => {
             return
           }
           expect(result.workItem.state).toBe("commit")
-        }),
+          expect(reviewingTurns).toBe(2)
+        }).pipe(Effect.provide(TestClock.layer())),
       )
     }))
 
