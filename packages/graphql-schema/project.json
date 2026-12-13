@@ -30,7 +30,7 @@
     "build": {
       "dependsOn": ["generate", "^build"],
       "options": {
-        "command": "tsc --build tsconfig.lib.json --force"
+        "command": "rm -f dist/tsconfig.lib.tsbuildinfo && tsc --project tsconfig.lib.json"
       },
       "inputs": [
         "default",
