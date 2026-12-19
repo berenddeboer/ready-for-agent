@@ -5,7 +5,10 @@ import {
   type StepRunReasonCode,
 } from "@ready-for-agent/lifecycle-model"
 import { resultNameFromLine } from "./result-line.js"
-import { promptUserContentSection } from "./sanitize-prompt-user-content.js"
+import {
+  promptUserContentSection,
+  sanitizePromptUserContent,
+} from "./sanitize-prompt-user-content.js"
 
 /** Exact machine marker. Preceding nonblank text is the decision request. */
 export const DECISION_NEEDED_MARKER = "DECISION_NEEDED"
@@ -158,14 +161,10 @@ export const decisionNeededHandlerOutput = (input: {
 
 export const decisionResumePromptSection = (request: string): string =>
   [
-    "The operator was asked for a decision in this session and has handed control back with Resume.",
-    "Reconcile the scope handoff with the explicit operator decision in this session and finish the interrupted work.",
-    "Supersede any earlier classification-only instruction such as CHANGES, NO_CHANGES, or REVIEW_CLEAN. A prior classification is not completion and does not authorize publication.",
-    "The recorded decision request was:",
-    request,
-    "If that decision is still unresolved, do not guess and do not claim the work is finished. End with READY_FOR_AGENT_RESULT: DECISION_NEEDED and an updated request.",
-    "After you apply the decision, finish the interrupted implementation and run appropriate verification. The harness runs a fresh review before publication; an earlier clean review does not authorize newly changed code.",
-    decisionNeededPromptSection(),
+    "Resume implementation. This supersedes prior classification-only instructions and does not authorize publication.",
+    "Recorded decision request:",
+    sanitizePromptUserContent(request),
+    "Apply the explicit operator answer from Resume or this session over conflicting Issue text. If still unresolved, ask again without guessing.",
   ].join("\n")
 
 export const resumeAnswerPromptSections = (answer: string | undefined) =>

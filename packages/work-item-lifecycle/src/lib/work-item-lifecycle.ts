@@ -2257,9 +2257,8 @@ export const makeWorkItemLifecycleLive = (
               ? (target.reply ?? undefined)
               : yield* readImplementTurn(workItem, target)
           const { attempt } = target
-          const unsubmitted = result === "unsubmitted"
           if (
-            unsubmitted &&
+            result === "unsubmitted" &&
             attempt?.worktree === undefined &&
             !("invocation" in target)
           ) {
@@ -2278,6 +2277,10 @@ export const makeWorkItemLifecycleLive = (
                 "The recovered Implement reply belongs to a different session.",
             })
           }
+          // A durable cancellation of this exact inbox item proves the
+          // queued prompt never reached the session, even across a restart.
+          const unsubmitted =
+            result === "unsubmitted" || result === "cancelled_before_delivery"
           const undelivered = unsubmitted ? attempt?.continuation : undefined
           let fallback = attempt
             ? undefined

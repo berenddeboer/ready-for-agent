@@ -47,6 +47,7 @@ import {
   parseDecisionNeeded,
   resumeAnswerPromptSections,
 } from "./decision-needed.js"
+import { LifecycleStepFailedError } from "./errors.js"
 import { gitExitCode } from "./git.js"
 import {
   ImplementForgeCredentialError,
@@ -58,6 +59,7 @@ import {
 } from "./implement-errors.js"
 import {
   type ImplementAttempt,
+  type ImplementContinuation,
   type ImplementInputs,
   digest,
   implementInstructions,
@@ -74,7 +76,7 @@ import {
 } from "./linear-milestones.js"
 import { persistSessionIdMidRun } from "./persist-agent-session.js"
 import { promptUserContentSection } from "./sanitize-prompt-user-content.js"
-import { loadScopeHandoff, scopeHandoffPath } from "./scope-handoff.js"
+import { ensureScopeHandoff, loadScopeHandoff } from "./scope-handoff.js"
 import { DEFAULT_LIFECYCLE_MAX_DURATIONS } from "./types.js"
 import { workItemAttachmentDirectory } from "./work-item-attachment-directory.js"
 
@@ -278,19 +280,30 @@ export type ImplementTurnResult =
       readonly note: string
     }
 
-const loadOpenDecisionRequest = (workItemId: string) =>
+const loadOpenDecisionRequest = (context: LifecycleStepContext) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
-    const rows = (yield* sql
-      .unsafe(
-        `SELECT reason_message
-         FROM step_run
+    const { workItemId, issueSource } = context
+    // A later step such as Commit can ask for a decision. Include Issue
+    // updates since the last successful Implement, even before that question.
+    const [decision] = yield* sql
+      .unsafe<{ reason_message: string | null; issueChanged: number }>(
+        `SELECT reason_message, EXISTS (
+           SELECT 1 FROM issue
+           WHERE repository_id = ? AND issue_tracker = ? AND issue_native_id = ?
+             AND updated_at >= COALESCE((
+               SELECT MAX(started_at) FROM step_run
+               WHERE work_item_id = decision.work_item_id
+                 AND step = 'implement' AND status = 'succeeded'
+             ), 0)
+         ) AS issueChanged
+         FROM step_run AS decision
          WHERE work_item_id = ?
            AND status = 'succeeded'
            AND reason_code = ?
            AND finished_at > COALESCE((
              SELECT MAX(finished_at) FROM step_run
-             WHERE work_item_id = ?
+             WHERE work_item_id = decision.work_item_id
                AND step = 'implement'
                AND status = 'succeeded'
                AND (reason_code IS NULL OR reason_code != ?)
@@ -298,17 +311,33 @@ const loadOpenDecisionRequest = (workItemId: string) =>
          ORDER BY finished_at DESC, rowid DESC
          LIMIT 1`,
         [
+          context.repositoryId,
+          issueSource?.tracker ?? "github",
+          issueSource?.nativeId ?? String(context.issueNumber),
           workItemId,
           STEP_RUN_REASON.decisionNeeded,
-          workItemId,
           STEP_RUN_REASON.decisionNeeded,
         ],
       )
-      .pipe(Effect.orElseSucceed(() => []))) as readonly {
-      readonly reason_message: string | null
-    }[]
-    const request = rows[0]?.reason_message?.trim() ?? ""
-    return request === "" ? null : request
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new LifecycleStepFailedError({
+              message:
+                "Could not read the decision history. Retry Implement when the database is available.",
+              cause,
+            }),
+        ),
+      )
+    const request = decision?.reason_message?.trim()
+    return request
+      ? {
+          reason: "decision" as const,
+          request,
+          instructionsChanged: Boolean(decision?.issueChanged),
+          answerChanged: true,
+        }
+      : null
   })
 
 const implementTurnSettings = (
@@ -348,22 +377,30 @@ const implementTurnSettings = (
 
 const continuationPrompt = (
   context: LifecycleStepContext,
-  retry: NonNullable<LifecycleStepContext["implementRetry"]>,
-  worktreePath: string,
+  continuation: ImplementContinuation,
+  scopePath: string,
   inputs: ImplementInputs,
+  decisionRequest: string | undefined,
 ) => {
-  const lines = [
-    "Continue only unfinished implementation and verification in this session and worktree. Keep completed work; do not repeat completed checks unless affected by changes.",
-    `Apply any amendments in ${scopeHandoffPath(worktreePath)} and new operator input.`,
-  ]
-  if (retry.reason === "worktree_changed")
+  const lines =
+    decisionRequest && continuation.answerChanged
+      ? [
+          decisionResumePromptSection(decisionRequest),
+          `Read ${scopePath}, reconcile it with the current Issue and the decision, and update it before working or delegating. Pass the agreed scope to delegates.`,
+          "Finish the remaining work and verify affected changes. The harness runs a fresh review before publication.",
+        ]
+      : [
+          "Continue only unfinished implementation and verification in this session and worktree. Keep completed work; do not repeat completed checks unless affected by changes.",
+          `Apply any amendments in ${scopePath} and new operator input.`,
+        ]
+  if (continuation.reason === "worktree_changed")
     lines.push(
       "The worktree changed after the previous turn. Reconcile those changes before reporting.",
     )
-  if (retry.reason === "no_turn_checkpoint")
+  if (continuation.reason === "no_turn_checkpoint")
     lines.push("Check the current task for changed requirements.")
   if (inputs._tag === "issue") {
-    if (retry.instructionsChanged) {
+    if (continuation.instructionsChanged) {
       lines.push("The Issue changed. Apply the current requirements.")
       if (inputs.issue)
         lines.push(
@@ -373,7 +410,7 @@ const continuationPrompt = (
     }
     lines.push("Leave the tracker open.")
   } else {
-    if (retry.instructionsChanged)
+    if (continuation.instructionsChanged)
       lines.push(ciRepairTargetUpdate(inputs.target))
     lines.push(
       inputs.canRequestRetry
@@ -382,7 +419,7 @@ const continuationPrompt = (
     )
     if (inputs.observation) lines.push(inputs.observation)
   }
-  if (retry.answerChanged)
+  if (continuation.answerChanged)
     lines.push(...resumeAnswerPromptSections(context.resumeAnswer))
   lines.push(
     "Report the outcome. For an unresolved decision only, give the question, context, options and recommendation, then end with this sole result line:",
@@ -454,6 +491,7 @@ const prepareAttempt = (
 const runImplementTurn = ({
   context,
   worktreePath,
+  purpose,
   promptBody,
   failureMessage,
   inputs,
@@ -461,6 +499,7 @@ const runImplementTurn = ({
 }: {
   readonly context: LifecycleStepContext
   readonly worktreePath: string
+  readonly purpose: "implement" | "check_prerequisite"
   readonly promptBody: string
   readonly failureMessage: string
   readonly inputs: ImplementInputs
@@ -470,21 +509,34 @@ const runImplementTurn = ({
     const db = yield* DbService
     const existingSessionId = priorSessionId(context)
     const observation = inputs._tag === "ci_repair" ? inputs.observation : ""
+    const openDecision = yield* loadOpenDecisionRequest(context)
+    const decision =
+      purpose === "implement" && inputs._tag === "issue" ? openDecision : null
+    const retry = context.implementRetry
     const {
-      retry,
+      continuation,
       pendingReceipt,
       inputs: pendingInputs,
     } = pendingImplementInputs(
       existingSessionId,
       inputs,
-      context.implementRetry,
+      // Without a checkpoint the retry history starts at the failed Resume.
+      // Include changes from before it, subject to the usual delivery receipt.
+      retry?.reason === "no_turn_checkpoint" && decision?.instructionsChanged
+        ? { ...retry, instructionsChanged: true }
+        : (retry ?? decision ?? undefined),
     )
-    const openDecision = yield* loadOpenDecisionRequest(context.workItemId)
     const continuing =
       existingSessionId !== null && retry?.reason !== "initial_not_submitted"
     const prompt =
-      retry && continuing
-        ? continuationPrompt(context, retry, worktreePath, pendingInputs)
+      continuation && continuing
+        ? continuationPrompt(
+            context,
+            continuation,
+            yield* ensureScopeHandoff(context, worktreePath),
+            pendingInputs,
+            decision?.request,
+          )
         : [
             ...(retry && existingSessionId === null
               ? [
@@ -493,7 +545,7 @@ const runImplementTurn = ({
               : []),
             ...(openDecision === null
               ? []
-              : [decisionResumePromptSection(openDecision)]),
+              : [decisionResumePromptSection(openDecision.request)]),
             ...resumeAnswerPromptSections(context.resumeAnswer),
             observation
               ? [
@@ -522,8 +574,8 @@ const runImplementTurn = ({
         clarification: false,
         ...(continuing && {
           continuation: {
-            instructionsChanged: retry?.instructionsChanged ?? false,
-            answerChanged: retry?.answerChanged ?? true,
+            instructionsChanged: continuation?.instructionsChanged ?? false,
+            answerChanged: continuation?.answerChanged ?? true,
             ...(observation && {
               observationPending: pendingReceipt !== undefined,
             }),
@@ -809,6 +861,7 @@ const implementCiRepairOrigin = (
       ? runImplementTurn({
           context,
           worktreePath,
+          purpose: "implement",
           promptBody,
           failureMessage,
           inputs: { _tag: "ci_repair", target, canRequestRetry, observation },
@@ -938,6 +991,7 @@ const runIssueImplementTurn = (
     return yield* runImplementTurn({
       context,
       worktreePath,
+      purpose: "implement",
       promptBody: `${implementationPrompt}\nBefore requesting a rebase for a merged prerequisite, run \`git merge-base --is-ancestor <landed-oid> HEAD\` in this worktree and inspect the changed paths at HEAD. If missing ancestry is the only blocker, write \`Missing prerequisite commit: <full landed OID>\` immediately before the decision marker.`,
       failureMessage,
       inputs: { _tag: "issue", issue: liveIssue },
@@ -1007,6 +1061,7 @@ export const implement = (context: LifecycleStepContext) =>
         implementRetry: undefined,
       },
       worktreePath,
+      purpose: "check_prerequisite",
       promptBody: `Git confirms ${oid} is already an ancestor of HEAD in this worktree. Inspect that commit's changed paths at HEAD. Continue implementation and verification if the prerequisite is present; if it was reverted or a decision is still needed, report that evidence. This check does not authorize a rebase.`,
       failureMessage,
       inputs: { _tag: "issue", issue: yield* loadImplementIssue(context) },

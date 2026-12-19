@@ -142,6 +142,58 @@ test.each([
   }
 })
 
+test.each(["msg_saved", "msg_other"])(
+  "only a recorded cancellation of the queued Resume proves non-delivery: %s",
+  async (inboxID) => {
+    const sessionID = "ses_resume"
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        const { pathname } = new URL(request.url)
+        if (pathname.endsWith("/inbox")) return Response.json({ data: [] })
+        if (pathname.endsWith("/active")) return Response.json({ data: {} })
+        if (pathname.endsWith("/export"))
+          return Response.json({
+            data: { info: { id: sessionID }, messages: [] },
+          })
+        if (pathname.endsWith("/log")) {
+          const events = [
+            { type: "session.inbox.cancelled", data: { sessionID, inboxID } },
+            { type: "log.synced", aggregateID: sessionID },
+          ]
+          return new Response(
+            events
+              .map((event) => `data: ${JSON.stringify(event)}\n\n`)
+              .join(""),
+            {
+              headers: { "Content-Type": "text/event-stream" },
+            },
+          )
+        }
+        return new Response(null, { status: 404 })
+      },
+    })
+    try {
+      const client = makeQueuedPromptClient({
+        baseUrl: server.url.origin,
+        cwd: "/tmp",
+      })
+      const reconcile = reconcileQueuedPrompt(client, sessionID, "msg_saved")
+      if (inboxID === "msg_saved") {
+        expect(await Effect.runPromise(reconcile)).toBe(
+          "cancelled_before_delivery",
+        )
+      } else {
+        const error = await Effect.runPromise(reconcile.pipe(Effect.flip))
+        expect(error.message).toContain("could not be verified")
+      }
+    } finally {
+      await server.stop(true)
+    }
+  },
+)
+
 const queuedResumeFixture = (
   waitStatus = 204,
   settledMessages?: ReadonlyArray<unknown>,

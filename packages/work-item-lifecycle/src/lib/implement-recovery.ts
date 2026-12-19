@@ -100,32 +100,37 @@ export const ciObservationChanged = (
     )
   })
 
+export type ImplementContinuation = Pick<
+  ImplementRetry,
+  "instructionsChanged" | "answerChanged" | "deliveredInput"
+> & { readonly reason: ImplementRetry["reason"] | "decision" }
+
 export const pendingImplementInputs = (
   sessionId: string | null,
   inputs: ImplementInputs,
-  retry: ImplementRetry | undefined,
+  continuation: ImplementContinuation | undefined,
 ) => {
-  if (!sessionId) return { inputs, retry, pendingReceipt: undefined }
+  if (!sessionId) return { inputs, continuation, pendingReceipt: undefined }
   if (inputs._tag === "ci_repair") {
     const receipt = observationReceipt(sessionId, inputs.observation)
-    return receipt && receipt === retry?.deliveredInput
+    return receipt && receipt === continuation?.deliveredInput
       ? {
           inputs: { ...inputs, observation: "" },
-          retry,
+          continuation,
           pendingReceipt: undefined,
         }
-      : { inputs, retry, pendingReceipt: receipt }
+      : { inputs, continuation, pendingReceipt: receipt }
   }
-  if (!retry?.instructionsChanged || !inputs.issue)
-    return { inputs, retry, pendingReceipt: undefined }
+  if (!continuation?.instructionsChanged || !inputs.issue)
+    return { inputs, continuation, pendingReceipt: undefined }
   const receipt = digest([sessionId, inputs.issue.title, inputs.issue.body])
-  return receipt === retry.deliveredInput
+  return receipt === continuation.deliveredInput
     ? {
         inputs,
-        retry: { ...retry, instructionsChanged: false },
+        continuation: { ...continuation, instructionsChanged: false },
         pendingReceipt: undefined,
       }
-    : { inputs, retry, pendingReceipt: receipt }
+    : { inputs, continuation, pendingReceipt: receipt }
 }
 
 const deliveryPath = "$.deliveredInput"

@@ -53,6 +53,7 @@ import {
   limitAgentTurns,
 } from "../src/lib/agent-turn-limiter.js"
 import { loadCiRepairRetryRequest } from "../src/lib/ci-repair-retry.js"
+import { digest } from "../src/lib/implement-recovery.js"
 import {
   withOpenCodeHandoffReplay,
   withQueuedOpenCodeReplay,
@@ -513,6 +514,168 @@ describe("implement", () => {
     const originalRequest = "Should implementation use the smaller scope?"
     const operatorReply = `Should the operator also update the handbook?\n${marker}`
 
+    it("sends no prompt when the decision history cannot be read", () =>
+      withTemp(async (cwd) => {
+        const turns: StartTurnInput[] = []
+        const dispatch = (input: StartTurnInput) => {
+          turns.push(input)
+          return Effect.succeed({ sessionId, assistantText: "Done." })
+        }
+        const failure = await run(
+          Effect.gen(function* () {
+            const repository = yield* seedRepository(cwd)
+            const context = baseContext(cwd, {
+              repositoryId: repository.id,
+              sessionId,
+              resumeAnswer: "Use the smaller scope.",
+            })
+            yield* seedWorkItem(context.workItemId, repository.id)
+            // Shadow the history table on this isolated SQLite connection.
+            const sql = yield* SqlClient.SqlClient
+            yield* sql.unsafe("CREATE TEMP TABLE step_run (id TEXT)")
+            return yield* implement(context).pipe(Effect.flip)
+          }),
+          stubOpencode({ startTurn: dispatch, continueTurn: dispatch }),
+        )
+        expect(failure.message).toContain("Could not read the decision history")
+        expect(turns).toHaveLength(0)
+      }))
+
+    it.each([
+      ["unchanged", undefined, false],
+      ["updated", undefined, true],
+      ["missing session", undefined, false],
+      ["undelivered", "continuation_not_submitted", true],
+      ["delivered", "interrupted", false],
+      ["no checkpoint", "no_turn_checkpoint", true],
+      ["Issue already received", "no_turn_checkpoint", false],
+    ] as const)(
+      "resumes a Commit decision: %s",
+      (scenario, reason, includeIssue) =>
+        withTemp(async (cwd) => {
+          const answer = "Use the smaller scope."
+          const note = "Previously verified: migration is reversible."
+          const scope = join(cwd, ".ready-for-agent", "scope.md")
+          await mkdir(join(cwd, ".ready-for-agent"))
+          await writeFile(scope, note)
+          const fresh = scenario === "missing session"
+          const turns: StartTurnInput[] = []
+          await run(
+            Effect.gen(function* () {
+              const db = yield* DbService
+              const repository = yield* seedRepository(cwd)
+              const url = "https://github.com/acme/widgets/issues/80"
+              const title = "Migration"
+              const body = "Include rollback support."
+              const context = baseContext(cwd, {
+                repositoryId: repository.id,
+                issueSource: forgeIssueSource({
+                  tracker: "github",
+                  issueNumber: 80,
+                  url,
+                }),
+                sessionId: fresh ? null : sessionId,
+                resumeAnswer: answer,
+                ...(reason && {
+                  implementRetry: {
+                    reason,
+                    instructionsChanged: scenario === "undelivered",
+                    answerChanged: scenario !== "delivered",
+                    deliveredInput:
+                      scenario === "Issue already received"
+                        ? digest([sessionId, title, body])
+                        : null,
+                    clarification: false,
+                  },
+                }),
+              })
+              yield* seedWorkItem(context.workItemId, repository.id)
+              const started = Date.parse("2026-12-01T12:00:00Z")
+              const updated = scenario === "updated" || reason !== undefined
+              yield* TestClock.setTime(started + (updated ? 2000 : -2000))
+              yield* db.storeIssue({
+                repositoryId: repository.id,
+                issueNumber: 80,
+                title,
+                body,
+                url,
+                state: "OPEN",
+                githubCreatedAt: new Date(),
+                issueAuthor: null,
+                parent: null,
+                parentPosition: null,
+                hasChildren: false,
+                blockedBy: [],
+              })
+              const sql = yield* SqlClient.SqlClient
+              yield* sql.unsafe(
+                `INSERT INTO step_run (
+                   id, work_item_id, step, status, reason_code, reason_message,
+                   queued_at, started_at, finished_at, created_at, updated_at
+                 ) VALUES
+                   ('build', ?, 'implement', 'succeeded', NULL, NULL, ?, ?, ?, ?, ?),
+                   ('question', ?, 'commit', 'succeeded', 'decision_needed', ?, ?, ?, ?, ?, ?)`,
+                [
+                  context.workItemId,
+                  started,
+                  started,
+                  started + 1000,
+                  started,
+                  started + 1000,
+                  context.workItemId,
+                  originalRequest,
+                  started + 3000,
+                  started + 3000,
+                  started + 4000,
+                  started + 3000,
+                  started + 4000,
+                ],
+              )
+              return yield* implement(context)
+            }).pipe(Effect.provide(TestClock.layer())),
+            stubOpencode({
+              startTurn: (input) => {
+                expect(fresh).toBe(true)
+                turns.push(input)
+                return Effect.succeed({
+                  sessionId: "ses_new",
+                  assistantText: "Done.",
+                })
+              },
+              continueTurn: (input) => {
+                expect(fresh).toBe(false)
+                expect(input.sessionId).toBe(sessionId)
+                expect(Boolean(input.onPromptAccepted)).toBe(includeIssue)
+                turns.push(input)
+                return Effect.succeed({ sessionId, assistantText: "Done." })
+              },
+            }),
+          )
+          expect(turns).toHaveLength(1)
+          const prompt = turns[0]?.prompt
+          expect(prompt?.includes(originalRequest)).toBe(
+            scenario !== "delivered",
+          )
+          expect(
+            prompt?.includes(`<resume_answer>${answer}</resume_answer>`),
+          ).toBe(scenario !== "delivered")
+          if (fresh) {
+            expect(prompt).toContain("Write the decision request")
+            expect(prompt).toContain(`\n${marker}\n`)
+          }
+          expect(prompt).toContain(scope)
+          expect(prompt?.includes(note)).toBe(fresh)
+          expect(prompt?.includes("Inspect the current GitHub Issue")).toBe(
+            fresh,
+          )
+          expect(
+            prompt?.includes(
+              "<issue_body>Include rollback support.</issue_body>",
+            ),
+          ).toBe(includeIssue)
+        }),
+    )
+
     it.each([
       {
         name: "an operator reply with its own marker and no intervening idle",
@@ -612,13 +775,22 @@ describe("implement", () => {
             })
           }
           expect(prompts).toHaveLength(1)
-          expect(prompts[0]).toContain(originalRequest)
+          const prompt = prompts[0]
+          expect(prompt).toContain(originalRequest)
+          expect(
+            prompt?.match(/READY_FOR_AGENT_RESULT: DECISION_NEEDED/g),
+          ).toHaveLength(1)
+          expect(prompt).toContain(join(cwd, ".ready-for-agent", "scope.md"))
+          expect(prompt).toContain("verify affected changes")
+          expect(prompt).toContain("fresh review")
+          expect(prompt).toContain("Leave the tracker open")
+          expect(prompt).not.toContain("A previous Implement attempt")
+          expect(prompt).not.toContain("genuine before-shot")
+          expect(prompt).not.toContain("<scope_handoff>")
           if (answer === undefined) {
-            expect(prompts[0]).not.toContain("<resume_answer>")
+            expect(prompt).not.toContain("<resume_answer>")
           } else {
-            expect(prompts[0]).toContain(
-              `<resume_answer>${answer}</resume_answer>`,
-            )
+            expect(prompt).toContain(`<resume_answer>${answer}</resume_answer>`)
           }
         },
       ),
