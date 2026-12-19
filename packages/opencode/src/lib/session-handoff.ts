@@ -5,7 +5,7 @@
  * `GET /auth/connect/{code}` with `Accept: text/html` sets an HttpOnly cookie
  * and redirects to `/`, not the Session. The browser must then open the
  * Session URL on that same origin. The pairing code is minted only when the
- * operator asks to open a Session. It is not a reusable password.
+ * operator asks to connect this browser. It is not a reusable password.
  */
 
 import { openCodeBasicAuthHeaders } from "./owned-server.js"
@@ -15,7 +15,7 @@ import {
 } from "./session-web-url.js"
 
 export const OPENCODE_SESSION_HANDOFF_UNAVAILABLE =
-  "OpenCode is not available for this Session. The window was not opened."
+  "OpenCode is unavailable. Check the server and try Connect to OpenCode again."
 
 export const OPENCODE_SESSION_HANDOFF_SHARED_MISSING =
   "The OpenCode service is not available, so this Session was not opened. Start the OpenCode service, then try again."
@@ -30,6 +30,7 @@ export type OpenCodeHandoffServer = {
   readonly kind: "server"
   readonly baseUrl: string
   readonly headers?: Readonly<Record<string, string>>
+  readonly webRoute?: "query" | "path"
   readonly mode: "owned" | "explicit" | "shared"
 }
 
@@ -134,6 +135,32 @@ export const selectOpenCodeHandoffServer = (input: {
   }
 }
 
+/** OpenCode Web switched from nested paths to ?session= in 2.6.
+ * Ask the selected server: a remote server can differ from the local CLI.
+ */
+export const resolveOpenCodeWebServer = async (
+  selected: OpenCodeHandoffSelection,
+): Promise<OpenCodeHandoffSelection> => {
+  if (selected.kind === "unavailable") return selected
+  try {
+    const response = await fetch(`${selected.baseUrl}/api/info`, {
+      headers: selected.headers,
+      redirect: "error",
+      signal: AbortSignal.timeout(3000),
+    })
+    const info: unknown = response.ok ? await response.json() : null
+    if (isRecord(info) && typeof info.version === "string") {
+      const [major, minor] = info.version.split(".").map(Number)
+      if (major === 2 && minor !== undefined && Number.isInteger(minor)) {
+        return { ...selected, webRoute: minor >= 6 ? "query" : "path" }
+      }
+    }
+  } catch {
+    // Do not expose request details or try another server.
+  }
+  return { kind: "unavailable", message: OPENCODE_SESSION_HANDOFF_UNAVAILABLE }
+}
+
 export const openCodeBasicAuthFromPassword = (
   password: string | undefined,
 ): Readonly<Record<string, string>> | undefined => {
@@ -154,15 +181,13 @@ export const openCodeConnectUrl = (input: {
 }
 
 export const openCodeSessionLaunch = (input: {
+  readonly webRoute?: "query" | "path"
   readonly serverBase: string
   readonly sessionId: string
   readonly code: string
 }): OpenCodeSessionLaunch | null => {
   const connectUrl = openCodeConnectUrl(input)
-  const sessionUrl = openCodeSessionWebUrl({
-    serverBase: input.serverBase,
-    sessionId: input.sessionId,
-  })
+  const sessionUrl = openCodeSessionWebUrl(input)
   if (connectUrl === null || sessionUrl === null) return null
   try {
     if (new URL(connectUrl).origin !== new URL(sessionUrl).origin) return null
@@ -220,6 +245,7 @@ export const requestOpenCodePairingCode = async (input: {
   try {
     const response = await fetchImpl(`${baseUrl}/api/pair`, {
       method: "POST",
+      redirect: "error",
       headers: {
         accept: "application/json",
         ...(input.headers ?? {}),
@@ -267,6 +293,7 @@ export const mintOpenCodeSessionHandoff = async (input: {
   }
   const launch = openCodeSessionLaunch({
     serverBase: input.server.baseUrl,
+    webRoute: input.server.webRoute,
     sessionId,
     code: paired.code,
   })

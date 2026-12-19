@@ -9,7 +9,7 @@ import { useQuery } from "@tanstack/react-query"
 import { useEffect, useId, useRef, useState } from "react"
 import { Banner } from "./banner.js"
 import { createHarnessGraphqlClient } from "./harness-graphql.js"
-import { OpenInOpenCodeButton } from "./open-in-opencode-link.js"
+import { OpenCodeSessionActions } from "./open-in-opencode-link.js"
 import { sessionOpenAction } from "./session-open-action.js"
 import { cx, ui } from "./ui.js"
 
@@ -41,7 +41,7 @@ const sessionQuery = (workItemId: string) => ({
         updatedAt: true,
         diagnostic: true,
         agentTurnTailSupported: true,
-        canOpenInOpenCode: true,
+        openCodeSessionUrl: true,
       },
     })
     return result.session
@@ -123,18 +123,19 @@ export function SessionUsageDialog({
   const session = useQuery({
     ...sessionQuery(workItemId ?? ""),
     enabled,
+    // A Work Item can acquire a different Session between dialog opens.
+    staleTime: 0,
+    refetchOnWindowFocus: false,
   })
-  // Prefer the open-time hint (Pipeline click / history state); fall back to
-  // the session query id so direct `/session/<work-item-id>/telemetry` loads
-  // still show the backend-local Session ID when available (issue #841).
-  const displaySessionId =
-    sessionId !== null && sessionId.length > 0
-      ? sessionId
-      : (session.data?.id ?? null)
+  // Never offer a cached link while resolving the current Session.
+  const currentSession =
+    session.isSuccess && session.fetchStatus === "idle" ? session.data : null
+  const displaySessionId = currentSession?.id ?? sessionId
+  const sessionUrl = currentSession?.openCodeSessionUrl
   const openAction = sessionOpenAction({
-    canOpenInOpenCode: session.data?.canOpenInOpenCode,
+    canOpenInOpenCode: sessionUrl != null,
     sessionId: displaySessionId,
-    agentTurnTailSupported: session.data?.agentTurnTailSupported,
+    agentTurnTailSupported: currentSession?.agentTurnTailSupported,
   })
   const showOpenInOpenCode = openAction.kind === "open-in-opencode"
   const showTailAction = openAction.kind === "tail"
@@ -185,7 +186,7 @@ export function SessionUsageDialog({
         )}
       </div>
       <div className={cx(ui.dialogBody, ui.dialogBodyCompact)}>
-        {!enabled ? null : session.isPending ? (
+        {!enabled ? null : session.isPending || session.isRefetching ? (
           <p className={ui.dialogLoading}>Loading usage…</p>
         ) : session.isError ? (
           <Banner
@@ -307,11 +308,18 @@ export function SessionUsageDialog({
             </tbody>
           </table>
         )}
+        {showOpenInOpenCode ? (
+          <p className="mt-3 text-sm">
+            First time on this server? Connect to OpenCode in this browser
+            profile, then return here and choose Open in OpenCode. Connect again
+            if sign-in fails, cookies expire or the server password changes.
+          </p>
+        ) : null}
         {launchError !== null ? (
           <Banner
             className={ui.bannerCompact}
             tone="alarm"
-            tag="Open"
+            tag="Connect"
             role="alert"
           >
             {launchError}
@@ -332,8 +340,9 @@ export function SessionUsageDialog({
           (showTailAction || showOpenInOpenCode) && "justify-between",
         )}
       >
-        {showOpenInOpenCode && workItemId !== null ? (
-          <OpenInOpenCodeButton
+        {showOpenInOpenCode && sessionUrl && workItemId !== null ? (
+          <OpenCodeSessionActions
+            sessionUrl={sessionUrl}
             workItemId={workItemId}
             className={ui.plateMini}
             onUnavailable={(message) => {

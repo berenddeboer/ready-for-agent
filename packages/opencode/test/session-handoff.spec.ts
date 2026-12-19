@@ -9,6 +9,7 @@ import {
   parseOpenCodePairingCode,
   redactOpenCodeHandoffSecrets,
   requestOpenCodePairingCode,
+  resolveOpenCodeWebServer,
   selectOpenCodeHandoffServer,
 } from "../src/lib/session-handoff.js"
 import { describe, expect, it } from "bun:test"
@@ -89,6 +90,27 @@ describe("selectOpenCodeHandoffServer", () => {
       message: OPENCODE_SESSION_HANDOFF_SHARED_MISSING,
     })
   })
+})
+
+it("falls back without pairing or following redirects when server info is unavailable", async () => {
+  const paths: string[] = []
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      paths.push(new URL(request.url).pathname)
+      return Response.redirect(new URL("/other", request.url))
+    },
+  })
+  try {
+    const selected = selectOpenCodeHandoffServer({
+      connection: { kind: "explicit", baseUrl: server.url.origin },
+    })
+    expect((await resolveOpenCodeWebServer(selected)).kind).toBe("unavailable")
+    expect(paths).toEqual(["/api/info"])
+  } finally {
+    await server.stop(true)
+  }
 })
 
 describe("openCode session launch URLs", () => {

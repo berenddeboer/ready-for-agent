@@ -446,6 +446,10 @@ type Session {
   mint a pairing grant and contains no URL or credential.
   """
   canOpenInOpenCode: Boolean!
+  """
+  Direct session link on the agent’s server, without a pairing grant.
+  """
+  openCodeSessionUrl: String
 }
 
 """
@@ -2010,7 +2014,7 @@ type Mutation {
   unpauseRepository(repositoryId: ID!): Repository!
   """
   Mint a one-time browser connection to this Work Item's OpenCode Session.
-  Called only when the operator clicks Open in OpenCode. Does not run during
+  Called only when the operator clicks Connect to OpenCode. Does not run during
   list or poll queries. The connect URL is a short-lived single-use pairing
   grant, not a reusable password. Unavailable launches return a reason and
   no URL.

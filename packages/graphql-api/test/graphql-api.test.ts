@@ -13780,7 +13780,7 @@ describe("GraphQL API", () => {
   })
 
   test("session reports Open in OpenCode only for a resolvable OpenCode session", async () => {
-    let requested: string | null = null
+    const requested: string[] = []
     let paired = false
     runtime = makeRuntime(
       {},
@@ -13795,10 +13795,10 @@ describe("GraphQL API", () => {
       },
     )
 
-    const opened = await createGraphqlApi(runtime, {
-      canOpenInOpenCode: async ({ sessionId }) => {
-        requested = sessionId
-        return true
+    const api = createGraphqlApi(runtime, {
+      resolveOpenCodeSessionUrl: async ({ sessionId }) => {
+        requested.push(sessionId)
+        return "http://127.0.0.1:1/server/x/session/ses_owned"
       },
       prepareOpenCodeSessionHandoff: async () => {
         paired = true
@@ -13807,10 +13807,25 @@ describe("GraphQL API", () => {
           sessionUrl: "http://127.0.0.1:1/server/x/session/ses_owned",
         }
       },
-    }).fetch(
+    })
+
+    const usage = await api.fetch(
       graphqlRequest({
         query: `query Session($workItemId: ID!) {
-          session(workItemId: $workItemId) { canOpenInOpenCode }
+          session(workItemId: $workItemId) { availability }
+        }`,
+        variables: { workItemId: workItem.id },
+      }),
+    )
+    expect(await usage.json()).toMatchObject({
+      data: { session: { availability: expect.any(String) } },
+    })
+    expect(requested).toEqual([])
+
+    const opened = await api.fetch(
+      graphqlRequest({
+        query: `query Session($workItemId: ID!) {
+          session(workItemId: $workItemId) { canOpenInOpenCode openCodeSessionUrl }
         }`,
         variables: { workItemId: workItem.id },
       }),
@@ -13818,9 +13833,14 @@ describe("GraphQL API", () => {
 
     expect(opened.status).toBe(200)
     expect(await opened.json()).toEqual({
-      data: { session: { canOpenInOpenCode: true } },
+      data: {
+        session: {
+          canOpenInOpenCode: true,
+          openCodeSessionUrl: "http://127.0.0.1:1/server/x/session/ses_owned",
+        },
+      },
     })
-    expect(requested).toBe("ses_owned")
+    expect(requested).toEqual(["ses_owned"])
     expect(paired).toBe(false)
 
     let grokRequested = false
@@ -13838,21 +13858,21 @@ describe("GraphQL API", () => {
       },
     )
     const otherBackend = await createGraphqlApi(runtime, {
-      canOpenInOpenCode: async () => {
+      resolveOpenCodeSessionUrl: async () => {
         grokRequested = true
-        return true
+        return "http://127.0.0.1:1/server/x/session/ses_owned"
       },
     }).fetch(
       graphqlRequest({
         query: `query Session($workItemId: ID!) {
-          session(workItemId: $workItemId) { canOpenInOpenCode }
+          session(workItemId: $workItemId) { canOpenInOpenCode openCodeSessionUrl }
         }`,
         variables: { workItemId: workItem.id },
       }),
     )
     expect(otherBackend.status).toBe(200)
     expect(await otherBackend.json()).toEqual({
-      data: { session: { canOpenInOpenCode: false } },
+      data: { session: { canOpenInOpenCode: false, openCodeSessionUrl: null } },
     })
     expect(grokRequested).toBe(false)
   })
@@ -13871,22 +13891,22 @@ describe("GraphQL API", () => {
       },
     )
     const response = await createGraphqlApi(runtime, {
-      canOpenInOpenCode: async () => false,
+      resolveOpenCodeSessionUrl: async () => null,
     }).fetch(
       graphqlRequest({
         query: `query Session($workItemId: ID!) {
-          session(workItemId: $workItemId) { canOpenInOpenCode }
+          session(workItemId: $workItemId) { canOpenInOpenCode openCodeSessionUrl }
         }`,
         variables: { workItemId: workItem.id },
       }),
     )
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({
-      data: { session: { canOpenInOpenCode: false } },
+      data: { session: { canOpenInOpenCode: false, openCodeSessionUrl: null } },
     })
   })
 
-  test("Open in OpenCode mints a handoff only from the click mutation", async () => {
+  test("Connect to OpenCode mints a handoff only from the click mutation", async () => {
     const password = "reusable-server-password"
     const capability = "http://127.0.0.1:9/mcp/secret"
     let pairCalls = 0
@@ -13903,7 +13923,6 @@ describe("GraphQL API", () => {
       },
     )
     const api = createGraphqlApi(runtime, {
-      canOpenInOpenCode: async () => true,
       prepareOpenCodeSessionHandoff: async ({ sessionId }) => {
         pairCalls += 1
         return {
@@ -13915,7 +13934,7 @@ describe("GraphQL API", () => {
     const listed = await api.fetch(
       graphqlRequest({
         query: `query Session($workItemId: ID!) {
-          session(workItemId: $workItemId) { canOpenInOpenCode }
+          session(workItemId: $workItemId) { canOpenInOpenCode openCodeSessionUrl }
         }`,
         variables: { workItemId: workItem.id },
       }),
