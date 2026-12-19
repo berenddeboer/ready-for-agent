@@ -3,8 +3,10 @@
 ## Decision
 
 Implement, Review, and review repairs share `.ready-for-agent/scope.md` in
-the Work Item worktree. The harness creates an initial handoff and reloads it
-into each substantive turn. The agent reconciles it with the Issue and explicit
+the Work Item worktree. The harness creates an initial handoff. When Implement
+continues the same Session on Retry or after an Issue decision, it directs the
+agent to the current file. Fresh assignments and Review include its contents.
+The agent reconciles it with the Issue and explicit
 operator decisions before acting or delegating, recording requirements,
 amendments, accepted limitations, and deferred work with source references.
 Operator amendments take precedence over conflicting original Issue text;

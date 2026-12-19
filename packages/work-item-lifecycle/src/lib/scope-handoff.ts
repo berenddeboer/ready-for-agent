@@ -8,8 +8,8 @@ import { promptUserContentSection } from "./sanitize-prompt-user-content.js"
 export const scopeHandoffPath = (worktreePath: string): string =>
   join(worktreePath, ".ready-for-agent", "scope.md")
 
-/** Reload on every substantive turn so operator amendments do not become stale. */
-export const loadScopeHandoff = (
+/** Continuations can point the agent at the current file without copying it. */
+export const ensureScopeHandoff = (
   context: LifecycleStepContext,
   worktreePath: string,
 ) =>
@@ -42,7 +42,16 @@ export const loadScopeHandoff = (
         ].join("\n"),
       )
     }
-    const contents = yield* fs.readFileString(path)
+    return path
+  })
+
+export const loadScopeHandoff = (
+  context: LifecycleStepContext,
+  worktreePath: string,
+) =>
+  Effect.gen(function* () {
+    const path = yield* ensureScopeHandoff(context, worktreePath)
+    const contents = yield* (yield* FileSystem.FileSystem).readFileString(path)
     return [
       "## Scope handoff",
       `Durable scope file: ${path}`,

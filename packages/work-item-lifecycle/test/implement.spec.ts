@@ -513,6 +513,97 @@ describe("implement", () => {
     const originalRequest = "Should implementation use the smaller scope?"
     const operatorReply = `Should the operator also update the handbook?\n${marker}`
 
+    it.each(["unchanged", "updated", "missing session"])(
+      "resumes a Commit decision: %s",
+      (scenario) =>
+        withTemp(async (cwd) => {
+          const answer = "Use the smaller scope."
+          const note = "Previously verified: migration is reversible."
+          const scope = join(cwd, ".ready-for-agent", "scope.md")
+          await mkdir(join(cwd, ".ready-for-agent"))
+          await writeFile(scope, note)
+          const fresh = scenario === "missing session"
+          const turns: StartTurnInput[] = []
+          await run(
+            Effect.gen(function* () {
+              const db = yield* DbService
+              const repository = yield* seedRepository(cwd)
+              const url = "https://github.com/acme/widgets/issues/80"
+              const context = baseContext(cwd, {
+                repositoryId: repository.id,
+                issueSource: forgeIssueSource({
+                  tracker: "github",
+                  issueNumber: 80,
+                  url,
+                }),
+                sessionId: fresh ? null : sessionId,
+                resumeAnswer: answer,
+              })
+              yield* seedWorkItem(context.workItemId, repository.id)
+              yield* db.storeIssue({
+                repositoryId: repository.id,
+                issueNumber: 80,
+                title: "Migration",
+                body: "Include rollback support.",
+                url,
+                state: "OPEN",
+                githubCreatedAt: new Date(),
+                issueAuthor: null,
+                parent: null,
+                parentPosition: null,
+                hasChildren: false,
+                blockedBy: [],
+              })
+              const sql = yield* SqlClient.SqlClient
+              yield* sql.unsafe(
+                "UPDATE issue SET updated_at = ? WHERE repository_id = ?",
+                [scenario === "updated" ? 3 : 0, repository.id],
+              )
+              yield* sql.unsafe(
+                `INSERT INTO step_run (
+                   id, work_item_id, step, status, reason_code, reason_message,
+                   queued_at, started_at, finished_at, created_at, updated_at
+                 ) VALUES
+                   ('build', ?, 'implement', 'succeeded', NULL, NULL, 1, 1, 2, 1, 2),
+                   ('question', ?, 'commit', 'succeeded', 'decision_needed', ?, 4, 4, 5, 4, 5)`,
+                [context.workItemId, context.workItemId, originalRequest],
+              )
+              return yield* implement(context)
+            }),
+            stubOpencode({
+              startTurn: (input) => {
+                expect(fresh).toBe(true)
+                turns.push(input)
+                return Effect.succeed({
+                  sessionId: "ses_new",
+                  assistantText: "Done.",
+                })
+              },
+              continueTurn: (input) => {
+                expect(fresh).toBe(false)
+                expect(input.sessionId).toBe(sessionId)
+                turns.push(input)
+                return Effect.succeed({ sessionId, assistantText: "Done." })
+              },
+            }),
+          )
+          expect(turns).toHaveLength(1)
+          const prompt = turns[0]?.prompt
+          expect(prompt).toContain(originalRequest)
+          expect(prompt).toContain(`<resume_answer>${answer}</resume_answer>`)
+          expect(prompt).toContain(scope)
+          expect(prompt?.includes(note)).toBe(fresh)
+          expect(prompt?.includes("Inspect the current GitHub Issue")).toBe(
+            fresh,
+          )
+          expect(
+            prompt?.includes(
+              "<issue_body>Include rollback support.</issue_body>",
+            ),
+          ).toBe(scenario === "updated")
+        }),
+    )
+
     it.each([
       {
         name: "an operator reply with its own marker and no intervening idle",
@@ -612,13 +703,22 @@ describe("implement", () => {
             })
           }
           expect(prompts).toHaveLength(1)
-          expect(prompts[0]).toContain(originalRequest)
+          const prompt = prompts[0]
+          expect(prompt).toContain(originalRequest)
+          expect(
+            prompt?.match(/READY_FOR_AGENT_RESULT: DECISION_NEEDED/g),
+          ).toHaveLength(1)
+          expect(prompt).toContain(join(cwd, ".ready-for-agent", "scope.md"))
+          expect(prompt).toContain("verify affected changes")
+          expect(prompt).toContain("fresh review")
+          expect(prompt).toContain("Leave the tracker open")
+          expect(prompt).not.toContain("A previous Implement attempt")
+          expect(prompt).not.toContain("genuine before-shot")
+          expect(prompt).not.toContain("<scope_handoff>")
           if (answer === undefined) {
-            expect(prompts[0]).not.toContain("<resume_answer>")
+            expect(prompt).not.toContain("<resume_answer>")
           } else {
-            expect(prompts[0]).toContain(
-              `<resume_answer>${answer}</resume_answer>`,
-            )
+            expect(prompt).toContain(`<resume_answer>${answer}</resume_answer>`)
           }
         },
       ),
