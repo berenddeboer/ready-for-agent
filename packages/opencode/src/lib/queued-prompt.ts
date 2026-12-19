@@ -153,7 +153,7 @@ export const reconcileQueuedPrompt = (
           return false
         },
       )
-      if (cancelled) return undefined
+      if (cancelled) return "cancelled_before_delivery" as const
     }
 
     const active = yield* api("read running sessions", (signal) =>

@@ -65,12 +65,15 @@ export class AgentBackend extends Context.Service<
       AgentTurnResult | "missing" | "unsubmitted" | undefined,
       AgentBackendError
     >
-    /** Read-only recovery. No reply means the original prompt can no longer execute. */
+    /** Only a verified cancellation before delivery leaves the queued inputs owed. */
     readonly reconcileQueuedImplementStop?: (
       input: AttachedImplementStop & {
         readonly queuedPromptId: string
         readonly cwd: string
       },
-    ) => Effect.Effect<AgentTurnResult | undefined, AgentBackendError>
+    ) => Effect.Effect<
+      AgentTurnResult | "cancelled_before_delivery" | undefined,
+      AgentBackendError
+    >
   }
 >()("@ready-for-agent/agent-backend/AgentBackend") {}

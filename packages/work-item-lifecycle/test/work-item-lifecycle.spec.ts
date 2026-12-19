@@ -108,7 +108,9 @@ import {
   stubLinearServiceLayer,
 } from "../src/index.js"
 import {
+  digest,
   implementFingerprint,
+  implementInstructions,
   unchangedSinceImplementReply,
 } from "../src/lib/implement-recovery.js"
 import { withOpenCodeHandoffReplay } from "./open-code-handoff-replay.js"
@@ -13844,7 +13846,7 @@ describe("WorkItemLifecycle", () => {
       }
     })
 
-    it.each(["reply", "stopped"] as const)(
+    it.each(["reply", "stopped", "cancelled", "delivered"] as const)(
       "recovers a persisted %s across concurrent Retry and interruption",
       async (outcome) => {
         const dir = await mkdtemp(join(tmpdir(), "rfa-queued-implement-stop-"))
@@ -13855,6 +13857,9 @@ describe("WorkItemLifecycle", () => {
           queuedPromptId: "msg_saved",
         }
         const replacement = { ...target, queuedPromptId: "msg_replacement" }
+        const tracked = outcome === "cancelled" || outcome === "delivered"
+        const answer = "Use the smaller scope."
+        let original = JSON.stringify(target)
         const reply = {
           sessionId: target.sessionId,
           assistantText: "Recovered reply",
@@ -13875,6 +13880,23 @@ describe("WorkItemLifecycle", () => {
               if (track === undefined)
                 return yield* Effect.die("Missing stop tracker")
               if (!recovering) {
+                if (tracked) {
+                  const { title, body } = sampleIssueFields
+                  const attempt = {
+                    instructions: implementInstructions(context, {
+                      title,
+                      body,
+                    }),
+                    answer: digest(context.resumeAnswer),
+                    clarification: false,
+                    continuation: {
+                      instructionsChanged: true,
+                      answerChanged: true,
+                    },
+                  }
+                  context.prepareImplementAttempt?.(() => attempt)
+                  original = JSON.stringify({ ...target, attempt })
+                }
                 yield* track.started(target).pipe(Effect.orDie)
                 return yield* new LifecycleStepFailedError({
                   message: "Original wait failed",
@@ -13888,6 +13910,17 @@ describe("WorkItemLifecycle", () => {
                 outcome === "reply" || submitted > 0 ? reply : undefined,
               )
               if (context.recoveredImplementReply === undefined) {
+                if (tracked) {
+                  expect(context.resumeAnswer).toBe(answer)
+                  expect(context.implementRetry).toMatchObject({
+                    reason:
+                      outcome === "cancelled"
+                        ? "continuation_not_submitted"
+                        : "interrupted",
+                    answerChanged: outcome === "cancelled",
+                    instructionsChanged: outcome === "cancelled",
+                  })
+                }
                 yield* track.started(replacement).pipe(Effect.orDie)
                 submitted += 1
                 track.replyReady?.(replacement)
@@ -13924,7 +13957,11 @@ describe("WorkItemLifecycle", () => {
               return blocked !== null
                 ? Effect.fail(new AgentBackendConfigError({ message: blocked }))
                 : Effect.succeed(
-                    outcome === "reply" || submitted > 0 ? reply : undefined,
+                    outcome === "reply" || submitted > 0
+                      ? reply
+                      : outcome === "cancelled"
+                        ? ("cancelled_before_delivery" as const)
+                        : undefined,
                   )
             }),
         }
@@ -13939,6 +13976,12 @@ describe("WorkItemLifecycle", () => {
               )
               yield* runJob
               yield* runJob
+              if (tracked) {
+                yield* (yield* SqlClient.SqlClient).unsafe(
+                  "UPDATE work_item SET resume_answer = ? WHERE id = ?",
+                  [answer, created.id],
+                )
+              }
               yield* runJob
               return created.id
             }).pipe(Effect.provide(makeRestartTestLayer(steps, dbPath))),
@@ -13953,9 +13996,7 @@ describe("WorkItemLifecycle", () => {
               }>("SELECT pending_implement_stop FROM work_item WHERE id = ?", [
                 id,
               ])
-              expect((yield* pending)[0]?.pending_implement_stop).toBe(
-                JSON.stringify(target),
-              )
+              expect((yield* pending)[0]?.pending_implement_stop).toBe(original)
 
               for (const condition of [
                 "still queued",
@@ -13968,7 +14009,7 @@ describe("WorkItemLifecycle", () => {
                 const item = yield* lifecycle.getWorkItem(id)
                 expect(item.stepRuns.at(-1)?.reasonMessage).toContain(condition)
                 expect((yield* pending)[0]?.pending_implement_stop).toBe(
-                  JSON.stringify(target),
+                  original,
                 )
               }
               blocked = null
@@ -13981,9 +14022,7 @@ describe("WorkItemLifecycle", () => {
               expect(
                 (yield* lifecycle.getWorkItem(id)).stepRuns.at(-1)?.status,
               ).toBe("interrupted")
-              expect((yield* pending)[0]?.pending_implement_stop).toBe(
-                JSON.stringify(target),
-              )
+              expect((yield* pending)[0]?.pending_implement_stop).toBe(original)
               stallCheck = false
 
               const retries = yield* Effect.all(
@@ -14005,9 +14044,9 @@ describe("WorkItemLifecycle", () => {
               yield* lifecycle.interrupt(id)
               yield* Fiber.join(running)
               expect((yield* pending)[0]?.pending_implement_stop).toBe(
-                JSON.stringify(outcome === "stopped" ? replacement : target),
+                outcome === "reply" ? original : JSON.stringify(replacement),
               )
-              expect(submitted).toBe(outcome === "stopped" ? 1 : 0)
+              expect(submitted).toBe(outcome === "reply" ? 0 : 1)
               expect(processed).toBe(0)
 
               interruptRecovery = false

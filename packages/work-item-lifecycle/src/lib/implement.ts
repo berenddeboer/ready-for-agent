@@ -58,8 +58,8 @@ import {
 } from "./implement-errors.js"
 import {
   type ImplementAttempt,
+  type ImplementContinuation,
   type ImplementInputs,
-  type ImplementRetry,
   digest,
   implementInstructions,
   loadImplementIssue,
@@ -365,20 +365,17 @@ const implementTurnSettings = (
   }),
 })
 
-type DecisionResume = NonNullable<
-  Effect.Success<ReturnType<typeof loadOpenDecisionRequest>>
->
-
 const continuationPrompt = (
   context: LifecycleStepContext,
-  continuation: ImplementRetry | DecisionResume,
+  continuation: ImplementContinuation,
   scopePath: string,
   inputs: ImplementInputs,
+  decisionRequest: string | undefined,
 ) => {
   const lines =
-    continuation.reason === "decision"
+    decisionRequest && continuation.answerChanged
       ? [
-          decisionResumePromptSection(continuation.request),
+          decisionResumePromptSection(decisionRequest),
           `Read ${scopePath}, reconcile it with the current Issue and the decision, and update it before working or delegating. Pass the agreed scope to delegates.`,
           "Finish the remaining work and verify affected changes. The harness runs a fresh review before publication.",
         ]
@@ -502,21 +499,25 @@ const runImplementTurn = ({
     const db = yield* DbService
     const existingSessionId = priorSessionId(context)
     const observation = inputs._tag === "ci_repair" ? inputs.observation : ""
+    const openDecision = yield* loadOpenDecisionRequest(context)
+    const decision =
+      purpose === "implement" && inputs._tag === "issue" ? openDecision : null
+    const retry = context.implementRetry
     const {
-      retry,
+      continuation,
       pendingReceipt,
       inputs: pendingInputs,
     } = pendingImplementInputs(
       existingSessionId,
       inputs,
-      context.implementRetry,
+      // Without a checkpoint the retry history starts at the failed Resume.
+      // Include changes from before it, subject to the usual delivery receipt.
+      retry?.reason === "no_turn_checkpoint" && decision?.instructionsChanged
+        ? { ...retry, instructionsChanged: true }
+        : (retry ?? decision ?? undefined),
     )
-    const openDecision = yield* loadOpenDecisionRequest(context)
     const continuing =
       existingSessionId !== null && retry?.reason !== "initial_not_submitted"
-    const continuation =
-      retry ??
-      (purpose === "implement" && inputs._tag === "issue" ? openDecision : null)
     const prompt =
       continuation && continuing
         ? continuationPrompt(
@@ -524,6 +525,7 @@ const runImplementTurn = ({
             continuation,
             yield* ensureScopeHandoff(context, worktreePath),
             pendingInputs,
+            decision?.request,
           )
         : [
             ...(retry && existingSessionId === null

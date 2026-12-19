@@ -469,7 +469,9 @@ export type ActiveAgentBackendShape = {
     input: Parameters<
       NonNullable<AgentBackend["Service"]["reconcileQueuedImplementStop"]>
     >[0],
-  ) => Effect.Effect<AgentTurnResult | undefined, AgentBackendError>
+  ) => ReturnType<
+    NonNullable<AgentBackend["Service"]["reconcileQueuedImplementStop"]>
+  >
   /** Dispatch inspect to the Active adapter for `backendId`. */
   readonly inspectBackend: (
     backendId: AgentBackendId,
