@@ -514,6 +514,33 @@ describe("implement", () => {
     const originalRequest = "Should implementation use the smaller scope?"
     const operatorReply = `Should the operator also update the handbook?\n${marker}`
 
+    it("sends no prompt when the decision history cannot be read", () =>
+      withTemp(async (cwd) => {
+        const turns: StartTurnInput[] = []
+        const dispatch = (input: StartTurnInput) => {
+          turns.push(input)
+          return Effect.succeed({ sessionId, assistantText: "Done." })
+        }
+        const failure = await run(
+          Effect.gen(function* () {
+            const repository = yield* seedRepository(cwd)
+            const context = baseContext(cwd, {
+              repositoryId: repository.id,
+              sessionId,
+              resumeAnswer: "Use the smaller scope.",
+            })
+            yield* seedWorkItem(context.workItemId, repository.id)
+            // Shadow the history table on this isolated SQLite connection.
+            const sql = yield* SqlClient.SqlClient
+            yield* sql.unsafe("CREATE TEMP TABLE step_run (id TEXT)")
+            return yield* implement(context).pipe(Effect.flip)
+          }),
+          stubOpencode({ startTurn: dispatch, continueTurn: dispatch }),
+        )
+        expect(failure.message).toContain("Could not read the decision history")
+        expect(turns).toHaveLength(0)
+      }))
+
     it.each([
       ["unchanged", undefined, false],
       ["updated", undefined, true],

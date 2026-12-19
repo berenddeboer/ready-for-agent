@@ -47,6 +47,7 @@ import {
   parseDecisionNeeded,
   resumeAnswerPromptSections,
 } from "./decision-needed.js"
+import { LifecycleStepFailedError } from "./errors.js"
 import { gitExitCode } from "./git.js"
 import {
   ImplementForgeCredentialError,
@@ -318,7 +319,16 @@ const loadOpenDecisionRequest = (context: LifecycleStepContext) =>
           STEP_RUN_REASON.decisionNeeded,
         ],
       )
-      .pipe(Effect.orElseSucceed(() => []))
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new LifecycleStepFailedError({
+              message:
+                "Could not read the decision history. Retry Implement when the database is available.",
+              cause,
+            }),
+        ),
+      )
     const request = decision?.reason_message?.trim()
     return request
       ? {
