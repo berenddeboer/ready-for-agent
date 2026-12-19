@@ -238,7 +238,7 @@ the fixture vault with repository secret `E2E_KEYMAXXER_MASTER_KEY`.
 | --- | --- | --- |
 | `push` to `main` | required | Fail closed if missing |
 | Same-repo PR | required on live-Forge | Fail closed if missing on `harness-e2e-live-forge`; UI-history and `@no-backend` still run |
-| Fork PR | no (secrets not exposed) | Skip live-Forge e2e only (log + continue); UI-history still runs smoke, vault-free `e2e-no-backend`, and `e2e-ui-history`; quality-gates, pinact, jactionlint, and `opencode-cli-contract` still run |
+| Fork PR | no (secrets not exposed) | Skip live-Forge e2e only (log + continue); UI-history still runs smoke, vault-free `e2e-no-backend`, and `e2e-ui-history`; quality-gates, pinact, Arbitre (`jactionlint`), and `opencode-cli-contract` still run |
 
 Required status checks (after the former monolithic `main` job was split, then
 the PR `harness` e2e job):
