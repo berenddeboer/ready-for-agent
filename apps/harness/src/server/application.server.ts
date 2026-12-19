@@ -46,6 +46,8 @@ import {
   keymaxxerRequiresOwnedOpenCodeServer,
   mintOpenCodeSessionHandoff,
   openCodeBasicAuthFromPassword,
+  openCodeSessionWebUrl,
+  resolveOpenCodeWebServer,
   selectHarnessOpenCodeConnection,
   selectOpenCodeHandoffServer,
   startOwnedOpenCodeServer,
@@ -554,12 +556,22 @@ export const createApplication = async (
       graphqlApi: createGraphqlApi(runtime, {
         agentBackendCwd: toolCwd,
         version: READY_FOR_AGENT_VERSION,
-        canOpenInOpenCode: async () => {
-          const selected = await selectSessionHandoffServer()
+        resolveOpenCodeSessionUrl: async ({ sessionId }) => {
+          const selected = await resolveOpenCodeWebServer(
+            await selectSessionHandoffServer(),
+          )
           return selected.kind === "server"
+            ? openCodeSessionWebUrl({
+                serverBase: selected.baseUrl,
+                webRoute: selected.webRoute,
+                sessionId,
+              })
+            : null
         },
         prepareOpenCodeSessionHandoff: async ({ sessionId }) => {
-          const selected = await selectSessionHandoffServer()
+          const selected = await resolveOpenCodeWebServer(
+            await selectSessionHandoffServer(),
+          )
           const handoff = await mintOpenCodeSessionHandoff({
             server: selected,
             sessionId,

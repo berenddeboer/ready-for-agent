@@ -16,10 +16,11 @@ import {
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
-import { chromium } from "@playwright/test"
+import { type BrowserContext, chromium } from "@playwright/test"
 import {
   mintOpenCodeSessionHandoff,
   openCodeBasicAuthHeaders,
+  resolveOpenCodeWebServer,
   selectOpenCodeHandoffServer,
 } from "@ready-for-agent/opencode"
 import { Database } from "bun:sqlite"
@@ -142,6 +143,16 @@ const createSession = async (
   return id
 }
 
+// OpenCode 2.4 sets a cookie on redirect; 2.6 finishes signing in within
+// OpenCode Web. Wait for the app to load its authenticated session list.
+const signedIn = (context: BrowserContext, origin: string) =>
+  context.waitForEvent("response", (response) => {
+    const url = new URL(response.url())
+    return (
+      url.origin === origin && url.pathname === "/api/session" && response.ok()
+    )
+  })
+
 const redeemInFreshBrowser = async (input: {
   readonly connectUrl: string
   readonly sessionUrl: string
@@ -153,48 +164,22 @@ const redeemInFreshBrowser = async (input: {
   try {
     const context = await browser.newContext()
     const page = await context.newPage()
-    await page.setContent("<button id='go'>go</button>")
-    const popupPromise = page.waitForEvent("popup")
-    await page.evaluate((launch) => {
-      const opened = window.open("about:blank", "_blank")
-      if (opened === null) throw new Error("popup blocked")
-      opened.location.href = launch.connectUrl
-      const started = Date.now()
-      const timer = window.setInterval(() => {
-        let crossOrigin = false
-        try {
-          void opened.location.href
-        } catch {
-          crossOrigin = true
-        }
-        if (crossOrigin && Date.now() - started > 200) {
-          window.clearInterval(timer)
-          opened.location.href = launch.sessionUrl
-        }
-      }, 30)
-    }, input)
-    const popup = await popupPromise
-    await popup.waitForURL(/\/session\//, { timeout: 15_000 })
-    await popup.waitForTimeout(1_200)
-    const text = await popup.evaluate(() => document.body.innerText)
-    const url = popup.url()
+    const ready = signedIn(context, input.targetOrigin)
+    await page.goto(input.connectUrl).catch(() => {
+      throw new Error("Could not open OpenCode sign-in")
+    })
+    await ready
+    await page
+      .getByText(/^(Search sessions|Add project)$/)
+      .first()
+      .waitFor()
+    await page.goto(input.sessionUrl)
+    await page.getByText(input.title, { exact: true }).first().waitFor()
     if (
-      text.includes("Connect to a server") ||
-      text.includes("Paste the pairing")
+      page.url() !== input.sessionUrl ||
+      !page.url().endsWith(input.sessionId)
     ) {
-      throw new Error(
-        `fresh browser landed on the connect screen: ${text.slice(0, 300)}`,
-      )
-    }
-    if (!text.includes(input.title) && !text.includes(input.sessionId)) {
-      throw new Error(
-        `fresh browser did not show the session: ${text.slice(0, 300)}`,
-      )
-    }
-    if (!url.startsWith(input.targetOrigin)) {
-      throw new Error(
-        `fresh browser opened ${url}, expected ${input.targetOrigin}`,
-      )
+      throw new Error("Wrong OpenCode session")
     }
   } finally {
     await browser.close()
@@ -232,7 +217,7 @@ const assertMode = async (input: {
           },
   })
   const handoff = await mintOpenCodeSessionHandoff({
-    server: selected,
+    server: await resolveOpenCodeWebServer(selected),
     sessionId: input.sessionId,
   })
   if (handoff.kind !== "ready") {
@@ -324,6 +309,7 @@ const run = async (): Promise<void> => {
   const target = await startOpenCode("target")
   const decoy = await startOpenCode("decoy")
   const sessionId = await createSession(target, "handoff fixture")
+  const secondId = await createSession(target, "second fixture")
   await createSession(decoy, "decoy session")
   let harness: ChildProcess | undefined
   try {
@@ -391,43 +377,80 @@ exit 0
       const page = await context.newPage()
       await page.goto(`${harnessUrl}/`)
       await page.waitForLoadState("domcontentloaded")
-      const homeText = await page.locator("body").innerText()
-      if (homeText.includes("Open in OpenCode")) {
+      const homeText = await page.locator("body").textContent()
+      if (homeText?.includes("Open in OpenCode")) {
         throw new Error("main page still shows Open in OpenCode")
       }
+      let pairRequests = 0
+      page.on("request", (request) => {
+        if (request.postData()?.includes("openOpenCodeSession")) pairRequests++
+      })
       await page.goto(`${harnessUrl}/session/${WORK_ITEM_ID}/telemetry`)
-      const launch = page.getByRole("button", { name: "Open in OpenCode" })
-      await launch.waitFor({ timeout: 20_000 })
-      const popupPromise = page.waitForEvent("popup")
-      await launch.click()
-      const popup = await popupPromise
-      const deadline = Date.now() + 20_000
-      while (Date.now() < deadline && !popup.url().includes("/session/")) {
-        await popup.waitForTimeout(200)
+      const connect = async () => {
+        const ready = signedIn(context, target.baseUrl)
+        const opened = context.waitForEvent("page")
+        await page.getByRole("button", { name: "Connect to OpenCode" }).click()
+        const signIn = await opened
+        await ready
+        await signIn
+          .getByText(/^(Search sessions|Add project)$/)
+          .first()
+          .waitFor()
+        await signIn.close()
       }
-      const text = await popup.locator("body").innerText()
-      const url = popup.url()
-      if (
-        text.includes("Connect to a server") ||
-        text.includes("Paste the pairing")
-      ) {
-        throw new Error(
-          `production launch landed on the connect screen: ${text.slice(0, 400)}`,
-        )
+      const open = async (
+        id: string,
+        title: string,
+        expectedRequests: number,
+        clearSiteData = false,
+      ) => {
+        const link = page.getByRole("link", { name: "Open in OpenCode" })
+        const expected = await link.getAttribute("href")
+        const key = Buffer.from(target.baseUrl).toString("base64url")
+        if (
+          expected !== `${target.baseUrl}/server/${key}/session/${id}` &&
+          expected !== `${target.baseUrl}/?session=${id}`
+        ) {
+          throw new Error("Wrong session link")
+        }
+        const opened = context.waitForEvent("page")
+        await link.click()
+        const session = await opened
+        await session.getByText(title, { exact: true }).first().waitFor()
+        if (session.url() !== expected || pairRequests !== expectedRequests) {
+          throw new Error(
+            "Session changed or an unexpected pairing was requested",
+          )
+        }
+        // Simulate clearing site data on both cookie and token-based versions.
+        if (clearSiteData) {
+          await session.evaluate(() => localStorage.clear())
+        }
+        await session.close()
       }
-      if (!text.includes("handoff fixture") && !text.includes(sessionId)) {
-        throw new Error(
-          `production launch did not show the session: ${text.slice(0, 400)}`,
-        )
-      }
-      if (!url.startsWith(target.baseUrl)) {
-        throw new Error(
-          `production launch opened ${url}, not ${target.baseUrl}`,
-        )
-      }
-      if (url.includes(new URL(decoy.baseUrl).port)) {
-        throw new Error("production launch opened the decoy server")
-      }
+      await connect()
+      await open(sessionId, "handoff fixture", 1)
+      // Keep this direct entry in history: Close replaces the current entry.
+      await page.evaluate(() =>
+        history.pushState(history.state, "", location.href),
+      )
+      const usage = page.getByRole("dialog")
+      await usage.getByRole("button", { name: "Close" }).click()
+      await page.waitForURL(`${harnessUrl}/`)
+      const db = new Database(dbPath)
+      db.query("UPDATE work_item SET session_id = ? WHERE id = ?").run(
+        secondId,
+        WORK_ITEM_ID,
+      )
+      db.close()
+      // Back reopens the same Work Item without clearing the query cache.
+      await page.goBack()
+      await open(secondId, "second fixture", 1)
+      await page.reload()
+      await open(secondId, "second fixture", 1, true)
+      await context.clearCookies()
+      await connect()
+      await open(secondId, "second fixture", 2)
     } finally {
       await browser.close()
     }

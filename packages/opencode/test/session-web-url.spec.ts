@@ -57,6 +57,16 @@ describe("openCodeSessionWebUrl", () => {
     )
   })
 
+  it("uses the root session query for OpenCode 2.6", () => {
+    expect(
+      openCodeSessionWebUrl({
+        serverBase: EXAMPLE_SERVER,
+        sessionId: "ses a&b",
+        webRoute: "query",
+      }),
+    ).toBe(`${EXAMPLE_SERVER}/?session=ses%20a%26b`)
+  })
+
   it("uses URL-safe base64 without padding", () => {
     const key = encodeOpenCodeServerKey("http://127.0.0.1:1")
     expect(key).not.toMatch(/[+/=]/)
@@ -76,6 +86,13 @@ describe("openCodeSessionWebUrl", () => {
         sessionId: EXAMPLE_SESSION,
       }),
     ).toBeNull()
+    for (const suffix of [
+      "?password=secret",
+      "#secret",
+      "/auth/connect/secret",
+    ]) {
+      expect(normalizeOpenCodeServerBase(EXAMPLE_SERVER + suffix)).toBeNull()
+    }
     expect(normalizeOpenCodeServerBase("ftp://127.0.0.1:49374")).toBeNull()
     expect(
       normalizeOpenCodeServerBase("http://user:secret@127.0.0.1:49374"),

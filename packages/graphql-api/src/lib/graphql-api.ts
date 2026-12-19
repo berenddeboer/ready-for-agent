@@ -777,12 +777,12 @@ export const createGraphqlApi = <R>(
      */
     readonly version?: string
     /**
-     * Whether an OpenCode Session can be opened. Resolves the server only.
+     * Direct OpenCode Session URL on the resolved agent server.
      * Must not mint a pairing grant. Omitted means the action is unavailable.
      */
-    readonly canOpenInOpenCode?: (input: {
+    readonly resolveOpenCodeSessionUrl?: (input: {
       readonly sessionId: string
-    }) => Promise<boolean>
+    }) => Promise<string | null>
     /**
      * Click-time handoff. Mints a single-use pairing grant for the same
      * server the agent uses. Must not be called from list or poll resolvers.
@@ -806,25 +806,22 @@ export const createGraphqlApi = <R>(
   const environment =
     options.environment ?? (process.env as Record<string, string | undefined>)
   const harnessVersion = options.version ?? "0.0.0"
-  const canOpenInOpenCode = options.canOpenInOpenCode
   const prepareOpenCodeSessionHandoff = options.prepareOpenCodeSessionHandoff
-  const canOpenInOpenCodeFor = (
+  const resolveOpenCodeSessionUrl = async (
     backendId: string,
     sessionId: string | null | undefined,
-  ): Promise<boolean> => {
-    if (backendId !== AGENT_BACKEND_IDS.opencode) return Promise.resolve(false)
-    if (
-      sessionId === null ||
-      sessionId === undefined ||
-      sessionId.trim().length === 0
-    ) {
-      return Promise.resolve(false)
+  ): Promise<string | null> => {
+    if (backendId !== AGENT_BACKEND_IDS.opencode || !sessionId?.trim())
+      return null
+    try {
+      return (
+        (await options.resolveOpenCodeSessionUrl?.({
+          sessionId: sessionId.trim(),
+        })) ?? null
+      )
+    } catch {
+      return null
     }
-    if (canOpenInOpenCode === undefined) return Promise.resolve(false)
-    return canOpenInOpenCode({ sessionId: sessionId.trim() }).then(
-      (available) => available === true,
-      () => false,
-    )
   }
   const tokenProvisioning = Effect.runSync(Semaphore.make(1))
 
@@ -1575,17 +1572,23 @@ export const createGraphqlApi = <R>(
                   backendId: workItem.agentBackend,
                   sessionId: workItem.sessionId,
                 })
+                // GraphQL calls only selected fields. Share one lookup per Session.
+                let url: Promise<string | null> | undefined
+                const openCodeSessionUrl = () => {
+                  url ??= resolveOpenCodeSessionUrl(
+                    workItem.agentBackend,
+                    workItem.sessionId,
+                  )
+                  return url
+                }
                 return {
                   ...toGraphqlSession(
                     session,
                     agentTurnTailSupportedFor(workItem.agentBackend),
                   ),
-                  canOpenInOpenCode: yield* Effect.promise(() =>
-                    canOpenInOpenCodeFor(
-                      workItem.agentBackend,
-                      workItem.sessionId,
-                    ),
-                  ),
+                  canOpenInOpenCode: async () =>
+                    (await openCodeSessionUrl()) !== null,
+                  openCodeSessionUrl,
                 }
               }).pipe(Effect.withSpan("graphql-api.session")),
               context,
