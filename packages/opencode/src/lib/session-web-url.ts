@@ -31,7 +31,8 @@ export const encodeOpenCodeServerKey = (serverBase: string): string =>
   Buffer.from(serverBase, "utf8").toString("base64url")
 
 /**
- * `<server-base>/server/<base64url(server-base)>/session/<encoded-session-id>`.
+ * Default to the original V2 path for callers that omit the route.
+ * OpenCode 2.6 uses the session query parameter at the server root.
  * Null when the server base or session id cannot form a browser URL.
  * The result contains no credentials or pairing token.
  */
@@ -43,7 +44,8 @@ export const openCodeSessionWebUrl = (input: {
   const serverBase = normalizeOpenCodeServerBase(input.serverBase)
   const sessionId = input.sessionId.trim()
   if (serverBase === null || sessionId.length === 0) return null
-  if (input.webRoute === "query") {
+  const webRoute = input.webRoute ?? "path"
+  if (webRoute === "query") {
     return `${serverBase}/?session=${encodeURIComponent(sessionId)}`
   }
   const serverKey = encodeOpenCodeServerKey(serverBase)

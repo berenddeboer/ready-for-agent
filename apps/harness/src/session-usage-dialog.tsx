@@ -310,9 +310,11 @@ export function SessionUsageDialog({
         )}
         {showOpenInOpenCode ? (
           <p className="mt-3 text-sm">
-            First time on this server? Connect to OpenCode in this browser
-            profile, then return here and choose Open in OpenCode. Connect again
-            if sign-in fails, cookies expire or the server password changes.
+            First time using this server in this browser profile? Choose Connect
+            to OpenCode. A new tab opens the OpenCode home page after sign-in.
+            Return here and choose Open in OpenCode to view this session.
+            Connect again if sign-in fails, cookies expire or the server
+            password changes.
           </p>
         ) : null}
         {launchError !== null ? (
