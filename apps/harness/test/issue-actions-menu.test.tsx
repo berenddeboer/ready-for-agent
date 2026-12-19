@@ -1,10 +1,22 @@
+import {
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+  isCancelledError,
+} from "@tanstack/react-query"
 import { Window } from "happy-dom"
 import type { ReactNode } from "react"
 import { flushSync } from "react-dom"
 import { createRoot } from "react-dom/client"
 import { renderToStaticMarkup } from "react-dom/server"
+import {
+  RepositoryIssueRow,
+  kanbanStatusQuery,
+  repositoriesQuery,
+  workItemsQuery,
+} from "../src/home-page-content.js"
 import { IssueActionsMenu } from "../src/issue-actions-menu.js"
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, spyOn, test } from "bun:test"
 
 const INSTALLED_GLOBAL_KEYS = [
   "window",
@@ -149,6 +161,163 @@ describe("IssueActionsMenu interaction", () => {
       throw new Error("missing event target")
     }
     fireEvent(target, type)
+  }
+
+  for (const action of ["implementNow", "queue"] as const) {
+    for (const succeeds of [true, false]) {
+      test(`${action} ${succeeds ? "refreshes Pipeline on remount" : "failure keeps Pipeline fresh"}`, async () => {
+        const client = new QueryClient({
+          defaultOptions: { queries: { staleTime: 30_000, retry: false } },
+        })
+        const repositoryId = "repo-1"
+        const workItem = { id: "wi-1", repositoryId }
+        const boards = [
+          kanbanStatusQuery(null),
+          kanbanStatusQuery(repositoryId),
+        ]
+        const repositoryData = {
+          id: repositoryId,
+          forge: "github",
+          ciGate: { status: "OPEN" },
+        }
+        const lane = {
+          id: "ATTENTION",
+          label: "Attention",
+          count: 1,
+          workItems: [{ workItem }],
+        }
+        const fetchSpy = spyOn(globalThis, "fetch")
+          .mockResolvedValueOnce(
+            Response.json({
+              data: {
+                repositories: [repositoryData],
+                repositoryCredentials: [{ repositoryId }],
+              },
+            }),
+          )
+          .mockResolvedValueOnce(
+            Response.json(
+              succeeds
+                ? { data: { [action]: workItem } }
+                : { errors: [{ message: "Rejected" }] },
+            ),
+          )
+        for (const board of boards) {
+          const repository = board.queryKey[1] === null ? null : repositoryData
+          fetchSpy.mockResolvedValueOnce(
+            Response.json({
+              data: { kanbanStatus: { repository, lanes: [lane] } },
+            }),
+          )
+        }
+        try {
+          const [repository] = await repositoriesQuery.queryFn()
+          if (!repository) throw new Error("Missing test repository")
+          // Leave All Sources during its first load, before live updates mount.
+          // The repository board already has a fresh, settled snapshot.
+          const pending = Promise.withResolvers<{
+            repositoryId: null
+            lanes: []
+          }>()
+          const earlierRequest = client
+            .fetchQuery({
+              ...kanbanStatusQuery(null),
+              queryFn: () => pending.promise,
+            })
+            .catch((error: unknown) => {
+              if (!isCancelledError(error)) throw error
+            })
+          const initial = new QueryObserver(client, {
+            ...kanbanStatusQuery(repositoryId),
+            initialData: { repositoryId, lanes: [] },
+          })
+          const leaveBoard = initial.subscribe(() => {})
+          leaveBoard()
+          const node = render(
+            <QueryClientProvider client={client}>
+              <RepositoryIssueRow
+                repository={repository}
+                issue={{
+                  id: "issue-1",
+                  repositoryId,
+                  issueNumber: 1,
+                  issueTracker: "github",
+                  nativeId: "1",
+                  displayId: "1",
+                  title: "Test",
+                  url: "",
+                  state: "OPEN",
+                  issueAuthor: null,
+                  parent: null,
+                  hasChildren: false,
+                  blockedBy:
+                    action === "queue"
+                      ? [
+                          {
+                            issueNumber: 2,
+                            issueUrl: "/2",
+                            nativeId: "2",
+                            displayId: "2",
+                          },
+                        ]
+                      : [],
+                }}
+                workItems={[]}
+                workItemsLoading={false}
+                onOpenSession={() => undefined}
+              />
+            </QueryClientProvider>,
+          )
+          const settled = new Promise<string>((resolve) => {
+            client.getMutationCache().subscribe((event) => {
+              if (
+                event.type === "updated" &&
+                ["success", "error"].includes(event.action.type)
+              ) {
+                resolve(event.action.type)
+              }
+            })
+          })
+          flushSync(() =>
+            fire(node.querySelector("button[aria-haspopup='menu']"), "click"),
+          )
+          fire(node.querySelector("[role='menuitem']"), "click")
+          expect(await settled).toBe(succeeds ? "success" : "error")
+          expect(
+            client.getQueryData(workItemsQuery(repositoryId).queryKey),
+          ).toEqual(succeeds ? [workItem] : undefined)
+          pending.resolve({ repositoryId: null, lanes: [] })
+          await earlierRequest
+          expect(fetchSpy).toHaveBeenCalledTimes(2)
+          expect(fetchSpy.mock.calls[1]?.[1]?.body).toContain(action)
+          for (const board of boards) {
+            expect(client.getQueryState(board.queryKey)?.isInvalidated).toBe(
+              succeeds,
+            )
+            const observer = new QueryObserver(client, board)
+            const settledBoard = Promise.withResolvers<void>()
+            const unsubscribe = observer.subscribe((result) => {
+              if (!result.isFetching) settledBoard.resolve()
+            })
+            try {
+              expect(observer.getCurrentResult().isFetching).toBe(succeeds)
+              if (succeeds) {
+                await settledBoard.promise
+                expect(observer.getCurrentResult().data?.lanes).toMatchObject([
+                  { id: "attention", workItems: [workItem] },
+                ])
+              }
+            } finally {
+              unsubscribe()
+            }
+          }
+          expect(fetchSpy).toHaveBeenCalledTimes(succeeds ? 4 : 2)
+        } finally {
+          fetchSpy.mockRestore()
+          client.clear()
+        }
+      })
+    }
   }
 
   test("opens Implement now, Implement with..., Implement locally in that order", () => {
