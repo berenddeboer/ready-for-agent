@@ -1,5 +1,5 @@
 /**
- * Real OpenCode 2.0.32 pairing contract. Isolated servers only: private
+ * Real OpenCode V2 pairing contract. Isolated servers only: private
  * XDG dirs, `opencode serve` without `--service`, so the operator's shared
  * service and registration are not touched.
  */
@@ -128,7 +128,7 @@ const createSession = async (input: {
 }
 
 describe("OpenCode session handoff against an isolated V2 server", () => {
-  it("pairs the selected server and the cookie reaches that session, not a decoy", async () => {
+  it("pairs the selected server and authenticates that session, not a decoy", async () => {
     const target = await startServer({
       label: "target",
       password: passwordFor(),
@@ -173,27 +173,58 @@ describe("OpenCode session handoff against an isolated V2 server", () => {
         })
         expect(handoff.kind).toBe("ready")
         if (handoff.kind !== "ready") return
-        expect(handoff.launch.connectUrl.startsWith(target.baseUrl)).toBe(true)
+        const connect = new URL(handoff.launch.connectUrl)
+        expect(connect.origin).toBe(target.baseUrl)
         expect(handoff.launch.sessionUrl).toBe(
           openCodeSessionWebUrl({ serverBase: target.baseUrl, sessionId }),
         )
-        expect(handoff.launch.connectUrl).not.toContain(target.password)
-        expect(JSON.stringify(handoff)).not.toContain(decoy.password)
+        expect(handoff.launch.connectUrl.includes(target.password)).toBe(false)
+        expect(JSON.stringify(handoff).includes(decoy.password)).toBe(false)
 
-        const redeemed = await originalFetch(handoff.launch.connectUrl, {
+        const sessionUrl = `${target.baseUrl}/api/session/${sessionId}`
+        const unauthenticated = await originalFetch(sessionUrl, {
+          redirect: "manual",
+        })
+        expect(unauthenticated.status).toBe(401)
+        const navigation = await originalFetch(connect, {
           headers: { accept: "text/html" },
           redirect: "manual",
         })
-        expect(redeemed.status).toBe(302)
-        expect(redeemed.headers.get("location")).toBe("/")
-        const cookie = redeemed.headers.get("set-cookie") ?? ""
-        expect(cookie).toContain("opencode_session_")
-        expect(cookie.toLowerCase()).toContain("httponly")
-        const cookiePair = cookie.split(";", 1)[0] ?? ""
-        const session = await originalFetch(
-          `${target.baseUrl}/api/session/${sessionId}`,
-          { headers: { cookie: cookiePair } },
-        )
+        expect(navigation.status).toBe(302)
+        const location = navigation.headers.get("location")
+        let headers: HeadersInit
+        if (location === "/") {
+          // 2.4.6 redeems the code during the browser navigation.
+          const cookie = navigation.headers.get("set-cookie") ?? ""
+          expect(cookie.startsWith("opencode_session_")).toBe(true)
+          expect(cookie.toLowerCase().includes("httponly")).toBe(true)
+          headers = { cookie: cookie.split(";", 1)[0] ?? "" }
+        } else {
+          // 2.6.4 forwards the same code to OpenCode Web for JSON redemption.
+          // Compare booleans to keep pairing codes out of failure messages.
+          const code = connect.pathname.split("/").at(-1)
+          expect(location === `/#pair=${code}`).toBe(true)
+          expect(navigation.headers.has("set-cookie")).toBe(false)
+          const redeemed = await originalFetch(connect, {
+            headers: { accept: "application/json" },
+            redirect: "manual",
+          })
+          expect(redeemed.status).toBe(200)
+          const data: unknown = await redeemed.json()
+          if (
+            !data ||
+            typeof data !== "object" ||
+            !("token" in data) ||
+            typeof data.token !== "string" ||
+            !data.token
+          )
+            throw new Error("OpenCode did not return a pairing token")
+          headers = openCodeBasicAuthHeaders(data.token)
+        }
+        const session = await originalFetch(sessionUrl, {
+          headers,
+          redirect: "manual",
+        })
         expect(session.status).toBe(200)
         const sessionBody = (await session.json()) as {
           data?: { id?: string; title?: string }
@@ -201,8 +232,10 @@ describe("OpenCode session handoff against an isolated V2 server", () => {
         expect(sessionBody.data?.id).toBe(sessionId)
         expect(sessionBody.data?.title).toBe("handoff fixture")
 
-        const reused = await originalFetch(handoff.launch.connectUrl, {
-          headers: { accept: "text/html" },
+        const reused = await originalFetch(connect, {
+          headers: {
+            accept: location === "/" ? "text/html" : "application/json",
+          },
           redirect: "manual",
         })
         expect(reused.status).toBe(401)
