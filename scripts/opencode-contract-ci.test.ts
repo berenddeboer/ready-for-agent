@@ -50,6 +50,9 @@ describe("OpenCode contract CI wiring", () => {
 
   it("requires the same unskipped job on PR and main, without secrets", () => {
     for (const workflow of [pr, cicd]) {
+      expect(jobBody(workflow, "jactionlint")).toContain(
+        "run: arbitre --format github",
+      )
       const job = jobBody(workflow, "opencode-cli-contract")
       expect(job).toContain("install-opencode-v2.sh baseline")
       expect(job).toContain("bunx nx run opencode:cli-contract --skip-nx-cache")

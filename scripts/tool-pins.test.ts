@@ -47,13 +47,13 @@ describe("contributor environment pins", () => {
   const miseToml = readWorkspace("mise.toml")
   const hkPkl = readWorkspace("hk.pkl")
 
-  it("declares concrete Bun, hk, Usage, and jactionlint pins in mise.toml without machine-global bootstrap packages", () => {
+  it("declares concrete Bun, hk, Usage, and arbitre pins in mise.toml without machine-global bootstrap packages", () => {
     const bunVersion = quotedAssignment(miseToml, "bun")
     expect(bunVersion).toMatch(/^\d+\.\d+\.\d+$/)
     expect(quotedAssignment(miseToml, "min_version")).toBe("2026.7.0")
     expect(quotedAssignment(miseToml, "hk")).toMatch(/^\d+\.\d+\.\d+$/)
     expect(quotedAssignment(miseToml, "usage")).toBe("5.1.0")
-    expect(quotedAssignment(miseToml, "jactionlint")).toBe("2.2.0")
+    expect(quotedAssignment(miseToml, "arbitre")).toBe("3.1.0")
     expect(miseToml).not.toContain("[bootstrap.packages]")
   })
 
@@ -150,9 +150,9 @@ describe("contributor environment pins", () => {
     )
   })
 
-  it("installs the mise.toml jactionlint pin in PR and main workflows", () => {
-    const jactionlintVersion = quotedAssignment(miseToml, "jactionlint")
-    expect(jactionlintVersion).toBe("2.2.0")
+  it("installs the mise.toml arbitre pin in PR and main workflows", () => {
+    const arbitreVersion = quotedAssignment(miseToml, "arbitre")
+    expect(arbitreVersion).toBe("3.1.0")
 
     const workflowFiles = [
       ".github/workflows/pr.yml",
@@ -160,24 +160,27 @@ describe("contributor environment pins", () => {
     ] as const
     for (const relativePath of workflowFiles) {
       const contents = readWorkspace(relativePath)
+      expect(contents, relativePath).toContain("name: Install pinned arbitre")
       expect(contents, relativePath).toContain(
-        "name: Install pinned jactionlint",
+        'sed -n \'s/^arbitre = "\\([^"]*\\)"/\\1/p\' mise.toml',
       )
       expect(contents, relativePath).toContain(
-        'sed -n \'s/^jactionlint = "\\([^"]*\\)"/\\1/p\' mise.toml',
+        "gh release download --repo jdx/arbitre",
       )
       expect(contents, relativePath).toContain(
-        "gh release download --repo jdx/jactionlint",
+        `archive="arbitre_\${VERSION}_linux_amd64.tar.gz"`,
+      )
+      expect(contents, relativePath).toContain(
+        `checksums="arbitre_\${VERSION}_checksums.txt"`,
       )
       expect(contents, relativePath).toContain(
         "sha256sum --check --ignore-missing",
       )
       expect(contents, relativePath).toContain(
-        "gh attestation verify --repo jdx/jactionlint",
+        "gh attestation verify --repo jdx/arbitre",
       )
-      expect(contents, relativePath).toContain("jactionlint --format github")
-      expect(contents, relativePath).not.toMatch(/jactionlint@latest/i)
-      expect(contents, relativePath).not.toMatch(/VERSION=2\.2\.0/)
+      expect(contents, relativePath).toContain("arbitre --format github")
+      expect(contents, relativePath).not.toMatch(/arbitre@latest/i)
       expect(contents, relativePath).toContain(
         "name: Verify GitHub Action pins",
       )
@@ -187,9 +190,10 @@ describe("contributor environment pins", () => {
       const job = contents.slice(jobStart)
       const nextJob = job.indexOf("\n  quality-gates:")
       expect(nextJob, relativePath).toBeGreaterThan(0)
-      const jactionlintJob = job.slice(0, nextJob)
-      expect(jactionlintJob, relativePath).not.toContain("nx affected")
-      expect(jactionlintJob, relativePath).not.toContain("paths:")
+      const arbitreJob = job.slice(0, nextJob)
+      expect(arbitreJob, relativePath).not.toMatch(/\bVERSION=["']?\d/)
+      expect(arbitreJob, relativePath).not.toContain("nx affected")
+      expect(arbitreJob, relativePath).not.toContain("paths:")
     }
 
     const pr = readWorkspace(".github/workflows/pr.yml")

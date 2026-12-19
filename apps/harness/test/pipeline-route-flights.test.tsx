@@ -7,6 +7,7 @@
 import { Window } from "happy-dom"
 import {
   type ReactElement,
+  act,
   createElement,
   useLayoutEffect,
   useState,
@@ -20,7 +21,7 @@ import {
   presentLaneColumnItems,
   trueLaneCounts,
 } from "../src/pipeline-route-transition.js"
-import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { describe, expect, test } from "bun:test"
 
 type LaneItem = { readonly id: string }
 
@@ -160,9 +161,7 @@ function installDom(args?: { readonly reducedMotion?: boolean }): InstalledDom {
     }
   })
   setGlobal("MutationObserver", happyWindow.MutationObserver)
-  // Intentionally false: we use flushSync (not act) so layout effects run while
-  // passive effects stay pending — the seam that catches a useEffect regression.
-  setGlobal("IS_REACT_ACT_ENVIRONMENT", false)
+  setGlobal("IS_REACT_ACT_ENVIRONMENT", true)
 
   let disposed = false
   return {
@@ -283,36 +282,36 @@ function Harness({
 }
 
 describe("usePipelineRouteFlights first paint", () => {
-  let installed: InstalledDom
-  let root: Root | null = null
-  let container: HTMLElement
-
-  /** Unmount React then let its scheduler drain while happy-dom window still exists. */
-  async function tearDownRoot(): Promise<void> {
-    if (root !== null) {
-      flushSync(() => {
-        root?.unmount()
-      })
-      root = null
-    }
-    // React may schedule a NormalPriority callback that reads `window.event`.
-    await new Promise<void>((resolve) => {
-      setTimeout(resolve, 0)
+  // Assert immediately after flushSync, inside act. React then drains queued
+  // callbacks while window still exists, even when its scheduler is delayed.
+  function firstPaintTest(
+    name: string,
+    options: { readonly reducedMotion?: boolean },
+    check: (root: Root, container: HTMLElement) => void,
+  ) {
+    test(name, async () => {
+      const installed = installDom(options)
+      const container = mountRootContainer(installed.window)
+      const root = createRoot(container)
+      try {
+        await act(() => check(root, container))
+      } finally {
+        try {
+          await act(() => root.unmount())
+        } finally {
+          installed.dispose()
+        }
+      }
     })
   }
 
-  beforeEach(() => {
-    installed = installDom()
-    container = mountRootContainer(installed.window)
-    root = createRoot(container)
-  })
+  firstPaintTest(
+    "first paint after lane change keeps departing ticket and withholds destination",
+    {},
+    checkFirstPaint,
+  )
 
-  afterEach(async () => {
-    await tearDownRoot()
-    installed.dispose()
-  })
-
-  test("first paint after lane change keeps departing ticket and withholds destination", () => {
+  function checkFirstPaint(root: Root, container: HTMLElement) {
     // Holder overwrites each layout pass; after flushSync it is the paint frame.
     const frame: FrameHolder = { current: null }
     const controlRef: {
@@ -325,7 +324,7 @@ describe("usePipelineRouteFlights first paint", () => {
     buildOnly.set("build", [{ id: "job-1" }, { id: "job-2" }])
 
     flushSync(() => {
-      root?.render(
+      root.render(
         createElement(Harness, {
           initial: buildOnly,
           onFrame: (next) => {
@@ -391,16 +390,15 @@ describe("usePipelineRouteFlights first paint", () => {
         .querySelector("[data-flight-phase]")
         ?.getAttribute("data-flight-phase"),
     ).toBe("eject")
-  })
+  }
 
-  test("reduced motion snaps to destination without a route flight", async () => {
-    // Re-install with reduced motion before mounting React.
-    await tearDownRoot()
-    installed.dispose()
-    installed = installDom({ reducedMotion: true })
-    container = mountRootContainer(installed.window)
-    root = createRoot(container)
+  firstPaintTest(
+    "reduced motion snaps to destination without a route flight",
+    { reducedMotion: true },
+    checkReducedMotion,
+  )
 
+  function checkReducedMotion(root: Root) {
     const frame: FrameHolder = { current: null }
     const controlRef: {
       current: null | {
@@ -412,7 +410,7 @@ describe("usePipelineRouteFlights first paint", () => {
     buildOnly.set("build", [{ id: "job-1" }])
 
     flushSync(() => {
-      root?.render(
+      root.render(
         createElement(Harness, {
           initial: buildOnly,
           onFrame: (next) => {
@@ -439,5 +437,5 @@ describe("usePipelineRouteFlights first paint", () => {
     ])
     expect(firstPaint?.displayCounts.build).toBe(0)
     expect(firstPaint?.displayCounts.review).toBe(1)
-  })
+  }
 })

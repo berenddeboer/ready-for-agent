@@ -32,7 +32,7 @@ Code to read both files.
 ## Install with mise
 
 [mise](https://mise.jdx.dev/) 2026.7.0 or later installs the pinned Bun, hk,
-Usage (5.1.0), and jactionlint (2.2.0) versions, then workspace dependencies
+Usage (5.1.0), and Arbitre (3.1.0) versions, then workspace dependencies
 (which apply the existing Git hooks).
 
 ```bash
@@ -53,7 +53,7 @@ mise run setup-e2e
 
 Install the Bun version pinned in [`mise.toml`](mise.toml) from
 [bun.sh](https://bun.sh/). Operator CLI contract checks also need Usage
-`5.1.0` on `PATH`. Workflow checks need jactionlint `2.2.0` on `PATH`
+`5.1.0` on `PATH`. Workflow checks need Arbitre `3.1.0` on `PATH`
 (the version pinned in `mise.toml`). Then:
 
 ```bash
@@ -98,23 +98,24 @@ publication and validation policy.
 
 ## GitHub Actions workflow check
 
-[jactionlint](https://github.com/jdx/jactionlint) `2.2.0`, the version pinned
+[Arbitre](https://github.com/jdx/arbitre) `3.1.0`, the version pinned
 in [`mise.toml`](mise.toml), checks `.github/workflows/`, local composite
 actions under `.github/actions/`, and `.github/dependabot.yml` with the
-default profile. Pull-request and main-branch CI download that same release,
+default profile. The required check keeps the name `jactionlint`.
+Pull-request and main-branch CI download that same release,
 verify its checksum and GitHub artifact attestation, and run:
 
 ```bash
-jactionlint --format github
+arbitre --format github
 ```
 
-After `mise install`, run that same command locally. `jactionlint` without
+After `mise install`, run that same command locally. `arbitre` without
 `--format github` reports the same findings as text. Ubuntu runners include
-`shellcheck`, which jactionlint uses for `run:` scripts; install shellcheck
+`shellcheck`, which Arbitre uses for `run:` scripts; install shellcheck
 locally to see those script findings too.
 
 Intentional exceptions are listed with their reasons in
-[`.github/jactionlint.yaml`](.github/jactionlint.yaml). Pinact remains a
+[`.github/arbitre.yaml`](.github/arbitre.yaml). Pinact remains a
 separate check.
 
 ## Operator CLI Usage contract

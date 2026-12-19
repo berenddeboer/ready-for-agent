@@ -38,7 +38,7 @@ jobs:
           # Built-in GITHUB_TOKEN only; pinact uses it for release/tag lookups.
           github_token: ${{ github.token }}
 
-  # Default-profile jactionlint for every workflow and local composite action.
+  # Default-profile Arbitre for every workflow and local composite action.
   # Not an Nx affected target: workflow-only and action-only changes still run.
   jactionlint:
     runs-on: ubuntu-latest
@@ -52,17 +52,17 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Install pinned jactionlint
+      - name: Install pinned arbitre
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          VERSION="$(sed -n 's/^jactionlint = "\([^"]*\)"/\1/p' mise.toml)"
+          VERSION="$(sed -n 's/^arbitre = "\([^"]*\)"/\1/p' mise.toml)"
           test -n "${VERSION}"
           tmp="$(mktemp -d)"
-          archive="jactionlint_${VERSION}_linux_amd64.tar.gz"
-          checksums="jactionlint_${VERSION}_checksums.txt"
-          gh release download --repo jdx/jactionlint --dir "${tmp}" \
+          archive="arbitre_${VERSION}_linux_amd64.tar.gz"
+          checksums="arbitre_${VERSION}_checksums.txt"
+          gh release download --repo jdx/arbitre --dir "${tmp}" \
             --pattern "${archive}" \
             --pattern "${checksums}" \
             "v${VERSION}"
@@ -70,14 +70,14 @@ jobs:
             cd "${tmp}"
             sha256sum --check --ignore-missing "${checksums}"
           )
-          gh attestation verify --repo jdx/jactionlint "${tmp}/${archive}"
-          tar -xzf "${tmp}/${archive}" -C "${tmp}" jactionlint
-          sudo install -m 0755 "${tmp}/jactionlint" /usr/local/bin/jactionlint
-          jactionlint --version
-          jactionlint --version | grep -F "${VERSION}"
+          gh attestation verify --repo jdx/arbitre "${tmp}/${archive}"
+          tar -xzf "${tmp}/${archive}" -C "${tmp}" arbitre
+          sudo install -m 0755 "${tmp}/arbitre" /usr/local/bin/arbitre
+          arbitre --version
+          arbitre --version | grep -F "${VERSION}"
 
       - name: Lint GitHub Actions workflows
-        run: jactionlint --format github
+        run: arbitre --format github
 
   # Quality gates + cheap harness slow-test (SSE idle-timeout). Parallel with
   # `harness` (smoke + live e2e); no artifact handoff between the two.
