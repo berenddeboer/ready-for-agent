@@ -181,7 +181,6 @@ describe("contributor environment pins", () => {
       )
       expect(contents, relativePath).toContain("arbitre --format github")
       expect(contents, relativePath).not.toMatch(/arbitre@latest/i)
-      expect(contents, relativePath).not.toMatch(/VERSION=3\.1\.0/)
       expect(contents, relativePath).toContain(
         "name: Verify GitHub Action pins",
       )
@@ -192,6 +191,7 @@ describe("contributor environment pins", () => {
       const nextJob = job.indexOf("\n  quality-gates:")
       expect(nextJob, relativePath).toBeGreaterThan(0)
       const arbitreJob = job.slice(0, nextJob)
+      expect(arbitreJob, relativePath).not.toMatch(/\bVERSION=["']?\d/)
       expect(arbitreJob, relativePath).not.toContain("nx affected")
       expect(arbitreJob, relativePath).not.toContain("paths:")
     }
