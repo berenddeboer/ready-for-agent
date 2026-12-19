@@ -3720,6 +3720,15 @@ function RepositoryIssues({
   )
 }
 
+function invalidatePipelineAfterStart(
+  queryClient: ReturnType<typeof useQueryClient>,
+) {
+  const boards = { queryKey: kanbanStatusQueryKeyPrefix }
+  // A pre-action response could otherwise mark an inactive board fresh again.
+  void queryClient.cancelQueries(boards)
+  void queryClient.invalidateQueries(boards)
+}
+
 function ParentIssueGroup({
   parent,
   childIssues,
@@ -3748,6 +3757,7 @@ function ParentIssueGroup({
       workItemsLoading,
     })
   const applyCoveredWorkItems = (covered: readonly WorkItem[]) => {
+    invalidatePipelineAfterStart(queryClient)
     const byId = new Map(covered.map((item) => [item.id, item]))
     for (const [queryKey] of queryClient.getQueriesData<readonly WorkItem[]>({
       queryKey: ["work-items", parent.repositoryId],
@@ -3942,7 +3952,7 @@ function ParentIssueGroup({
   )
 }
 
-function RepositoryIssueRow({
+export function RepositoryIssueRow({
   issue,
   repository,
   workItems,
@@ -3978,6 +3988,7 @@ function RepositoryIssueRow({
       ...(current ?? []),
       workItem,
     ])
+    invalidatePipelineAfterStart(queryClient)
   }
   const implementNow = useMutation({
     mutationFn: async () => {
