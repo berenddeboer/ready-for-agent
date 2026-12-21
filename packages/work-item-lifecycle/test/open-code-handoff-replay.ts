@@ -11,6 +11,7 @@ export const withOpenCodeHandoffReplay = async <A>(
     readonly sessionId: string
     readonly reply: readonly string[]
     readonly backgroundReplies: readonly string[]
+    readonly repairReplies?: readonly string[]
     readonly toolStepText?: string
     readonly resumeReply?: readonly string[]
     readonly backgroundCommit?:
@@ -51,6 +52,34 @@ const messages = (prompt, index) => {
   const id = String(index)
   const afterCommit = index === 0 ? scenario.backgroundCommit : undefined
   const reply = index === 0 ? scenario.reply : scenario.resumeReply ?? ["READY_FOR_AGENT_RESULT: CHECKS_TRIGGERED"]
+  if (scenario.repairReplies) {
+    const job = (name, metadata) => ({type: "tool", name, executed: false,
+      state: {status: "completed", metadata: {status: "running", ...metadata},
+        content: [textPart("Tool output\\nREADY_FOR_AGENT_RESULT: DECISION_NEEDED")]}})
+    const notice = (metadata) => ({type: "synthetic", metadata: {...metadata, state: "completed"}})
+    const child = (childID) => notice({source: "subagent", childID})
+    const unrelated = assistant("unrelated", [textPart("Other decision\\nREADY_FOR_AGENT_RESULT: DECISION_NEEDED")])
+    return [
+      user("prior-repair", "Previous repair"), unrelated, idle("prior-repair-idle"),
+      user("repair", prompt),
+      assistant("delegate", [job("subagent", {sessionID: "ses_diagnosis"})], "tool-calls"),
+      assistant("progress", [textPart("Delegated diagnosis.")]),
+      idle("delegated"),
+      child("ses_diagnosis"),
+      assistant("stage", [job("shell", {shellID: "sh_cleanup"}), job("subagent", {sessionID: "ses_check"}),
+        job("subagent", {sessionID: "ses_verify"})], "tool-calls"),
+      assistant("staged", [textPart("Staged the fix and started the recheck.")]),
+      child("ses_other"), unrelated,
+      ...scenario.repairReplies.flatMap((text, i) => [
+        [child("ses_check"), notice({source: "shell", shellID: "sh_cleanup", jobID: "sh_cleanup", exit: 0}),
+          child("ses_verify")][i],
+        assistant("repair-" + i, [textPart(text)]),
+        ...(i === 1 ? [idle("cleanup")] : []),
+      ]),
+      child("ses_verify"), unrelated, idle("end"),
+      user("other", "Another prompt"), unrelated,
+    ]
+  }
   return [
     user("prompt-" + id, prompt),
     ...(afterCommit ? [

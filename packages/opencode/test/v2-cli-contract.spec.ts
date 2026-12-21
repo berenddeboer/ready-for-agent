@@ -46,6 +46,9 @@ const BLOCKED_MODEL = "contract-loopback/blocked"
 const REPLY_MODEL = "contract-loopback/reply"
 const PREVIOUS_HANDOFF = "BER-57 previous handoff"
 const CURRENT_HANDOFF = "BER-57 current handoff\nInvestigate the status checks."
+const REPAIR_OUTPUT = "ber126-hook-passed"
+const REPAIR_DECISION =
+  "Allow the permission change? Yes or no.\nREADY_FOR_AGENT_RESULT: DECISION_NEEDED"
 const BACKGROUND_OUTPUT = "ber57-background-job-finished"
 const BACKGROUND_REPLY = "Twenty local scenarios passed."
 const TRUNCATED_REPLY = "I investigated the failure and began to"
@@ -500,6 +503,11 @@ const openFixture = async (): Promise<Fixture> => {
         }
         if (
           content?.includes("<background-result") &&
+          content.includes(REPAIR_OUTPUT)
+        )
+          return chatReply({ content: REPAIR_DECISION })
+        if (
+          content?.includes("<background-result") &&
           content.includes(BACKGROUND_OUTPUT)
         ) {
           return chatReply({ content: BACKGROUND_REPLY })
@@ -516,21 +524,27 @@ const openFixture = async (): Promise<Fixture> => {
           return chatReply({ content: HANDOFF_REPLY })
         }
         if (isRecord(last) && last.role === "tool") {
+          if (
+            Array.isArray(parsed.messages) &&
+            JSON.stringify(parsed.messages.at(-2))?.includes(REPAIR_OUTPUT)
+          )
+            return chatReply({ content: "Rechecking." })
           return chatReply({ content: TRUNCATED_REPLY }, "length")
         }
-        if (content?.includes("BER-57 current handoff")) {
+        const repair = content?.includes("BER-126 repair")
+        if (repair || content?.includes("BER-57 current handoff")) {
           return chatReply(
             {
               content: "Investigating.",
               tool_calls: [
                 {
                   index: 0,
-                  id: "call_ber57",
+                  id: repair ? "call_ber126" : "call_ber57",
                   type: "function",
                   function: {
                     name: "shell",
                     arguments: JSON.stringify({
-                      command: `sleep 1 && echo ${BACKGROUND_OUTPUT}`,
+                      command: `sleep ${repair ? 4 : 1} && echo ${repair ? REPAIR_OUTPUT : BACKGROUND_OUTPUT}`,
                       description: "Run local tests in the background",
                       workdir: cwd,
                       background: true,
@@ -1627,6 +1641,22 @@ describe("installed OpenCode V2 production CLI contract", () => {
                     .slice(beforeRecovery)
                     .some(({ args }) => args[0] === "run"),
                 ).toBe(false)
+                const repair = yield* backend.continueTurn({
+                  ...options,
+                  sessionId: started.sessionId,
+                  prompt:
+                    mode === "explicit"
+                      ? "BER-126 repair"
+                      : "Recheck the hook.",
+                  timeout: "10 seconds",
+                  replyToPromptOnly: true,
+                  collectBackgroundReplies: true,
+                })
+                expect(repair.assistantReplies).toEqual(
+                  mode === "explicit"
+                    ? ["Rechecking.", REPAIR_DECISION]
+                    : ["READY_FOR_AGENT_RESULT: PROCESSED"],
+                )
                 const continued = yield* backend.continueTurn({
                   ...options,
                   sessionId: started.sessionId,
@@ -1681,6 +1711,7 @@ describe("installed OpenCode V2 production CLI contract", () => {
                   ["session", "export", missingSessionId],
                 ]
               : []),
+            exportArgs(mode === "explicit"),
             exportArgs(mode === "explicit"),
             exportArgs(mode === "explicit"),
           ])

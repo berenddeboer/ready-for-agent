@@ -34,6 +34,7 @@ import {
   preCommit,
   workItemWorktreePath,
 } from "../src/index.js"
+import { withOpenCodeHandoffReplay } from "./open-code-handoff-replay.js"
 import { describe, expect, it } from "bun:test"
 
 const PlatformLayer = BunServices.layer
@@ -323,6 +324,87 @@ describe("preCommit", () => {
         }
       }
     }))
+
+  const marker = "READY_FOR_AGENT_RESULT: DECISION_NEEDED"
+  const question = "Allow the permission change? Options: allow or deny."
+  const replayRepair = (repairReplies: string[]) =>
+    withOpenCodeHandoffReplay(
+      {
+        sessionId: "ses_pre_commit",
+        reply: [],
+        backgroundReplies: [],
+        repairReplies,
+      },
+      async ({ cwd, layer, prompts }) => {
+        await initGitRepo(cwd)
+        await writeHook(
+          cwd,
+          "#!/bin/sh\necho check >> checks\ntest -f fixed || { touch fixed; exit 1; }\n",
+        )
+        const result = await run(
+          preCommit(baseContext(cwd)).pipe(Effect.result),
+          layer,
+        )
+        expect(await prompts()).toHaveLength(1)
+        return { result, checks: await readFile(join(cwd, "checks"), "utf8") }
+      },
+    )
+
+  it("parks once for the current permission request even after the delegated recheck passes", async () => {
+    const running = `Recheck running.\n${question}`
+    const cleanup = `Cleanup complete.\n${question}`
+    const passed = `Hook passed.\n${question}`
+    const { result, checks } = await replayRepair(
+      [running, cleanup, passed].map((request) => `${request}\n${marker}`),
+    )
+    expect(checks).toBe("check\n")
+    expect(result).toMatchObject({
+      success: {
+        _tag: "decision_needed",
+        request: [passed, cleanup, running].join("\n\nEarlier request:\n"),
+      },
+    })
+  })
+
+  it("preserves conflicting requests and does not infer approval from a later success", async () => {
+    const { result } = await replayRepair([
+      `Allow access?\n${marker}`,
+      `Revoke access?\n${marker}`,
+      "Passed.",
+    ])
+    expect(result).toMatchObject({
+      success: {
+        _tag: "decision_needed",
+        request: expect.stringMatching(/Revoke access\?[\s\S]*Allow access\?/),
+      },
+    })
+  })
+
+  it.each([
+    marker,
+    `Ask\n${marker}\n${marker}`,
+    `Ask\nREADY_FOR_AGENT_RESULT: CHANGES\n${marker}`,
+    `Ask\n${marker}\nextra`,
+  ])("rejects a malformed individual repair reply: %s", async (bad) => {
+    const { result } = await replayRepair([
+      `${question}\n${marker}`,
+      bad,
+      `${question}\n${marker}`,
+    ])
+    expect(result).toMatchObject({
+      failure: expect.any(PreCommitOpenCodeError),
+    })
+  })
+
+  it("rechecks normally when only unrelated replies or tool output request decisions", async () => {
+    const { result, checks } = await replayRepair([
+      "Running.",
+      "Cleaned up.",
+      "Hook passed.",
+    ])
+    expect(result._tag).toBe("Success")
+    expect(checks).toBe("check\ncheck\n")
+  })
 
   it("asks OpenCode to fix then re-runs until the hook succeeds", () =>
     withTempGit(async (root) => {

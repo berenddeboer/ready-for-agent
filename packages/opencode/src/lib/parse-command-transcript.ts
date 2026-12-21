@@ -156,6 +156,7 @@ type ReplyOutcome =
       readonly completedAt: number
       readonly reply: {
         readonly assistantText: string
+        readonly assistantReplies?: readonly string[]
         readonly precedingAssistantText: string
       }
     }
@@ -322,6 +323,7 @@ const parsePromptReply = (
   input: {
     readonly transcript: unknown
     readonly sessionId: string
+    readonly collectBackgroundReplies?: boolean
     readonly hasBackgroundResult?: (text: string) => boolean
   } & (
     | { readonly submittedPrompt: string }
@@ -379,6 +381,11 @@ const parsePromptReply = (
     }
   }
 
+  if (input.collectBackgroundReplies) {
+    if (messages.length !== parsed.messages.length)
+      return { kind: "missing", verifiedHistory: false }
+    return collectPromptReplies(messages.slice(start + 1))
+  }
   return parseReplySteps(
     messages.slice(start + 1),
     "promptDigest" in input,
@@ -386,6 +393,121 @@ const parsePromptReply = (
       ? input.hasBackgroundResult
       : undefined,
   )
+}
+
+// A stop ends a reply even when more jobs finish before the next idle.
+// Follow only jobs launched in an owned reply, consuming each notice once.
+const collectPromptReplies = (
+  messages: readonly Message[],
+): PromptExecution => {
+  const pending = new Set<string>()
+  const assistantReplies: string[] = []
+  let active = true
+  let queued = 0
+  let noticeOwned: boolean | undefined
+  let continuingTools = false
+  let start = 0
+  let latest: PromptExecution | undefined
+  for (const [index, message] of messages.entries()) {
+    if (message.type === "user") {
+      if (active && continuingTools) continue
+      if (active) return ambiguousUserMessage
+      break
+    }
+    if (message.type === "idle") {
+      if (active)
+        return parseReplySteps(
+          messages.slice(start, index + 1),
+          false,
+          undefined,
+        )
+      // Several completions can be answered together before idle.
+      queued = 0
+      noticeOwned = undefined
+      continue
+    }
+    if (message.type === "synthetic" && isRecord(message.metadata)) {
+      const { source, shellID, jobID, childID, state } = message.metadata
+      if (state !== "completed" && state !== "error" && state !== "cancelled")
+        continue
+      const id =
+        source === "subagent"
+          ? childID
+          : source === "shell" && shellID === jobID
+            ? shellID
+            : undefined
+      const owned = typeof id === "string" && pending.delete(`${source}:${id}`)
+      // Stops have no job ID. When different jobs share a reply window,
+      // arrival order cannot tell us which one supplied a decision.
+      if (noticeOwned !== undefined && noticeOwned !== owned) {
+        return {
+          kind: "ambiguous",
+          message:
+            "OpenCode cannot distinguish this repair's reply from unrelated background work. Check the session before retrying.",
+        }
+      }
+      noticeOwned = owned
+      if (owned) {
+        if (active) queued++
+        else {
+          active = true
+          start = index + 1
+        }
+      } else if (!active) {
+        queued = 0
+      }
+      continue
+    }
+    if (message.type !== "assistant") continue
+    if (message.finish === "stop" && !continuesTools(message))
+      noticeOwned = undefined
+    if (!active) {
+      if (!queued) continue
+      queued--
+      active = true
+      start = index
+    }
+    continuingTools = message.error === undefined && continuesTools(message)
+    if (continuingTools && Array.isArray(message.content)) {
+      for (const part of message.content) {
+        if (
+          !isRecord(part) ||
+          part.type !== "tool" ||
+          part.executed === true ||
+          !isRecord(part.state) ||
+          part.state.status !== "completed" ||
+          !isRecord(part.state.metadata) ||
+          part.state.metadata.status !== "running"
+        )
+          continue
+        const metadata = part.state.metadata
+        const id =
+          part.name === "subagent"
+            ? metadata.sessionID
+            : part.name === "shell"
+              ? metadata.shellID
+              : undefined
+        if (typeof id === "string" && id) pending.add(`${part.name}:${id}`)
+      }
+      continue
+    }
+    if (message.finish !== "stop") continue
+    const end = index + (messages[index + 1]?.type === "idle" ? 2 : 1)
+    latest = parseReplySteps(messages.slice(start, end), false, undefined)
+    if (latest.kind !== "found" || latest.outcome?.kind !== "reply")
+      return latest
+    assistantReplies.push(latest.outcome.reply.assistantText)
+    active = false
+  }
+  if (active || latest?.kind !== "found" || latest.outcome?.kind !== "reply")
+    return parseReplySteps(messages.slice(start), false, undefined)
+  return {
+    ...latest,
+    outcome: {
+      ...latest.outcome,
+      reply: { ...latest.outcome.reply, assistantReplies },
+    },
+  }
 }
 
 const parseReplySteps = (

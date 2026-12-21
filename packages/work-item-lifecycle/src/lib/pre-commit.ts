@@ -110,6 +110,8 @@ const askOpencodeToFix = (
       const turn = yield* agentBackend
         .continueTurn({
           sessionId,
+          replyToPromptOnly: true,
+          collectBackgroundReplies: true,
           prompt: `${buildFixPrompt(exitCode, logPath)}\n\n${scopeHandoff}`,
           cwd: worktreePath,
           model: context.model,
@@ -128,21 +130,28 @@ const askOpencodeToFix = (
               }),
           ),
         )
-      const decision = parseDecisionNeeded(turn.assistantText ?? "")
-      if (decision._tag === "invalid") {
-        return yield* new PreCommitOpenCodeError({
-          message: `${agentBackendLabel(context.agentBackend)} reported an invalid decision marker: ${decision.message}`,
-          worktreePath,
-          sessionId,
-        })
-      }
-      if (decision._tag === "needed") {
-        return {
-          _tag: "decision_needed" as const,
-          request: decision.request,
+      const requests = new Set<string>()
+      for (const reply of turn.assistantReplies ?? [turn.assistantText]) {
+        const decision = parseDecisionNeeded(reply)
+        if (decision._tag === "invalid") {
+          return yield* new PreCommitOpenCodeError({
+            message: `${agentBackendLabel(context.agentBackend)} reported an invalid decision marker: ${decision.message}`,
+            worktreePath,
+            sessionId,
+          })
+        }
+        if (decision._tag === "needed") {
+          requests.delete(decision.request)
+          requests.add(decision.request)
         }
       }
-      return undefined
+      if (!requests.size) return undefined
+      // Free-form requests can change meaning between updates. Preserve
+      // distinct versions for the operator instead of guessing equivalence.
+      return {
+        _tag: "decision_needed" as const,
+        request: [...requests].reverse().join("\n\nEarlier request:\n"),
+      }
     }),
   )
 
