@@ -3,6 +3,7 @@ import {
   mkdtemp,
   readFile,
   rm,
+  stat,
   symlink,
   writeFile,
 } from "node:fs/promises"
@@ -13569,6 +13570,15 @@ describe("WorkItemLifecycle", () => {
             if (early) {
               if (!input.onTerminalReply)
                 return yield* Effect.die("Missing terminal observer")
+              // Recovery treats equal timestamps as a possible edit. The
+              // simulated reply must follow the scope file written for this turn.
+              const scope = yield* Effect.promise(() =>
+                stat(join(worktreePath, ".ready-for-agent", "scope.md")),
+              )
+              const afterWrite =
+                Math.floor(Math.max(scope.ctimeMs, scope.mtimeMs)) + 1
+              if (Date.now() < afterWrite)
+                yield* Effect.promise(() => Bun.sleep(new Date(afterWrite)))
               yield* input.onTerminalReply({
                 sessionId,
                 assistantText: "Verified.",

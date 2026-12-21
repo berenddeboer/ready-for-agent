@@ -7,6 +7,10 @@
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
+    "./machine-worker": {
+      "@ready-for-agent/source": "./src/lib/machine-worker.ts",
+      "default": "./dist/lib/machine-worker.js"
+    },
     "./package.json": "./package.json",
     ".": {
       "@ready-for-agent/source": "./src/index.ts",
@@ -17,6 +21,7 @@
   },
   "dependencies": {
     "@opencode/client": "2.4.3",
+    "@opencode/core": "2.4.6",
     "@ready-for-agent/agent-backend": "workspace:*",
     "effect": "4.1.7",
     "tslib": "^2.9.1"
