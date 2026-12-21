@@ -35,11 +35,19 @@ still count towards the existing concurrency limit and participate in
 
 ## Checkout and access
 
-For the proof of concept, the Harness sends a GitHub token for the
-Repository to the MicroVM once at startup. The MicroVM uses it to clone,
-fetch and push directly. The token retains its original expiry, which
-can be later than the lifetime of the MicroVM. If GitHub rejects the token,
-the Harness reports the authentication failure. Automatic renewal is deferred.
+At startup the Harness sends the Repository's configured GitHub token
+to its MicroVM once for HTTPS clone, fetch and push. Use a fine-grained
+personal access token restricted to that Repository. If the Repository
+has no configured token, stop with an authentication error. Never forward
+the operator's ambient GitHub CLI credentials as a fallback.
+
+Git over HTTPS needs **Contents: read and write** for this workflow,
+plus **Workflows: read and write** for pushes that change GitHub Actions
+workflows. The proof of concept reuses the existing token, so the VM
+receives all permissions on it. The [Forge token scopes](../forge-token-scopes.md#full-lifecycle-mint-this)
+list the additional grants the Harness needs for the full PR lifecycle.
+The token retains its original expiry, which can outlast the VM. Report
+authentication failures to the operator. Automatic renewal is deferred.
 
 Warn the operator in Settings to use this approach only for trusted
 repositories: code in the MicroVM can access the token and has outbound
@@ -71,9 +79,14 @@ and can change the following defaults:
 
 This size can burst to 8 vCPU and 16 GB. Burst capacity is a property of
 the selected size. The proof of concept uses a replaceable worker built
-against the OpenCode Machine protocol. Verify protocol 3 pairing and
-remote working directory behaviour on the supported OpenCode 2.4.6
-baseline. The earlier trial used 2.6.6.
+against the OpenCode Machine protocol.
+
+The [OpenCode CLI contract](../../packages/opencode/CLI-CONTRACT.md#supported-baseline-and-drift)
+and its `OPENCODE_V2_BASELINE` pin govern compatibility. Verify protocol 3
+pairing and remote working directory behaviour on that baseline (currently
+2.4.6). The earlier trial on 2.6.6 leaves that check outstanding. Any new
+or changed production OpenCode invocation must update the contract, add
+or adjust real CLI coverage and pass `bunx nx run opencode:cli-contract`.
 
 ## Lifetime and recovery
 
@@ -94,13 +107,14 @@ If the laptop disconnects, the Harness reconnects to the same MicroVM
 when possible. The local OpenCode session cannot advance while the
 Harness host is offline.
 
-If the MicroVM expires, the Harness reports the failure and preserves
-the local OpenCode session and logs. Unpushed changes are lost. Only an
-explicit **Retry** provisions a replacement. Retry takes a fresh clone,
-checks out the implementation branch if it was pushed, runs the bootstrap
-steps and continues with the existing local OpenCode session. Without a
-pushed branch, Retry starts from the normal implementation base. The
-proof of concept does not checkpoint unpushed changes.
+If the MicroVM expires, the Harness preserves the local OpenCode session
+and logs. The failure message warns the operator that any unpushed changes
+were lost. Before **Retry**, show what can be recovered: the last pushed
+implementation branch, or the normal implementation base if the branch
+was never pushed. In the latter case, explicitly warn that implementation
+must start over. Only an explicit Retry provisions a replacement, clones
+the repository, checks out the selected revision, runs bootstrap and
+continues the existing local OpenCode session.
 
 On successful completion the Harness terminates the MicroVM immediately
 and keeps the local session history, logs and statistics.
@@ -130,26 +144,31 @@ across suspensions. Use the image's baseline CPU and memory, architecture
 and [regional rates](https://aws.amazon.com/lambda/pricing/#Lambda_MicroVMs_Pricing)
 applicable to each attempt. Multiply the baseline rate by running time for
 estimated compute cost and by suspended time for **gross compute savings**.
-For example, the Sydney ARM64 default at the December 2026 rates costs
-about US$0.255 per running hour. A 30-minute suspension avoids about
-US$0.127 in baseline compute charges.
+
+**Illustrative pricing only:** At December 2026 rates, the Sydney ARM64
+default cost about US$0.255 per running hour. A 30-minute suspension
+would have avoided about US$0.127 in baseline compute charges. Use the
+applicable rates for each attempt in the Harness and retain those rates
+for historical estimates.
 
 Label both figures as estimates. The proof of concept excludes burst
 usage, snapshot reads, writes and storage, and data transfer. Snapshot
 charges can reduce the net benefit of suspension.
 
-Spending limits are deferred. The eight-hour lifetime bounds one
-MicroVM's duration. It does not cap total spending across Work Items.
+The proof of concept deliberately sets no spending limit or separate cap
+on concurrent remote Work Items. The Agent Turn limit controls model
+access. Multiple MicroVMs can accrue charges at the same time, including
+while waiting for an Agent Turn. The eight-hour limit applies to each VM.
 
 ## Final acceptance test
 
 During development, test the individual parts with controlled inputs.
-Preparing the Process Focus repository's bootstrap task is separate work
-and a prerequisite for the final test. Once the complete workflow is built,
-use **Implement remotely** on a real Process Focus GitHub issue that
-requires a code change. Confirm that
-the fresh clone bootstraps, implementation passes the usual verification
-and review steps, and the Harness opens a PR. Verify suspension during CI,
-the resulting AWS cost estimate and the complete local OpenCode history.
 The earlier synthetic Machine trial demonstrated connectivity and checkout
-operations only. The real-issue acceptance test is still pending.
+operations. The final test requires the complete workflow and a separately
+prepared bootstrap task in the Process Focus repository.
+
+Use **Implement remotely** on a real Process Focus GitHub issue that
+requires a code change. Verify that the fresh clone bootstraps, the
+implementation passes the usual checks and review, and the Harness opens
+a PR. Confirm suspension during CI, the AWS cost estimate and the complete
+local OpenCode history. This real-issue acceptance test is still pending.
