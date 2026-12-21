@@ -351,7 +351,10 @@ export const toGraphQLError = (error: unknown): GraphQLError => {
             ? "GitHub authentication failed — rotate the GitHub secret in Keymaxxer."
             : "GitHub authentication failed — run gh auth login.",
           "GITHUB_AUTH_FAILED",
-          { authenticationSource: error.authenticationSource ?? "ambient" },
+          {
+            authenticationSource: error.authenticationSource ?? "ambient",
+            failedAtMs: Date.now(),
+          },
         )
       }
       break

@@ -1,6 +1,9 @@
 import type { QueryClient } from "@tanstack/react-query"
 import { configQueryKey } from "./config-query.js"
-import { openPullRequestCountsQueryKey } from "./refresh-open-pull-request-count-live.js"
+import {
+  countQueryKey,
+  refreshOpenPullRequestCounts,
+} from "./refresh-open-pull-request-count-live.js"
 import { streamWorkItemsChanged } from "./work-items-live.js"
 
 export const committedPullRequestsCountQueryKeyPrefix = [
@@ -21,7 +24,7 @@ export const kanbanStatusQueryKeyPrefix = ["kanban-status"] as const
 /**
  * Per-repo unfinished gate (`blockingUnfinishedWorkItemCount`) lives here.
  * GitHub-authoritative open non-draft PR count is a dedicated projection
- * (`openPullRequestCountsQuery` / {@link followOpenPullRequestCountLive}).
+ * (`openPullRequestCountsQuery`).
  * Work Item events may invalidate that projection fire-and-forget for faster
  * harness-owned PR freshness, but never cancel, await, or couple their
  * completion or subscription lifetime to count refresh.
@@ -109,8 +112,6 @@ export const followRepositoryWorkItemsLive = async ({
   let committedCountsRefresh: Promise<void> | undefined
   let committedCountsRefreshPending = false
   let committedCountsRetryLoop: Promise<void> | undefined
-  let openPrCountsRefresh: Promise<void> | undefined
-  let openPrCountsRefreshPending = false
   let fullRefreshRetryLoop: Promise<void> | undefined
   let fullRefreshPending = false
 
@@ -228,40 +229,6 @@ export const followRepositoryWorkItemsLive = async ({
   }
 
   /**
-   * Secondary freshness for header open-PR counts when harness-owned Work Item
-   * PRs change. Fire-and-forget and coalesced: a burst of Work Item events
-   * shares one trailing invalidate of the dedicated projection. Never awaited
-   * by the SSE path and never cancels repositories. Poll/visibility on the
-   * dedicated follower remain authoritative for external GitHub PRs that do
-   * not emit Work Item SSE.
-   */
-  const scheduleOpenPullRequestCounts = () => {
-    if (signal.aborted) return
-    openPrCountsRefreshPending = true
-    if (openPrCountsRefresh !== undefined) return
-
-    openPrCountsRefresh = (async () => {
-      try {
-        while (openPrCountsRefreshPending && !signal.aborted) {
-          openPrCountsRefreshPending = false
-          try {
-            await queryClient.invalidateQueries({
-              queryKey: openPullRequestCountsQueryKey,
-            })
-          } catch {
-            // Secondary path: keep the follower alive on transient failures.
-          }
-        }
-      } finally {
-        openPrCountsRefresh = undefined
-        if (openPrCountsRefreshPending && !signal.aborted) {
-          scheduleOpenPullRequestCounts()
-        }
-      }
-    })()
-  }
-
-  /**
    * Keep the historical Completed archive fresh when Work Items change.
    * Only active observers (the page the operator is viewing) — inactive
    * cached pages stay stale until remounted, avoiding multi-page serial
@@ -285,12 +252,31 @@ export const followRepositoryWorkItemsLive = async ({
     })
   }
 
+  // A live GitLab response can predate a Work Item event. Schedule one
+  // trailing read per pending request, independent of GitHub's cached counts.
+  let catchUpAfter: Promise<unknown> | undefined
+  const catchUpLiveCounts = () => {
+    const filter = { queryKey: countQueryKey(false), type: "active" as const }
+    const query = queryClient.getQueryCache().find(filter)
+    const pending =
+      query?.state.fetchStatus === "fetching" ? query.promise : undefined
+    if (!pending || pending === catchUpAfter) return
+    catchUpAfter = pending
+    const refetch = () => {
+      catchUpAfter = undefined
+      if (!signal.aborted)
+        void queryClient.refetchQueries(filter, { cancelRefetch: false })
+    }
+    void pending.then(refetch, refetch)
+  }
+
   const refresh = async (repositoryId: string) => {
     // Do not await counts here: the SSE subscriber awaits each onChange, so
     // awaiting aggregates would serialize one full count refresh per event and
     // defeat coalescing under bursty lifecycle notifications.
     scheduleCommittedPullRequestsCounts()
-    scheduleOpenPullRequestCounts()
+    catchUpLiveCounts()
+    void refreshOpenPullRequestCounts(queryClient)
     // History is fire-and-forget: do not gate the SSE loop on archive latency.
     void refreshCompletedWorkItemsHistory()
     await Promise.all([
@@ -308,7 +294,7 @@ export const followRepositoryWorkItemsLive = async ({
     const repositoryIds = getRepositoryIds()
     // Open PR counts: schedule only — do not await so SSE reconnect catch-up
     // cannot couple to Keymaxxer-backed GitHub counting.
-    scheduleOpenPullRequestCounts()
+    void refreshOpenPullRequestCounts(queryClient)
     await Promise.all([
       ...repositoryIds.map((repositoryId) => refreshWorkItems(repositoryId)),
       refreshKanbanStatus(),
@@ -347,6 +333,7 @@ export const followRepositoryWorkItemsLive = async ({
 
   const refreshWhenVisible = () => {
     if (documentRef?.visibilityState === "visible") {
+      catchUpLiveCounts()
       scheduleRefreshAll()
     }
   }
@@ -355,7 +342,6 @@ export const followRepositoryWorkItemsLive = async ({
 
   const cancelOwnedQueries = () => {
     committedCountsRefreshPending = false
-    openPrCountsRefreshPending = false
     fullRefreshPending = false
     void queryClient.cancelQueries({
       queryKey: committedPullRequestsCountQueryKeyPrefix,
@@ -367,11 +353,11 @@ export const followRepositoryWorkItemsLive = async ({
     void queryClient.cancelQueries({
       queryKey: kanbanStatusQueryKeyPrefix,
     })
-    // Do not cancel openPullRequestCountsQueryKey: that projection is owned by
-    // followOpenPullRequestCountLive; this follower only schedules invalidation.
+    // The Repos queries own count polling; this follower only schedules invalidation.
   }
   signal.addEventListener("abort", cancelOwnedQueries, { once: true })
 
+  let connectedOnce = false
   try {
     while (!signal.aborted) {
       const attempt = new AbortController()
@@ -380,7 +366,11 @@ export const followRepositoryWorkItemsLive = async ({
       try {
         await stream({
           signal: attempt.signal,
-          onConnected: refreshAll,
+          onConnected: () => {
+            if (connectedOnce) catchUpLiveCounts()
+            connectedOnce = true
+            return refreshAll()
+          },
           onChange: refresh,
         })
       } catch {

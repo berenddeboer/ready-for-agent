@@ -44,22 +44,26 @@ describe("repository header pull request count", () => {
     expect(repositoriesQueryBody).not.toContain("pullRequestCount: true")
   })
 
-  test("dedicated openPullRequestCountsQuery requests pullRequestCount", () => {
+  test("dedicated count query requests the observation outside local batches", () => {
     const source = homeSource()
-    // Module-local (not exported): knip treats an unused export as a failure.
-    expect(source).toContain("const openPullRequestCountsQuery = {")
-    expect(source).not.toContain("export const openPullRequestCountsQuery")
-    expect(source).toContain("openPullRequestCountsQueryKey")
-    const openCountsStart = source.indexOf(
-      "const openPullRequestCountsQuery = {",
+    expect(source).toContain(
+      "countQueryOptions(repositories, true, fetchCountObservations)",
     )
+    const openCountsStart = source.indexOf(
+      "async function fetchCountObservations(",
+    )
+    expect(openCountsStart).toBeGreaterThan(-1)
     const openCountsEnd = source.indexOf(
       "export const issuesQuery",
       openCountsStart,
     )
     expect(openCountsEnd).toBeGreaterThan(openCountsStart)
     const body = source.slice(openCountsStart, openCountsEnd)
-    expect(body).toContain("pullRequestCount: true")
+    expect(body).toContain("pullRequestCountObservation:")
+    expect(body).toContain("graphqlUnbatched.query")
+    expect(source).toContain(
+      "graphqlUnbatched = createHarnessGraphqlClient({ batch: false })",
+    )
     expect(body).toContain("id: true")
   })
 
@@ -86,8 +90,8 @@ describe("repository header pull request count", () => {
   test("header uses presentation helper with isPending and isFetching", () => {
     const source = homeSource()
     expect(source).toContain("openPullRequestCountPresentation")
-    expect(source).toContain("isFetching: openPullRequestCountsFetching")
-    expect(source).toContain("isPending: openPullRequestCountsPending")
+    expect(source).toContain("isFetching: counts.isFetching")
+    expect(source).toContain("isPending: counts.isPending")
     expect(source).toContain(
       "aria-busy={pullRequestCountLoading ? true : undefined}",
     )
@@ -95,12 +99,7 @@ describe("repository header pull request count", () => {
 
   test("uses dedicated GitHub-backed live refresh independent of repositoriesQuery", () => {
     const home = homeSource()
-    expect(home).toContain("followOpenPullRequestCountLive")
-    expect(home).toContain("openPullRequestCountsQuery")
-    // Follower must receive the dedicated query, not repositoriesQuery.
-    expect(home).toMatch(
-      /followOpenPullRequestCountLive\(\{\s*queryClient,\s*openPullRequestCountsQuery,/,
-    )
+    expect(openPrCountLiveSource()).toContain("nextGithubCountPoll(data)")
     // Repository membership SSE is owned by the transport-health follower;
     // catch-up fire-and-forgets dedicated counts and never couples warning
     // state to count latency.
@@ -109,35 +108,28 @@ describe("repository header pull request count", () => {
     expect(home).toContain("onLiveUpdatesUnavailable")
 
     const membership = membershipLiveSource()
-    expect(membership).toContain("openPullRequestCountsQueryKey")
-    expect(membership).toMatch(
-      /invalidateQueries\(\{\s*queryKey:\s*openPullRequestCountsQueryKey\s*\}\)/,
-    )
+    expect(membership).toContain("refreshOpenPullRequestCounts")
     expect(membership).toContain("scheduleCatchUp")
     expect(membership).toContain("Fire-and-forget")
     expect(membership).toContain("transport health")
 
     const live = openPrCountLiveSource()
+    expect(live).toContain("cancelRefetch: false")
     expect(live).toContain("OPEN_PULL_REQUEST_COUNT_POLL_INTERVAL_MS")
     expect(live).toContain("openPullRequestCountsQueryKey")
     expect(live).toContain("openPullRequestCountPresentation")
-    expect(live).toContain("visibilitychange")
     expect(live).toContain("GitHub-authoritative")
     expect(live).toContain("External PR changes do not emit Work Item SSE")
-    expect(live).toContain("Never cancels")
     expect(live).toContain("Configured Repositories")
   })
 
   test("work-item live refresh fire-and-forgets dedicated count without awaiting", () => {
     const source = refreshSource()
-    expect(source).toContain("openPullRequestCountsQueryKey")
-    expect(source).toContain("scheduleOpenPullRequestCounts")
-    expect(source).toContain("Fire-and-forget")
-    expect(source).toContain("openPrCountsRefreshPending")
+    expect(source).toContain("void refreshOpenPullRequestCounts(queryClient)")
     expect(source).toContain('const repositoriesQueryKey = ["repositories"]')
     // Must not await the dedicated count projection on the SSE path.
     expect(source).toMatch(
-      /scheduleOpenPullRequestCounts\(\)\s*\n\s*await Promise\.all/,
+      /void refreshOpenPullRequestCounts\(queryClient\)\s*\n\s*await Promise\.all/,
     )
   })
 })

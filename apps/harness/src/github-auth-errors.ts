@@ -4,11 +4,12 @@ import {
   useQueryClient,
 } from "@tanstack/react-query"
 import { useEffect, useState } from "react"
-import { openPullRequestCountsQueryKey } from "./refresh-open-pull-request-count-live.js"
+import { currentGithubCounts } from "./refresh-open-pull-request-count-live.js"
 
 interface AuthenticationFailure {
   readonly message: string
   readonly ambient: boolean
+  readonly failedAtMs: number | undefined
 }
 
 export const githubAuthenticationFailureFromError = (
@@ -35,6 +36,11 @@ export const githubAuthenticationFailureFromError = (
     ) {
       return {
         message,
+        failedAtMs:
+          "failedAtMs" in extensions &&
+          typeof extensions.failedAtMs === "number"
+            ? extensions.failedAtMs
+            : undefined,
         ambient:
           "authenticationSource" in extensions &&
           extensions.authenticationSource === "ambient",
@@ -71,11 +77,39 @@ export const followGithubAuthErrors = (
   for (const query of cache.getAll()) {
     rememberFailure(query)
   }
-  const publish = () =>
-    onMessageChange(failedQueries.values().next().value?.message ?? null)
+  const publish = () => {
+    const counts = currentGithubCounts(queryClient)
+    // Both timestamps come from the server. Replaying an older success or
+    // completing a lookup already in flight at failure time proves nothing.
+    for (const [hash, failure] of failedQueries) {
+      const failedAt = failure.failedAtMs
+      if (failedAt === undefined) continue
+      const recovered = Object.entries(counts ?? {}).some(
+        ([id, count]) =>
+          (failure.ambient || id === failure.repositoryId) &&
+          count.authenticationError === null &&
+          count.successfulLookupStartedAtMs != null &&
+          count.successfulLookupStartedAtMs > failedAt,
+      )
+      if (recovered) failedQueries.delete(hash)
+    }
+    const warning = Object.values(counts ?? {}).find(
+      (count) => count.authenticationError,
+    )?.authenticationError
+    onMessageChange(
+      failedQueries.values().next().value?.message ?? warning ?? null,
+    )
+  }
   publish()
 
   return cache.subscribe((event) => {
+    // Count warnings come from the snapshot itself. Eviction drops that
+    // source but leaves independently failed queries in failedQueries.
+    if (
+      event.type === "removed" &&
+      event.query.meta?.cachedPullRequestCounts === true
+    )
+      publish()
     // Dropping an inactive query from the cache gives no evidence of recovery.
     if (event.type !== "updated") return
     const { query, action } = event
@@ -83,11 +117,15 @@ export const followGithubAuthErrors = (
       if (rememberFailure(query)) publish()
       return
     }
+    // Repository changes can select a different count snapshot.
     if (
-      action.type !== "success" ||
-      action.manual ||
-      failedQueries.size === 0
+      query.meta?.cachedPullRequestCounts ||
+      query.queryKey[0] === "repositories"
     ) {
+      if (action.type === "success" || action.type === "setState") publish()
+      return
+    }
+    if (action.type !== "success" || action.manual) {
       return
     }
     const githubCatalog = query.meta?.checksAmbientGitHubAuthentication === true
@@ -103,23 +141,7 @@ export const followGithubAuthErrors = (
     }
     const previousSize = failedQueries.size
     failedQueries.delete(query.queryHash)
-    if (
-      query.queryKey.length === 1 &&
-      query.queryKey[0] === openPullRequestCountsQueryKey[0]
-    ) {
-      // A count request can start before the failing repository was added.
-      const counts = action.data
-      for (const [hash, failure] of failedQueries) {
-        if (
-          failure.repositoryId === undefined ||
-          (typeof counts === "object" &&
-            counts !== null &&
-            Object.hasOwn(counts, failure.repositoryId))
-        ) {
-          failedQueries.delete(hash)
-        }
-      }
-    } else if (githubCatalog) {
+    if (githubCatalog) {
       // A successful GitHub catalog proves the shared CLI credential, but
       // cannot establish recovery for other repositories' Keymaxxer secrets.
       for (const [hash, failure] of failedQueries) {

@@ -155,10 +155,14 @@ describe("Keymaxxer-backed GitHub layer", () => {
           expect(yield* github.getAuthenticatedUserLogin(healthy)).toBe(
             "rotated",
           )
+          const generation = github.pullRequestCountGeneration?.(acmeWidgets)
           expired.delete(acmeWidgets.projectPath)
           yield* TestClock.adjust("2 minutes")
           expect(lookups.at(-1)).toBe(acmeWidgets.projectPath)
           expect(recovered).toBe(2)
+          expect(github.pullRequestCountGeneration?.(acmeWidgets)).toBe(
+            generation,
+          )
           const afterRecovery = lookups.length
           yield* TestClock.adjust("10 minutes")
           expect(lookups).toHaveLength(afterRecovery)
@@ -1926,6 +1930,135 @@ describe("Keymaxxer-backed GitHub layer", () => {
           )
           expect(countFailure).toMatchObject({ statusCode: 401 })
           expect(runs).toHaveLength(3)
+        }).pipe(Effect.provide(layer))
+      }),
+  )
+
+  it.effect(
+    "a retired credential's 401 leaves the queued replacement count cached",
+    () =>
+      Effect.gen(function* () {
+        const started = yield* Deferred.make<void>()
+        const release = yield* Deferred.make<void>()
+        let token = "OLD"
+        const runs: RunWithSecretsInput[] = []
+        const vault = Layer.succeed(KeymaxxerService, {
+          initialize: Effect.void,
+          findSecret: () => Effect.succeed(token),
+          findSecrets: () => Effect.die("not used"),
+          hasSecret: () => Effect.die("not used"),
+          addSecret: () => Effect.die("not used"),
+          runWithSecrets: (input) =>
+            Effect.gen(function* () {
+              runs.push(input)
+              if (input.secrets[0] === "OLD") {
+                yield* Deferred.succeed(started, undefined)
+                yield* Deferred.await(release)
+                return {
+                  exitCode: GITHUB_HELPER_AUTHENTICATION_EXIT_CODE,
+                  stdout: "",
+                  stderr: "",
+                }
+              }
+              return {
+                exitCode: 0,
+                stdout: "7",
+                stderr: successfulHelperControl,
+              }
+            }),
+        })
+        const queued = yield* Deferred.make<void>()
+        const coordinator = makeGitHubOperationCoordinator()
+        const layer = makeKeymaxxerGitHubLayer({
+          workspaceRoot: "/workspace",
+        }).pipe(
+          Layer.provide(vault),
+          Layer.provide(idleRecoveryLayer),
+          Layer.provide(
+            Layer.succeed(GitHubOperationCoordinator, {
+              ...coordinator,
+              execute: (input) =>
+                Effect.gen(function* () {
+                  if (token === "NEW")
+                    yield* Deferred.succeed(queued, undefined)
+                  return yield* coordinator.execute(input)
+                }),
+            }),
+          ),
+        )
+        yield* Effect.gen(function* () {
+          const github = yield* GitHubService
+          const count = () => github.countOpenNonDraftPullRequests(acmeWidgets)
+          const old = yield* count().pipe(Effect.flip, Effect.forkChild)
+          yield* Deferred.await(started)
+          token = "NEW"
+          github.pullRequestCountGeneration?.(acmeWidgets, token)
+          const replacement = yield* count().pipe(Effect.forkChild)
+          yield* Deferred.await(queued)
+          yield* Deferred.succeed(release, undefined)
+          expect(yield* Fiber.join(old)).toMatchObject({ statusCode: 401 })
+          expect(yield* Fiber.join(replacement)).toBe(7)
+          expect(yield* count()).toBe(7)
+          expect(runs.map((run) => run.secrets)).toEqual([["OLD"], ["NEW"]])
+        }).pipe(Effect.provide(layer))
+      }),
+  )
+
+  it.effect(
+    "credential changes bypass fresh counts for the previous secret",
+    () =>
+      Effect.gen(function* () {
+        let token = "FIRST"
+        const resolving = yield* Deferred.make<void>()
+        const release = yield* Deferred.make<void>()
+        const runs: RunWithSecretsInput[] = []
+        const vault = Layer.succeed(KeymaxxerService, {
+          initialize: Effect.void,
+          findSecret: () =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(resolving, undefined)
+              yield* Deferred.await(release)
+              return token
+            }),
+          findSecrets: () => Effect.die("not used"),
+          hasSecret: () => Effect.die("not used"),
+          addSecret: () => Effect.die("not used"),
+          runWithSecrets: (input) => {
+            runs.push(input)
+            return Effect.succeed({
+              exitCode: 0,
+              stdout: String(runs.length),
+              stderr: successfulHelperControl,
+            })
+          },
+        })
+        const layer = keymaxxerGitHubLayer({
+          workspaceRoot: "/workspace",
+        }).pipe(Layer.provide(vault))
+        yield* Effect.gen(function* () {
+          const github = yield* GitHubService
+          const count = () => github.countOpenNonDraftPullRequests(acmeWidgets)
+          const pending = yield* count().pipe(Effect.forkChild)
+          yield* Deferred.await(resolving)
+          const snapshot = github.pullRequestCountGeneration?.(acmeWidgets)
+          const first = github.pullRequestCountGeneration?.(acmeWidgets, token)
+          const joined = yield* count().pipe(Effect.forkChild)
+          yield* Deferred.succeed(release, undefined)
+          expect(yield* Fiber.join(pending)).toBe(1)
+          expect(yield* Fiber.join(joined)).toBe(1)
+          expect(first).toBe(snapshot)
+          expect(github.pullRequestCountGeneration?.(acmeWidgets, token)).toBe(
+            first,
+          )
+          expect(yield* count()).toBe(1)
+          token = "SECOND"
+          github.pullRequestCountGeneration?.(acmeWidgets, token)
+          expect(yield* count()).toBe(2)
+          expect(yield* count()).toBe(2)
+          expect(runs.map((run) => run.secrets)).toEqual([
+            ["FIRST"],
+            ["SECOND"],
+          ])
         }).pipe(Effect.provide(layer))
       }),
   )

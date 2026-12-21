@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { Cache, Duration, Effect, Exit, Fiber, Layer, Option } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { extractErrorCode } from "@ready-for-agent/forge-contract"
@@ -41,7 +42,7 @@ const shouldRefreshCachedToken = (error: GitHubServiceError): boolean =>
  * reconciliation of different Repositories from accidentally sharing an
  * Operator Forge User result.
  */
-const authenticatedUserCacheKey = (repository: {
+const repositoryKey = (repository: {
   readonly forge: string
   readonly forgeHost: string
   readonly projectPath: string
@@ -138,8 +139,20 @@ export const ambientGitHubLayer = (options: {
       // shutdown on the scope-owned lookup. Nested consumers must build this
       // layer with Layer.buildWithScope (not a short-lived Effect.provide) so
       // that scope stays open.
+      // Compare across failed reacquisitions without retaining an evicted secret.
+      let countGeneration = 0
+      let lastIdentity: string | undefined
+      const observeToken = (token: string) => {
+        const identity = createHash("sha256").update(token).digest("hex")
+        if (lastIdentity !== undefined && identity !== lastIdentity)
+          countGeneration++
+        lastIdentity = identity
+      }
       const tokenCache = yield* Cache.makeWith(
-        (_key: typeof TOKEN_CACHE_KEY) => resolveToken(),
+        (_key: typeof TOKEN_CACHE_KEY) =>
+          resolveToken().pipe(
+            Effect.tap((token) => Effect.sync(() => observeToken(token))),
+          ),
         {
           capacity: 1,
           timeToLive: (exit) =>
@@ -184,12 +197,15 @@ export const ambientGitHubLayer = (options: {
               // Bypass both caches: a probe must check the current CLI token
               // with GitHub even if a previously cached login exists.
               const token = yield* resolveToken().pipe(Effect.interruptible)
+              // A changed CLI token retires the previous identity even if
+              // GitHub rejects or throttles the probe.
+              observeToken(token)
+              yield* Cache.invalidate(tokenCache, TOKEN_CACHE_KEY)
+              yield* invalidateAuthenticatedUsers
               yield* makeService(
                 token,
                 coordinator.reportThrottle,
               ).getAuthenticatedUserLogin(repository, { origin: "polling" })
-              yield* Cache.invalidate(tokenCache, TOKEN_CACHE_KEY)
-              yield* invalidateAuthenticatedUsers
             }),
           ),
         })
@@ -296,7 +312,7 @@ export const ambientGitHubLayer = (options: {
         >[0],
         operationOptions?: GitHubOperationOptions,
       ) {
-        const key = authenticatedUserCacheKey(repository)
+        const key = repositoryKey(repository)
         authenticatedUserLookupsByCacheKey.set(key, {
           repository,
           origin: operationOptions?.origin ?? "polling",
@@ -314,7 +330,52 @@ export const ambientGitHubLayer = (options: {
         return yield* Fiber.join(lookup).pipe(Effect.interruptible)
       })
 
+      // Share only in-flight work. The API owns the 90-second success cache;
+      // an authoritative read after completion must still go to GitHub.
+      type PendingCount = {
+        fiber: Fiber.Fiber<number, GitHubServiceError>
+        waiters: number
+      }
+      const pendingCounts = new Map<string, PendingCount>()
+      const countOpenNonDraftPullRequests = Effect.fn(
+        "AmbientGitHub.countOpenNonDraftPullRequests",
+      )(function* (repository: GitHubRepository) {
+        const key = repositoryKey(repository)
+        return yield* Effect.acquireUseRelease(
+          Effect.gen(function* () {
+            const pending = pendingCounts.get(key)
+            if (pending) {
+              pending.waiters++
+              return pending
+            }
+            const fiber = yield* authenticated(
+              "background",
+              repository,
+              (service) => service.countOpenNonDraftPullRequests(repository),
+            ).pipe(Effect.forkIn(layerScope))
+            const request = { fiber, waiters: 1 }
+            pendingCounts.set(key, request)
+            fiber.addObserver(() => {
+              if (pendingCounts.get(key) === request) pendingCounts.delete(key)
+            })
+            return request
+          }),
+          (request) => Fiber.join(request.fiber).pipe(Effect.interruptible),
+          (request) =>
+            Effect.suspend(() => {
+              if (--request.waiters > 0) return Effect.void
+              if (pendingCounts.get(key) === request) pendingCounts.delete(key)
+              return Fiber.interrupt(request.fiber)
+            }),
+        )
+      })
+
       const service = {
+        countOpenNonDraftPullRequests,
+        resetPullRequestCount: (repository: GitHubRepository) => {
+          pendingCounts.delete(repositoryKey(repository))
+        },
+        pullRequestCountGeneration: () => countGeneration,
         getAuthenticatedUserLogin,
         getOpenPullRequestNumber: Effect.fn(
           "AmbientGitHub.getOpenPullRequestNumber",
@@ -338,13 +399,6 @@ export const ambientGitHubLayer = (options: {
               repository,
               headRefName,
             ),
-          ),
-        ),
-        countOpenNonDraftPullRequests: Effect.fn(
-          "AmbientGitHub.countOpenNonDraftPullRequests",
-        )((repository) =>
-          authenticated("background", repository, (service) =>
-            service.countOpenNonDraftPullRequests(repository),
           ),
         ),
         createDraftPullRequest: Effect.fn(

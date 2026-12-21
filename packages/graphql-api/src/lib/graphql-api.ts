@@ -49,7 +49,7 @@ import {
 } from "@ready-for-agent/db-service"
 import { resolvedCiFailureIncidentHistorySinceMs } from "@ready-for-agent/forge-contract"
 import {
-  type GitHubService,
+  GitHubService,
   isGitHubAuthenticationError,
 } from "@ready-for-agent/github-service"
 import {
@@ -765,6 +765,7 @@ export const DEFAULT_KEYMAXXER_METADATA_TIMEOUT = Duration.seconds(60)
 export const createGraphqlApi = <R>(
   runtime: ManagedRuntime.ManagedRuntime<GraphqlServices | R, unknown>,
   options: {
+    readonly countClock?: Effect.Effect<number>
     readonly agentBackendCwd?: string
     /** @deprecated Use agentBackendCwd */
     readonly opencodeCwd?: string
@@ -896,6 +897,134 @@ export const createGraphqlApi = <R>(
         return result.success
       })
 
+  const authoritativeCount = Effect.fn(
+    "graphql-api.Repository.pullRequestCount",
+  )(function* (repository: RepositoryRecord) {
+    const forgeRepository = {
+      forge: repository.forge,
+      forgeHost: repository.forgeHost,
+      projectPath: repository.projectPath,
+    }
+    // Forge is authoritative: open non-draft PRs/MRs regardless of
+    // Work Item ownership. GitHub observation failures must reach
+    // the dedicated query cache: converting one to zero would
+    // overwrite a last-known count with false data. Azure DevOps
+    // is not implemented and stays zero without a live call.
+    const forge = repository.forge
+    if (forge !== "github" && forge !== "gitlab") {
+      return 0
+    }
+    const observations = yield* forgeObservation({
+      ...repository,
+      forge,
+    })
+    if (forge === "gitlab") {
+      return yield* observations
+        .countOpenNonDraftPullRequests(forgeRepository)
+        .pipe(
+          Effect.catchTags({
+            GitLabProjectUnavailableError: () => Effect.succeed(0),
+            GitLabRequestError: () => Effect.succeed(0),
+          }),
+        )
+    }
+    return yield* observations.countOpenNonDraftPullRequests(forgeRepository)
+  })
+
+  const countClock = options.countClock ?? Clock.currentTimeMillis
+  type Observation = {
+    repository: Pick<RepositoryRecord, "forge" | "forgeHost" | "projectPath">
+    generation: number | undefined
+    count: number | null
+    refreshing: boolean
+    nextAttempt: number
+    throttleRetryAtMs: number | null
+    successfulLookupStartedAtMs: number | null
+    authenticationError: string | null
+  }
+  const counts = new Map<string, Observation>()
+  const observeCount = Effect.fn(
+    "graphql-api.Repository.pullRequestCountObservation",
+  )(function* (repository: RepositoryRecord) {
+    if (repository.forge !== "github") {
+      return { count: yield* authoritativeCount(repository), refreshing: false }
+    }
+    const github = yield* GitHubService
+    const now = yield* countClock
+    const generation = github.pullRequestCountGeneration?.(repository)
+    const previous = counts.get(repository.id)
+    const entry: Observation =
+      previous &&
+      previous.generation === generation &&
+      previous.repository.forgeHost === repository.forgeHost &&
+      previous.repository.projectPath === repository.projectPath
+        ? previous
+        : {
+            repository,
+            generation,
+            count: null,
+            refreshing: false,
+            nextAttempt: 0,
+            throttleRetryAtMs: null,
+            successfulLookupStartedAtMs: null,
+            authenticationError: null,
+          }
+    counts.set(repository.id, entry)
+    if (!entry.refreshing && now >= entry.nextAttempt) {
+      entry.refreshing = true
+      // The runtime owns this lookup across request aborts. Only mutate the
+      // captured entry: removal or credential replacement detaches it permanently.
+      runtime.runFork(
+        Effect.gen(function* () {
+          const result = yield* Effect.result(
+            github.countOpenNonDraftPullRequests({
+              forge: "github",
+              forgeHost: repository.forgeHost,
+              projectPath: repository.projectPath,
+            }),
+          )
+          const completed = yield* countClock
+          if (Result.isSuccess(result)) {
+            // Only a lookup begun after a credential failure can prove recovery.
+            entry.successfulLookupStartedAtMs = now
+            entry.authenticationError = null
+            entry.count = result.success
+            entry.throttleRetryAtMs = null
+            entry.nextAttempt = completed + 90_000
+          } else {
+            if (isGitHubAuthenticationError(result.failure)) {
+              entry.authenticationError = toGraphQLError(result.failure).message
+            }
+            entry.throttleRetryAtMs =
+              result.failure._tag === "GitHubThrottledError"
+                ? result.failure.retryAt
+                : null
+            entry.nextAttempt = entry.throttleRetryAtMs ?? completed + 10_000
+          }
+        }).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              entry.refreshing = false
+            }),
+          ),
+        ),
+      )
+    }
+    return {
+      count: entry.count,
+      refreshing: entry.refreshing,
+      authenticationError: entry.authenticationError,
+      throttleRetryAtMs:
+        entry.throttleRetryAtMs !== null && entry.throttleRetryAtMs > now
+          ? entry.throttleRetryAtMs
+          : null,
+      successfulLookupStartedAtMs: entry.successfulLookupStartedAtMs,
+      refreshAfterMs: entry.refreshing
+        ? 2_000
+        : Math.max(1_000, Math.min(120_000, entry.nextAttempt - now)),
+    }
+  })
+
   const listModels = Effect.fn("graphql-api.models")(function* () {
     const active = yield* ActiveAgentBackend
     const db = yield* DbService
@@ -987,6 +1116,15 @@ export const createGraphqlApi = <R>(
                         keymaxxerMetadataTimeout,
                         "findSecrets",
                       )
+                if (!ambientAuthentication) {
+                  const github = yield* GitHubService
+                  for (const [index, repo] of githubRepositories.entries()) {
+                    github.pullRequestCountGeneration?.(
+                      repo,
+                      githubTokenNames[index] ?? null,
+                    )
+                  }
+                }
                 // GitLab vault batch: on timeout/error, treat every repo as a
                 // vault miss and fall through to ambient hasCredentials so
                 // ambient-only GitLab stays usable when the vault is locked.
@@ -1868,53 +2006,20 @@ export const createGraphqlApi = <R>(
               ),
               context,
             ),
-          pullRequestCount: async (
-            repository: {
-              forge: string
-              forgeHost: string
-              projectPath: string
-            },
+          pullRequestCount: (
+            repository: RepositoryRecord,
             _args: unknown,
             context: GraphqlRequestContext,
+          ) => runGraphql(authoritativeCount(repository), context),
+          pullRequestCountObservation: (
+            repository: RepositoryRecord,
+            args: { github?: boolean | null },
+            context: GraphqlRequestContext,
           ) =>
-            runGraphql(
-              Effect.gen(function* () {
-                const forgeRepository = {
-                  forge: repository.forge,
-                  forgeHost: repository.forgeHost,
-                  projectPath: repository.projectPath,
-                }
-                // Forge is authoritative: open non-draft PRs/MRs regardless of
-                // Work Item ownership. GitHub observation failures must reach
-                // the dedicated query cache: converting one to zero would
-                // overwrite a last-known count with false data. Azure DevOps
-                // is not implemented and stays zero without a live call.
-                const forge = repository.forge
-                if (forge !== "github" && forge !== "gitlab") {
-                  return 0
-                }
-                const observations = yield* forgeObservation({
-                  ...repository,
-                  forge,
-                })
-                if (forge === "gitlab") {
-                  return yield* observations
-                    .countOpenNonDraftPullRequests(forgeRepository)
-                    .pipe(
-                      Effect.catchTags({
-                        GitLabProjectUnavailableError: () => Effect.succeed(0),
-                        GitLabRequestError: () => Effect.succeed(0),
-                      }),
-                    )
-                }
-                return yield* observations.countOpenNonDraftPullRequests(
-                  forgeRepository,
-                )
-              }).pipe(
-                Effect.withSpan("graphql-api.Repository.pullRequestCount"),
-              ),
-              context,
-            ),
+            args.github != null &&
+            args.github !== (repository.forge === "github")
+              ? null
+              : runGraphql(observeCount(repository), context),
           selectedCiGateDefinitions: async (
             repository: { id: string },
             _args: unknown,
@@ -2683,6 +2788,12 @@ export const createGraphqlApi = <R>(
                         ? {}
                         : { selectedCiGateDefinitions: selection }),
                     })
+                    if (identityChanging && repository.forge === "github") {
+                      // Removal can only see the new path after this save.
+                      counts.delete(repository.id)
+                      const github = yield* GitHubService
+                      github.resetPullRequestCount?.(repository)
+                    }
                     // Sync Active set (activate missing, drop unused). Prefer
                     // setSelectedOrInUse over activate so repository Saves do
                     // not retarget the process-wide proxy (harness default).
@@ -2976,6 +3087,9 @@ export const createGraphqlApi = <R>(
                         })
                       }
                     }
+                    counts.delete(repository.id)
+                    const github = yield* GitHubService
+                    github.resetPullRequestCount?.(repository, tokenName)
                     yield* activateRepositoryPolling(repository.id).pipe(
                       Effect.catch((error) =>
                         Effect.logWarning(
@@ -3288,7 +3402,17 @@ export const createGraphqlApi = <R>(
             runGraphql(
               Effect.gen(function* () {
                 const db = yield* DbService
+                // A UI observation may predate a settings change. Retire the
+                // current Forge path, including any authoritative-only cache.
+                const repository = (yield* db.listRepositories).find(
+                  ({ id }) => id === args.repositoryId,
+                )
                 yield* db.removeRepository(args.repositoryId)
+                counts.delete(args.repositoryId)
+                if (repository?.forge === "github") {
+                  const github = yield* GitHubService
+                  github.resetPullRequestCount?.(repository)
+                }
                 yield* suspendRepositoryPolling(args.repositoryId).pipe(
                   Effect.catch((error) =>
                     Effect.logWarning(
