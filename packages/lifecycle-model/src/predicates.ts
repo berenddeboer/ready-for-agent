@@ -84,10 +84,7 @@ export const relevantIssuePredicateContext = ({
 })
 
 export type ClosingPullRequestClassificationKind =
-  | "exact_owned"
-  | "pending_self"
-  | "competing"
-  | "deferred"
+  "exact_owned" | "pending_self" | "competing" | "deferred"
 
 export interface ClassifiedClosingPullRequest {
   readonly number: number

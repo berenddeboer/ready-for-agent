@@ -13,13 +13,7 @@ export const CLI_SCHEMA_VERSION = 1 as const
  * Long-running `start` is intentionally excluded.
  */
 export type FiniteCommandName =
-  | "add"
-  | "candidates"
-  | "intake"
-  | "retry"
-  | "set-model"
-  | "status"
-  | "skills"
+  "add" | "candidates" | "intake" | "retry" | "set-model" | "status" | "skills"
 
 /** Canonical Repository identity shared across finite CLI JSON documents. */
 export type CanonicalRepositoryIdentity = {
@@ -179,12 +173,7 @@ export type SetModelSuccessDocument = {
 }
 
 export type StatusLaneId =
-  | "QUEUE"
-  | "BUILD"
-  | "REVIEW"
-  | "PR"
-  | "ATTENTION"
-  | "MERGED"
+  "QUEUE" | "BUILD" | "REVIEW" | "PR" | "ATTENTION" | "MERGED"
 
 type StatusCauseChainLink = {
   readonly name?: string

@@ -1,10 +1,5 @@
 export type PipelineLaneId =
-  | "queue"
-  | "build"
-  | "review"
-  | "pr"
-  | "attention"
-  | "complete"
+  "queue" | "build" | "review" | "pr" | "attention" | "complete"
 
 /** Lifecycle lanes that host step chips (Build → Review → PR order). */
 export type LifecyclePipelineLaneId = "build" | "review" | "pr"

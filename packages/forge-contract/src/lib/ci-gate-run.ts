@@ -20,10 +20,7 @@ const NON_DECISIVE_STATUSES = new Set([
 ])
 
 export type CiGateObservedRunKind =
-  | "failure"
-  | "success"
-  | "pending"
-  | "non_decisive"
+  "failure" | "success" | "pending" | "non_decisive"
 
 /**
  * Classify one Forge-neutral CI Gate run. Provider order, not wall-clock

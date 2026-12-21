@@ -4,10 +4,7 @@ export const AGENT_TURN_TAIL_ITEM_LIMIT = 20
 export const AGENT_TURN_TAIL_ASSISTANT_TEXT_MAX = 2000
 
 export type AgentTurnTailAvailability =
-  | "available"
-  | "missing"
-  | "unavailable"
-  | "unsupported"
+  "available" | "missing" | "unavailable" | "unsupported"
 
 export type AgentTurnTailSourceEvent =
   | { readonly kind: "user"; readonly at: string }

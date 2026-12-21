@@ -5,10 +5,7 @@
  * recognized value.
  */
 export type ClaudeAuthProvider =
-  | "firstParty"
-  | "bedrock"
-  | "foundry"
-  | "unknown"
+  "firstParty" | "bedrock" | "foundry" | "unknown"
 
 export type ClaudeAuthStatus =
   | { readonly kind: "authenticated"; readonly provider: ClaudeAuthProvider }

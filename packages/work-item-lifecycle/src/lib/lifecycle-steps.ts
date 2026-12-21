@@ -221,8 +221,7 @@ export type LifecycleStepError =
 
 /** Errors runHandler may surface, including orchestrator DB reads mid-handler. */
 export type RunHandlerError =
-  | LifecycleStepError
-  | WorkItemLifecycleDatabaseError
+  LifecycleStepError | WorkItemLifecycleDatabaseError
 
 /**
  * Injected step handlers. Production adapters and tests both implement this

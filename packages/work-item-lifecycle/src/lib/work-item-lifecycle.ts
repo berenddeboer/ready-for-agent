@@ -362,9 +362,7 @@ const handlerFailureMessage = (error: RunHandlerError): string => {
 }
 
 type HandlerExitError =
-  | RunHandlerError
-  | GitHubThrottledError
-  | Cause.TimeoutError
+  RunHandlerError | GitHubThrottledError | Cause.TimeoutError
 
 const closeIssueEligibilityFailure = (
   cause: Cause.Cause<HandlerExitError>,
@@ -1426,8 +1424,7 @@ export type QueueError =
   | DatabaseError
 
 export type GetWorkItemError =
-  | WorkItemNotFoundError
-  | WorkItemLifecycleDatabaseError
+  WorkItemNotFoundError | WorkItemLifecycleDatabaseError
 
 export type ListWorkItemsError = WorkItemLifecycleDatabaseError
 
@@ -1495,10 +1492,7 @@ export type AbandonError =
   | JobNotFoundError
 
 export type HumanPrOutcome =
-  | "merged"
-  | "closed_unmerged"
-  | "merge_conflict"
-  | "merge_conflict_cleared"
+  "merged" | "closed_unmerged" | "merge_conflict" | "merge_conflict_cleared"
 
 export type ContinueAfterHumanPrOutcomeError =
   | WorkItemNotFoundError

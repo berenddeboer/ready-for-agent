@@ -10,10 +10,7 @@
 export const RESULT_CANDIDATE_CHAR_LIMIT = 500
 
 export type ResultLineFailureKind =
-  | "missing"
-  | "unknown_result"
-  | "invalid_argument"
-  | "invalid_payload"
+  "missing" | "unknown_result" | "invalid_argument" | "invalid_payload"
 
 const RESULT_PREFIX = /^READY_FOR_AGENT_RESULT:/i
 const RESULT_NAME = /^READY_FOR_AGENT_RESULT:\s*([A-Za-z0-9_]+)/i

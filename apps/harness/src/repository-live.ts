@@ -17,11 +17,7 @@ export const REPOSITORY_SSE_HEARTBEAT_INTERVAL_MS = 12_000
 export const REPOSITORY_SSE_STALE_AFTER_MS = 45_000
 
 export type RepositoryLiveStreamDisconnectReason =
-  | "complete"
-  | "stream_ended"
-  | "stale"
-  | "aborted"
-  | "error"
+  "complete" | "stream_ended" | "stale" | "aborted" | "error"
 
 export class RepositorySubscriptionStaleError extends Error {
   readonly heartbeatAgeMs: number

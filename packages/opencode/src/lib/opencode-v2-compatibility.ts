@@ -48,8 +48,7 @@ export type OpencodeUnavailable = {
 }
 
 export type OpencodeReadFailure =
-  | { readonly kind: "missing" }
-  | OpencodeUnavailable
+  { readonly kind: "missing" } | OpencodeUnavailable
 
 const transientFailure = (
   diagnostic: string = OPENCODE_V2_TRANSIENT_DIAGNOSTIC,

@@ -19,8 +19,7 @@ import {
 } from "./live-harness-control.ts"
 
 export type LiveHarnessPersistenceOutcome =
-  | { readonly kind: "already-present" }
-  | { readonly kind: "seeded" }
+  { readonly kind: "already-present" } | { readonly kind: "seeded" }
 
 export type LiveHarnessSeedControl = {
   readonly readState: () => LiveHarnessState

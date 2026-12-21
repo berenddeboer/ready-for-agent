@@ -28,6 +28,4 @@ export class AcpProtocolError extends Schema.TaggedError<AcpProtocolError>()(
 ) {}
 
 export type AcpClientError =
-  | AcpSpawnError
-  | AcpProcessExitError
-  | AcpProtocolError
+  AcpSpawnError | AcpProcessExitError | AcpProtocolError

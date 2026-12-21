@@ -19,15 +19,15 @@
     "generate": "genql --schema github.graphql --output ./src/internal/generated"
   },
   "dependencies": {
-    "@effect/platform-bun": "4.1.7",
+    "@effect/platform-bun": "4.2.1",
     "@ready-for-agent/forge-contract": "workspace:*",
-    "effect": "4.1.7",
+    "effect": "4.2.1",
     "tslib": "^2.9.1"
   },
   "devDependencies": {
-    "@effect/vitest": "4.1.7",
+    "@effect/vitest": "4.2.1",
     "@genql/cli": "^6.3.4",
-    "@types/bun": "^1.4.5",
+    "@types/bun": "^1.5.0",
     "vitest": "^5.1.2"
   }
 }

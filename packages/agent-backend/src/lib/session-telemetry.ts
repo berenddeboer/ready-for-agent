@@ -4,10 +4,7 @@ import type { AgentTurnTail } from "./agent-turn-tail.js"
 import type { AgentBackendDescriptor } from "./types.js"
 
 export type SessionTelemetryAvailability =
-  | "available"
-  | "missing"
-  | "unavailable"
-  | "unsupported"
+  "available" | "missing" | "unavailable" | "unsupported"
 
 export type SessionTelemetryModel = {
   readonly providerId: string

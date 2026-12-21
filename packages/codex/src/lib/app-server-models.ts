@@ -40,9 +40,7 @@ export type AppServerLine =
   | { readonly kind: "malformed"; readonly reason: string }
 
 type Incoming =
-  | AppServerLine
-  | { readonly kind: "closed" }
-  | { readonly kind: "overflow" }
+  AppServerLine | { readonly kind: "closed" } | { readonly kind: "overflow" }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)

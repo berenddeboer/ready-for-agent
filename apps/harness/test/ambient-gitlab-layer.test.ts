@@ -100,6 +100,7 @@ const glabProcessLayer = (options: {
       return ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(1),
         exitCode: Effect.succeed(exitCode),
+        exitStatus: Effect.succeed({ _tag: "Exited", code: exitCode }),
         isRunning: Effect.succeed(false),
         kill: () => Effect.void,
         stdin: {

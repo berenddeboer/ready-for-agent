@@ -15,9 +15,7 @@ import {
 import type { Forge } from "@ready-for-agent/lifecycle-model"
 
 export type ForgeObservationError =
-  | GitHubServiceError
-  | GitLabServiceError
-  | AzureDevOpsServiceError
+  GitHubServiceError | GitLabServiceError | AzureDevOpsServiceError
 
 export type ResolvedForgeObservation = ForgeObservation<ForgeObservationError>
 

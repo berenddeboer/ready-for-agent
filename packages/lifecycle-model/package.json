@@ -16,7 +16,7 @@
     }
   },
   "dependencies": {
-    "effect": "4.1.7",
+    "effect": "4.2.1",
     "tslib": "^2.9.1"
   },
   "devDependencies": {

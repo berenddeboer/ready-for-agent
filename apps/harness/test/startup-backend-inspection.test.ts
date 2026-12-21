@@ -15,8 +15,7 @@ import { inspectBackendsAtStartup } from "../src/server/startup-backend-inspecti
 import { describe, expect, it } from "bun:test"
 
 type SequencedInspect =
-  | { kind: "ready" }
-  | { kind: "fail"; error: () => AgentBackendError }
+  { kind: "ready" } | { kind: "fail"; error: () => AgentBackendError }
 
 const readyInspect = (backendId: AgentBackendId) => ({
   backend: getBuiltInAgentBackend(backendId)!.descriptor,

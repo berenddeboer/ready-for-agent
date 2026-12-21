@@ -278,9 +278,7 @@ export type PullRequestLifecycleStatus =
   | { readonly _tag: "not_found" }
 
 export type MergeRevalidationReason =
-  | "head_changed"
-  | "checks_not_green"
-  | "mergeability_changed"
+  "head_changed" | "checks_not_green" | "mergeability_changed"
 
 /**
  * Options for a Forge merge mutation. Always after the Check-Start Deadline

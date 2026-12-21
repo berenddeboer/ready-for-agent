@@ -17,12 +17,12 @@
   },
   "dependencies": {
     "@ready-for-agent/lifecycle-model": "workspace:*",
-    "effect": "4.1.7",
+    "effect": "4.2.1",
     "tslib": "^2.9.1",
     "@ready-for-agent/agent-backend": "workspace:*"
   },
   "devDependencies": {
-    "@effect/platform-bun": "4.1.7",
-    "@types/bun": "^1.4.5"
+    "@effect/platform-bun": "4.2.1",
+    "@types/bun": "^1.5.0"
   }
 }
