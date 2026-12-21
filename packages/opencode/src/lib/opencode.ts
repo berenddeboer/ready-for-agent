@@ -1175,6 +1175,7 @@ export const Opencode = {
                   sessionId: streamed.sessionId,
                   submittedPrompt: prompt,
                   hasBackgroundResult: input.hasBackgroundResult,
+                  collectBackgroundReplies: input.collectBackgroundReplies,
                 })
                 if (
                   outcome === undefined ||

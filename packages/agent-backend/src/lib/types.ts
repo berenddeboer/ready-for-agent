@@ -114,6 +114,8 @@ export interface InspectResult {
 export interface AgentTurnResult {
   readonly sessionId: string
   readonly assistantText: string
+  /** Terminal replies in order, including owned background continuations when requested. */
+  readonly assistantReplies?: readonly string[]
   /** Exact final assistant step's epoch milliseconds, when recovered from history. */
   readonly completedAt?: number
   /** Earlier assistant steps of the same prompt, when the reply is collected separately. */
@@ -139,6 +141,8 @@ export interface StartTurnInput {
 
 export interface ContinueTurnInput extends StartTurnInput {
   readonly sessionId: string
+  /** Include separate replies to background jobs launched by this prompt. */
+  readonly collectBackgroundReplies?: boolean
   /** OpenCode adapts the prompt from verified history. Other backends use the full prompt. */
   readonly promptFromHistory?: (prompts: readonly string[]) => string
   /** OpenCode only: identify result attempts (even malformed ones) in owned shell continuations. */

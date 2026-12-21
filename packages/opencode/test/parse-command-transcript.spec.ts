@@ -9,6 +9,138 @@ import { describe, expect, it } from "bun:test"
 
 const startedAfterMs = 1_000
 
+describe("repair reply collection", () => {
+  const prompt = { type: "user", text: "repair" }
+  const stop = (text: string) => ({
+    type: "assistant",
+    finish: "stop",
+    time: { completed: 1 },
+    content: [{ type: "text", text }],
+  })
+  const tools = {
+    ...stop(""),
+    finish: "tool-calls",
+    content: ["a", "b"].map((sessionID) => ({
+      type: "tool",
+      name: "subagent",
+      state: {
+        status: "completed",
+        metadata: { status: "running", sessionID },
+      },
+    })),
+  }
+  const notice = (childID: string) => ({
+    type: "synthetic",
+    metadata: { source: "subagent", state: "completed", childID },
+  })
+  const idle = { type: "idle", outcome: "succeeded" }
+  const decision =
+    "Allow access? Yes or no.\nREADY_FOR_AGENT_RESULT: DECISION_NEEDED"
+  const read = async (...messages: unknown[]) =>
+    (
+      await Effect.runPromise(
+        readPromptExecution({
+          submittedPrompt: prompt.text,
+          sessionId: "ses_repair",
+          collectBackgroundReplies: true,
+          transcript: {
+            info: { id: "ses_repair" },
+            messages: [prompt, tools, ...messages],
+          },
+        }),
+      )
+    ).outcome
+
+  it("retains separate replies to overlapping owned completions", async () => {
+    expect(
+      await read(
+        stop("Delegated"),
+        notice("a"),
+        notice("b"),
+        stop("Clean"),
+        stop(decision),
+        idle,
+      ),
+    ).toMatchObject({
+      reply: { assistantReplies: ["Delegated", "Clean", decision] },
+    })
+  })
+
+  it("does not borrow another reply after batched jobs settle", async () => {
+    for (const boundary of [idle, notice("other")]) {
+      expect(
+        await read(
+          stop("Delegated"),
+          notice("a"),
+          notice("b"),
+          stop("Both done"),
+          boundary,
+          stop(decision),
+        ),
+      ).toMatchObject({
+        reply: { assistantReplies: ["Delegated", "Both done"] },
+      })
+    }
+  })
+
+  it("rejects mixed completion notices without evidence of reply ownership", async () => {
+    for (const ids of [
+      ["a", "other"],
+      ["other", "a"],
+    ]) {
+      await expect(
+        read(
+          stop("Delegated"),
+          ...ids.map(notice),
+          stop(decision),
+          stop("Clean"),
+          idle,
+        ),
+      ).rejects.toThrow("unrelated")
+    }
+  })
+
+  it("propagates an owned continuation error instead of the delegation", async () => {
+    const error = { type: "provider", message: "failed" }
+    expect(
+      await read(
+        stop("Delegated"),
+        notice("a"),
+        { ...stop(""), finish: "error", error },
+        idle,
+      ),
+    ).toEqual({ kind: "error", error })
+  })
+
+  it("does not report a pending continuation as complete", async () => {
+    expect(await read(stop("Delegated"), notice("a"), idle)).toBeUndefined()
+    expect(
+      await read(stop("Delegated"), notice("a"), {
+        type: "assistant",
+        id: "pending",
+        time: {},
+        content: [],
+      }),
+    ).toEqual({ kind: "pending-assistant", id: "pending" })
+  })
+
+  it("accepts steering during tools and stops at a separate user turn", async () => {
+    const steer = { type: "user", text: "Check the permissions" }
+    expect(
+      await read(
+        steer,
+        stop("Delegated"),
+        notice("a"),
+        tools,
+        steer,
+        stop(decision),
+        steer,
+        stop("Unrelated"),
+      ),
+    ).toMatchObject({ reply: { assistantReplies: ["Delegated", decision] } })
+  })
+})
+
 it("follows only the submitted turn's completed shell work and retains all earlier marker attempts", async () => {
   const prompt = { type: "user", text: "Investigate" }
   const stop = (text: string) => ({
