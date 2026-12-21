@@ -1,8 +1,6 @@
-import { Effect, Stream } from "effect"
-import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { spawnOwned } from "@ready-for-agent/agent-backend"
+import { Effect } from "effect"
+import { runGitInWorktree, spawnCheckoutCommand } from "./checkout-execution.js"
 import { GitCommandError } from "./create-worktree-errors.js"
-import { repositoryProcessOptions } from "./repository-process-environment.js"
 
 export type GitRepository = {
   readonly localPath: string
@@ -19,33 +17,8 @@ export const runGit = (
   args: ReadonlyArray<string>,
 ) =>
   Effect.gen(function* () {
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
     const fullArgs = [...repositoryPrefix(repository), ...args]
-    const command = ChildProcess.make("git", fullArgs, {
-      cwd: repository.localPath,
-      ...repositoryProcessOptions(),
-      stdin: "ignore",
-    })
-
-    const result = yield* Effect.scoped(
-      Effect.gen(function* () {
-        const handle = yield* spawnOwned(spawner, command)
-        const [exitCode, stdout, stderr] = yield* Effect.all(
-          [
-            handle.exitCode,
-            Stream.decodeText(handle.stdout).pipe(Stream.mkString),
-            Stream.decodeText(handle.stderr).pipe(Stream.mkString),
-          ],
-          { concurrency: 3 },
-        )
-        return {
-          exitCode: Number(exitCode),
-          stdout,
-          stderr,
-        }
-      }),
-    )
-
+    const result = yield* runGitInWorktree(repository.localPath, fullArgs)
     if (result.exitCode !== 0) {
       const diagnostic = result.stderr.trim()
       return yield* new GitCommandError({
@@ -64,27 +37,55 @@ export const runGit = (
     return result.stdout
   })
 
+// A bare repository can be configured via a wrapper whose .git points to
+// .bare. Creation and recovery must plan relative to the same Git directory.
+export const resolveWorktreeRepository = (repository: GitRepository) =>
+  Effect.gen(function* () {
+    const localPath = repository.isBare
+      ? (yield* runGit(repository, ["rev-parse", "--absolute-git-dir"])).trim()
+      : repository.localPath
+    return { localPath, isBare: repository.isBare }
+  })
+
 export const gitExitCode = (
   repository: GitRepository,
   args: ReadonlyArray<string>,
 ) =>
-  Effect.gen(function* () {
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-    const fullArgs = [...repositoryPrefix(repository), ...args]
-    const code = yield* Effect.scoped(
-      Effect.gen(function* () {
-        const handle = yield* spawnOwned(
-          spawner,
-          ChildProcess.make("git", fullArgs, {
-            cwd: repository.localPath,
-            ...repositoryProcessOptions(),
-            stdin: "ignore",
-            stdout: "ignore",
-            stderr: "ignore",
-          }),
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fullArgs = [...repositoryPrefix(repository), ...args]
+      const handle = yield* spawnCheckoutCommand(
+        repository.localPath,
+        "git",
+        fullArgs,
+        "ignore",
+      )
+      return Number(yield* handle.exitCode)
+    }),
+  )
+
+export const branchCheckedOutAt = (
+  repository: GitRepository,
+  branchName: string,
+  worktreePath: string,
+) =>
+  runGit(repository, ["worktree", "list", "--porcelain"]).pipe(
+    Effect.map((output) => {
+      const normalized = worktreePath.replace(/[/\\]+$/, "")
+      const blocks = output.split("\n\n")
+      return blocks.some((block) => {
+        const lines = block.split("\n")
+        const pathLine = lines.find((line) => line.startsWith("worktree "))
+        const branchLine = lines.find((line) => line.startsWith("branch "))
+        if (pathLine === undefined || branchLine === undefined) {
+          return false
+        }
+        const path = pathLine.slice("worktree ".length).replace(/[/\\]+$/, "")
+        const branch = branchLine.slice("branch ".length)
+        return (
+          path === normalized &&
+          (branch === `refs/heads/${branchName}` || branch === branchName)
         )
-        return yield* handle.exitCode
-      }),
-    )
-    return Number(code)
-  })
+      })
+    }),
+  )

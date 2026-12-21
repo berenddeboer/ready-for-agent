@@ -1,10 +1,6 @@
 import { Effect, FileSystem, Stream } from "effect"
-import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import {
-  AgentBackend,
-  agentBackendLabel,
-  spawnOwned,
-} from "@ready-for-agent/agent-backend"
+import { AgentBackend, agentBackendLabel } from "@ready-for-agent/agent-backend"
+import { spawnCheckoutCommand } from "./checkout-execution.js"
 import {
   type InstallCommand,
   type InstallPlan,
@@ -17,7 +13,6 @@ import {
   WorktreeContextMissingError,
 } from "./install-dependencies-errors.js"
 import type { LifecycleStepContext } from "./lifecycle-steps.js"
-import { repositoryProcessOptions } from "./repository-process-environment.js"
 import { promptUserContentSection } from "./sanitize-prompt-user-content.js"
 
 const STDERR_DIAGNOSTIC_LIMIT = 4_000
@@ -64,17 +59,14 @@ const resolveWorktreePath = (context: LifecycleStepContext) =>
 
 const runInstallCommand = (cwd: string, install: InstallCommand) =>
   Effect.gen(function* () {
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-    const command = ChildProcess.make(install.command, install.args, {
-      cwd,
-      ...repositoryProcessOptions(),
-      stdin: "ignore",
-      stdout: "ignore",
-    })
-
     const result = yield* Effect.scoped(
       Effect.gen(function* () {
-        const handle = yield* spawnOwned(spawner, command)
+        const handle = yield* spawnCheckoutCommand(
+          cwd,
+          install.command,
+          install.args,
+          "stderr",
+        )
         const [exitCode, stderr] = yield* Effect.all(
           [
             handle.exitCode,

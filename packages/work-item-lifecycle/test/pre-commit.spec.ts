@@ -17,14 +17,22 @@ import {
   AgentBackendSessionIdMissingError,
   AgentBackendTimeoutError,
 } from "@ready-for-agent/agent-backend"
+import { DatabaseTest } from "@ready-for-agent/db/test"
+import { DbService, DbServiceLive } from "@ready-for-agent/db-service"
 import type { LifecycleStepContext } from "../src/index.js"
 import {
+  CheckoutExecution,
   PreCommitInvalidWorktreeContextError,
   PreCommitOpenCodeError,
   PreCommitSessionContextMissingError,
   PreCommitWorktreeContextMissingError,
+  assessChanges,
+  createWorktree,
+  localCheckoutExecution,
+  localCleanup,
   makeWorkItemId,
   preCommit,
+  workItemWorktreePath,
 } from "../src/index.js"
 import { describe, expect, it } from "bun:test"
 
@@ -139,6 +147,83 @@ const writeHook = async (root: string, body: string) => {
 }
 
 describe("preCommit", () => {
+  it("creates, stages, runs hooks and cleans up only in the selected checkout", () =>
+    withTempGit(async (source) => {
+      const root = await mkdtemp(join(tmpdir(), "rfa-selected-"))
+      try {
+        const selected = join(root, "selected")
+        const context = baseContext(null)
+        const other = workItemWorktreePath({
+          ...context,
+          localPath: source,
+          isBare: false,
+          projectPath: "acme/widgets",
+          tmpDir: root,
+        })
+        await mkdir(other, { recursive: true })
+        await initGitRepo(other)
+        await writeFile(join(other, "untouched.txt"), "untracked")
+        await writeHook(
+          source,
+          "#!/bin/sh\ngit diff --cached --name-only > hook.log\n",
+        )
+        await Effect.runPromise(
+          Effect.gen(function* () {
+            const db = yield* DbService
+            const repository = yield* db.addRepository({
+              forge: "github",
+              forgeHost: "github.com",
+              projectPath: "acme/widgets",
+              localPath: source,
+              isBare: false,
+            })
+            const input = { ...context, repositoryId: repository.id }
+            const created = yield* createWorktree(input, { tmpDir: root })
+            expect(created.worktreePath).toBe(selected)
+            const step = { ...input, ...created }
+            yield* Effect.promise(() =>
+              writeFile(join(selected, "change.txt"), "new"),
+            )
+            expect(yield* assessChanges(step)).toEqual({ _tag: "changes" })
+            yield* preCommit(step)
+            expect(
+              yield* Effect.promise(() =>
+                readFile(join(selected, "hook.log"), "utf8"),
+              ),
+            ).toBe("change.txt\n")
+            // A restart may restore the default selector. Only the recorded
+            // checkout belongs to this Work Item.
+            yield* localCleanup(step, { tmpDir: root }).pipe(
+              Effect.provideService(CheckoutExecution, localCheckoutExecution),
+            )
+          }).pipe(
+            Effect.provideService(CheckoutExecution, {
+              ...localCheckoutExecution,
+              worktreePath: (_, planned) => {
+                expect(planned).toBe(other)
+                return selected
+              },
+            }),
+            Effect.provide(stubOpencode({})),
+            Effect.provide(DbServiceLive),
+            Effect.provide(DatabaseTest),
+            Effect.provide(PlatformLayer),
+          ),
+        )
+        expect(await stat(selected).catch(() => null)).toBeNull()
+        expect(await readFile(join(other, "untouched.txt"), "utf8")).toBe(
+          "untracked",
+        )
+        const status = Bun.spawnSync(["git", "status", "--porcelain"], {
+          cwd: other,
+        })
+        expect(status.exitCode).toBe(0)
+        expect(status.stdout.toString()).toBe("?? untouched.txt\n")
+      } finally {
+        await rm(root, { recursive: true, force: true })
+      }
+    }))
+
   it("rejects missing worktree context", async () => {
     const error = await run(preCommit(baseContext(null)).pipe(Effect.flip))
     expect(error).toBeInstanceOf(PreCommitWorktreeContextMissingError)

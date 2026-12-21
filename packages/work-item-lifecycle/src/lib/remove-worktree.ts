@@ -1,14 +1,22 @@
 import { Duration, Effect, FileSystem, Path } from "effect"
 import { DbService, type RepositoryRecord } from "@ready-for-agent/db-service"
+import { CheckoutExecution } from "./checkout-execution.js"
 import {
   CreateWorktreeRepositoryNotFoundError,
   GitCommandError,
+  WorktreeConflictError,
 } from "./create-worktree-errors.js"
 import {
   forgePullRequestMutations,
   toForgeRepository,
 } from "./forge-mutation.js"
-import { type GitRepository, gitExitCode, runGit } from "./git.js"
+import {
+  type GitRepository,
+  branchCheckedOutAt,
+  gitExitCode,
+  resolveWorktreeRepository,
+  runGit,
+} from "./git.js"
 import type { LifecycleStepContext } from "./lifecycle-steps.js"
 import { RemoveWorktreeRemoteError } from "./remove-worktree-errors.js"
 import { workItemBranchName, workItemWorktreePath } from "./worktree-names.js"
@@ -37,11 +45,6 @@ const resolveRepository = (repositoryId: string) =>
     }
     return repository
   })
-
-const asGitRepository = (repository: RepositoryRecord): GitRepository => ({
-  localPath: repository.localPath,
-  isBare: repository.isBare,
-})
 
 const worktreeListContains = (
   repository: GitRepository,
@@ -164,6 +167,24 @@ const removeRemoteArtifacts = (input: {
     }
   })
 
+// Git records the canonical path. If the checkout has already disappeared,
+// resolve symlinks in the remaining parent directories instead.
+const canonicalCheckoutPath = (selectedPath: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    let ancestor = selectedPath
+    while (!(yield* fs.exists(ancestor))) {
+      const parent = path.dirname(ancestor)
+      if (parent === ancestor) return selectedPath
+      ancestor = parent
+    }
+    return path.resolve(
+      yield* fs.realPath(ancestor),
+      path.relative(ancestor, selectedPath),
+    )
+  })
+
 const removeLocalArtifacts = (
   repository: RepositoryRecord,
   context: LifecycleStepContext,
@@ -171,7 +192,7 @@ const removeLocalArtifacts = (
 ) =>
   Effect.gen(function* () {
     const pathService = yield* Path.Path
-    const gitRepository = asGitRepository(repository)
+    const gitRepository = yield* resolveWorktreeRepository(repository)
 
     const branchName = workItemBranchName({
       projectPath: repository.projectPath,
@@ -181,7 +202,7 @@ const removeLocalArtifacts = (
     })
 
     const plannedPath = workItemWorktreePath({
-      localPath: repository.localPath,
+      localPath: gitRepository.localPath,
       isBare: repository.isBare,
       projectPath: repository.projectPath,
       issueNumber: context.issueNumber,
@@ -190,13 +211,27 @@ const removeLocalArtifacts = (
       tmpDir: options.tmpDir,
     })
 
-    const candidates = new Set<string>()
-    candidates.add(pathService.resolve(plannedPath))
-    if (context.worktreePath !== null && context.worktreePath.trim() !== "") {
-      candidates.add(pathService.resolve(context.worktreePath))
-    }
-
-    for (const worktreePath of candidates) {
+    // Creation writes only to the selected path and persists its real path on
+    // success. Recompute only before persistence: the plan may point elsewhere.
+    const persisted = context.worktreePath?.trim() ? context.worktreePath : null
+    const execution = yield* CheckoutExecution
+    const selectedPath = pathService.resolve(
+      persisted ?? execution.worktreePath(context, plannedPath),
+    )
+    // A wrapper can redirect the planned location just like a custom selector.
+    // Require Git ownership before removing an unrecorded redirected path.
+    const needsOwnershipCheck =
+      persisted === null &&
+      (selectedPath !== pathService.resolve(plannedPath) ||
+        pathService.resolve(repository.localPath) !==
+          pathService.resolve(gitRepository.localPath))
+    const worktreePath = needsOwnershipCheck
+      ? yield* canonicalCheckoutPath(selectedPath)
+      : selectedPath
+    const owned =
+      !needsOwnershipCheck ||
+      (yield* branchCheckedOutAt(gitRepository, branchName, worktreePath))
+    if (owned) {
       const listed = yield* worktreeListContains(gitRepository, worktreePath)
       if (listed) {
         const forceRemoveOnce = runGit(gitRepository, [
@@ -258,6 +293,20 @@ const removeLocalArtifacts = (
       }
     }
 
+    // An interruption may leave files after Git drops the registration.
+    // Without a registration we cannot distinguish them from a rejected directory.
+    if (
+      !owned &&
+      (yield* pathExists(worktreePath)) &&
+      !(yield* worktreeListContains(gitRepository, worktreePath))
+    ) {
+      return yield* new WorktreeConflictError({
+        message: `Cannot verify ownership of remaining checkout directory ${worktreePath} for branch ${branchName}. Inspect the directory before retrying cleanup.`,
+        branchName,
+        worktreePath,
+      })
+    }
+
     const hasBranch =
       (yield* gitExitCode(gitRepository, [
         "show-ref",
@@ -305,5 +354,6 @@ export const removeWorktree = (
 
 export type RemoveWorktreeError =
   | CreateWorktreeRepositoryNotFoundError
+  | WorktreeConflictError
   | GitCommandError
   | RemoveWorktreeRemoteError

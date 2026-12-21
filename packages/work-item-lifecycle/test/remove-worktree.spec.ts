@@ -3,7 +3,9 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  rename,
   rm,
+  symlink,
   writeFile,
 } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -31,7 +33,9 @@ import {
   type KeymaxxerServiceShape,
 } from "@ready-for-agent/keymaxxer-service"
 import {
+  CheckoutExecution,
   createWorktree,
+  localCheckoutExecution,
   localCleanup,
   makeWorkItemId,
   removeWorktree,
@@ -613,6 +617,219 @@ describe("removeWorktree", () => {
       await rm(root, { recursive: true, force: true })
     }
   })
+
+  it("reports a missing bare repository and preserves the checkout for retry", async () => {
+    const root = await mkdtemp(join(tmpdir(), "rfa-missing-bare-"))
+    try {
+      const bare = await initBareRepository(root)
+      const moved = join(root, "moved.git")
+      await run(
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const repository = yield* db.addRepository({
+            forge: "github",
+            forgeHost: "github.com",
+            projectPath: "acme/widgets",
+            localPath: bare,
+            isBare: true,
+          })
+          const context = baseContext({
+            workItemId: makeWorkItemId(),
+            repositoryId: repository.id,
+          })
+          const created = yield* createWorktree(context)
+          const cleanup = localCleanup({ ...context, ...created })
+          yield* Effect.promise(() => rename(bare, moved))
+          const failure = yield* cleanup.pipe(Effect.flip)
+          expect(failure.message).toContain(bare)
+          const fs = yield* FileSystem.FileSystem
+          expect(
+            yield* fs.readFileString(join(created.worktreePath, "README.md")),
+          ).toBe("# widgets\n")
+          yield* Effect.promise(() => rename(moved, bare))
+          yield* cleanup
+          expect(yield* fs.exists(created.worktreePath)).toBe(false)
+        }),
+      )
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it("recovers a selected path derived from a bare repository wrapper", async () => {
+    const root = await mkdtemp(join(tmpdir(), "rfa-wrapper-"))
+    try {
+      const bare = await initBareRepository(root)
+      const project = join(root, "wrapper")
+      await mkdir(project)
+      await git(project, ["clone", "--bare", bare, ".bare"])
+      await writeFile(join(project, ".git"), "gitdir: ./.bare\n")
+      const path = await run(
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const repository = yield* db.addRepository({
+            forge: "github",
+            forgeHost: "github.com",
+            projectPath: "acme/widgets",
+            localPath: project,
+            isBare: true,
+          })
+          const context = baseContext({
+            workItemId: makeWorkItemId(),
+            repositoryId: repository.id,
+          })
+          const created = yield* createWorktree(context)
+          yield* localCleanup(context)
+          return created.worktreePath
+        }).pipe(
+          Effect.provideService(CheckoutExecution, {
+            ...localCheckoutExecution,
+            worktreePath: (_, planned) => `${planned}-selected`,
+          }),
+        ),
+      )
+      expect(await Bun.file(join(path, "README.md")).exists()).toBe(false)
+      expect(
+        await git(project, ["worktree", "list", "--porcelain"]),
+      ).not.toContain(path)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it.each([
+    "present",
+    "missing",
+    "unregistered with residual files",
+    "residual files without branch",
+  ])(
+    "recovers an unrecorded checkout under a symlinked parent: %s",
+    async (state) => {
+      const root = await mkdtemp(join(tmpdir(), "rfa-recover-link-"))
+      try {
+        const bare = await initBareRepository(root)
+        const parent = join(root, "linked")
+        const realParent = join(root, "real")
+        await mkdir(realParent)
+        await symlink(realParent, parent, "dir")
+        const selected = join(parent, "selected")
+        const workItemId = makeWorkItemId()
+        await run(
+          Effect.gen(function* () {
+            const db = yield* DbService
+            const repository = yield* db.addRepository({
+              forge: "github",
+              forgeHost: "github.com",
+              projectPath: "acme/widgets",
+              localPath: bare,
+              isBare: true,
+            })
+            const context = baseContext({
+              workItemId,
+              repositoryId: repository.id,
+            })
+            const created = yield* createWorktree(context)
+            // Simulate interruption before the returned real path is persisted.
+            if (state === "missing") {
+              yield* Effect.promise(() => rm(selected, { recursive: true }))
+            }
+            if (
+              state === "unregistered with residual files" ||
+              state === "residual files without branch"
+            ) {
+              const marker = join(selected, "residual")
+              yield* Effect.promise(async () => {
+                const branch = await git(selected, ["branch", "--show-current"])
+                await git(bare, [
+                  "worktree",
+                  "remove",
+                  "--force",
+                  created.worktreePath,
+                ])
+                if (state === "residual files without branch") {
+                  await git(bare, ["branch", "-D", branch])
+                }
+                await mkdir(selected)
+                await writeFile(marker, "keep")
+              })
+              const error = yield* localCleanup(context).pipe(Effect.flip)
+              expect(error._tag).toBe("WorktreeConflictError")
+              if (error._tag === "WorktreeConflictError") {
+                expect(error.worktreePath).toBe(created.worktreePath)
+                expect(error.branchName).toContain(workItemId)
+              }
+              expect(error.message).toContain(created.worktreePath)
+              expect(
+                yield* Effect.promise(() => readFile(marker, "utf8")),
+              ).toBe("keep")
+              yield* Effect.promise(() => rm(selected, { recursive: true }))
+            }
+            yield* localCleanup(context)
+          }).pipe(
+            Effect.provideService(CheckoutExecution, {
+              ...localCheckoutExecution,
+              worktreePath: () => selected,
+            }),
+          ),
+        )
+        expect(await Bun.file(join(selected, "README.md")).exists()).toBe(false)
+        expect(await git(bare, ["branch", "--list", `*${workItemId}`])).toBe("")
+      } finally {
+        await rm(root, { recursive: true, force: true })
+      }
+    },
+  )
+
+  it.each(["unrelated directory", "another branch"])(
+    "preserves a rejected custom checkout containing %s on cleanup",
+    async (kind) => {
+      const root = await mkdtemp(join(tmpdir(), "rfa-rejected-"))
+      try {
+        const bare = await initBareRepository(root)
+        const selected = join(root, "selected")
+        if (kind === "another branch") {
+          await git(bare, ["worktree", "add", "-b", "other", selected, "HEAD"])
+        } else {
+          await mkdir(selected)
+        }
+        const marker = join(selected, "untracked.txt")
+        await writeFile(marker, "keep")
+        await run(
+          Effect.gen(function* () {
+            const db = yield* DbService
+            const repository = yield* db.addRepository({
+              forge: "github",
+              forgeHost: "github.com",
+              projectPath: "acme/widgets",
+              localPath: bare,
+              isBare: true,
+            })
+            const context = baseContext({
+              workItemId: makeWorkItemId(),
+              repositoryId: repository.id,
+            })
+            const conflict = yield* createWorktree(context).pipe(Effect.flip)
+            expect(conflict._tag).toBe("WorktreeConflictError")
+            if (kind === "unrelated directory") {
+              // Indistinguishable from residual files after an interrupted cleanup.
+              const error = yield* localCleanup(context).pipe(Effect.flip)
+              expect(error.message).toContain("Cannot verify ownership")
+            } else {
+              yield* localCleanup(context)
+            }
+          }).pipe(
+            Effect.provideService(CheckoutExecution, {
+              ...localCheckoutExecution,
+              worktreePath: () => selected,
+            }),
+          ),
+        )
+        expect(await readFile(marker, "utf8")).toBe("keep")
+      } finally {
+        await rm(root, { recursive: true, force: true })
+      }
+    },
+  )
 
   it("locally removes the worktree and branch without remote cleanup", async () => {
     const root = await mkdtemp(join(tmpdir(), "rfa-local-cleanup-"))

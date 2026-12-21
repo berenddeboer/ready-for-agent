@@ -54,8 +54,9 @@ import {
 } from "@ready-for-agent/opencode"
 import { SqliteQueueServiceLive } from "@ready-for-agent/sqlite-queue-service"
 import {
-  LifecycleStepsLive,
+  type CheckoutExecutionShape,
   SharedAgentTurnAdmissionLive,
+  makeLifecycleStepsLive,
   makeWorkItemLifecycleLive,
 } from "@ready-for-agent/work-item-lifecycle"
 import type { ApplicationRequestContext } from "../application-request-context.js"
@@ -90,6 +91,7 @@ export interface Application {
 }
 
 export interface CreateApplicationOptions {
+  readonly checkoutExecution?: CheckoutExecutionShape
   readonly startWorker?: boolean
   readonly sidecarLayerOptions?: SidecarLayerOptions
   /**
@@ -443,7 +445,7 @@ export const createApplication = async (
   const lifecycleLayer = makeWorkItemLifecycleLive({
     inspectCwd: toolCwd,
   }).pipe(
-    Layer.provideMerge(LifecycleStepsLive),
+    Layer.provideMerge(makeLifecycleStepsLive(options.checkoutExecution)),
     Layer.provideMerge(admissionLayer),
     Layer.provideMerge(databaseLayer),
     Layer.provideMerge(queueLayer),

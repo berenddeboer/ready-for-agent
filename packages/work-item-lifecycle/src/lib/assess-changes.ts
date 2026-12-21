@@ -1,10 +1,5 @@
-import { Effect, FileSystem, Stream } from "effect"
-import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import {
-  AgentBackend,
-  agentBackendLabel,
-  spawnOwned,
-} from "@ready-for-agent/agent-backend"
+import { Effect, FileSystem } from "effect"
+import { AgentBackend, agentBackendLabel } from "@ready-for-agent/agent-backend"
 import { workItemOriginPolicy } from "@ready-for-agent/lifecycle-model"
 import {
   AssessChangesInvalidWorktreeContextError,
@@ -14,11 +9,11 @@ import {
   AssessChangesStartingCommitMissingError,
   AssessChangesWorktreeContextMissingError,
 } from "./assess-changes-errors.js"
+import { runGitInWorktree } from "./checkout-execution.js"
 import { buildCiRepairNoChangeConfirmationPrompt } from "./ci-repair-work-item.js"
 import { GitCommandError } from "./create-worktree-errors.js"
 import { parseDecisionNeeded } from "./decision-needed.js"
 import type { LifecycleStepContext } from "./lifecycle-steps.js"
-import { repositoryProcessOptions } from "./repository-process-environment.js"
 import { DEFAULT_LIFECYCLE_MAX_DURATIONS } from "./types.js"
 
 export type AssessChangesResult =
@@ -87,45 +82,26 @@ const resolveSessionId = (context: LifecycleStepContext) => {
   return Effect.succeed(sessionId)
 }
 
-const runGitInWorktree = (cwd: string, args: ReadonlyArray<string>) =>
+const checkedGit = (cwd: string, args: readonly string[]) =>
   Effect.gen(function* () {
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-    const command = ChildProcess.make("git", args, {
-      cwd,
-      ...repositoryProcessOptions(),
-      stdin: "ignore",
-    })
-
-    return yield* Effect.scoped(
-      Effect.gen(function* () {
-        const handle = yield* spawnOwned(spawner, command)
-        const [exitCode, stdout, stderr] = yield* Effect.all(
-          [
-            handle.exitCode,
-            Stream.decodeText(handle.stdout).pipe(Stream.mkString),
-            Stream.decodeText(handle.stderr).pipe(Stream.mkString),
-          ],
-          { concurrency: 3 },
-        )
-        if (Number(exitCode) !== 0) {
-          return yield* new GitCommandError({
-            message: `git ${args.join(" ")} failed with exit ${exitCode}`,
-            command: "git",
-            args: [...args],
-            cwd,
-            exitCode: Number(exitCode),
-            stderr: stderr.trim(),
-          })
-        }
-        return stdout
-      }),
-    )
+    const { exitCode, stdout, stderr } = yield* runGitInWorktree(cwd, args)
+    if (exitCode !== 0) {
+      return yield* new GitCommandError({
+        message: `git ${args.join(" ")} failed with exit ${exitCode}`,
+        command: "git",
+        args: [...args],
+        cwd,
+        exitCode,
+        stderr: stderr.trim(),
+      })
+    }
+    return stdout
   })
 
 const hasWorkingTreeChanges = (worktreePath: string) =>
   // Implement writes a scope handoff even when the repair needs no code.
   // Match Commit's treatment of harness metadata.
-  runGitInWorktree(worktreePath, [
+  checkedGit(worktreePath, [
     "status",
     "--porcelain",
     "--",
@@ -137,7 +113,7 @@ const hasCommitsAfterStartingOid = (
   worktreePath: string,
   startingCommitOid: string,
 ) =>
-  runGitInWorktree(worktreePath, [
+  checkedGit(worktreePath, [
     "rev-list",
     "--count",
     `${startingCommitOid}..HEAD`,
