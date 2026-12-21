@@ -63,20 +63,34 @@ const waitingForGitHubWorkItem = {
 
 describe("WorkItemLifecycleStatus", () => {
   test("shows Decision needed and Resume without an answer form or Retry", () => {
+    const request = [
+      "**High finding fixed.** The regression test passed.",
+      "",
+      "**Medium finding remains open.** Verification requires `ssm:PutParameter`.",
+      "",
+      "Please authorize one option:",
+      "",
+      "1. **Recommended:** Grant narrowly scoped access.",
+      "2. Authorize a one-time write.",
+      "",
+      "No production changes were made.",
+      "",
+      '<img src="x" onerror="alert(1)">',
+      "",
+      "[unsafe](javascript:alert) ![pixel](https://example.org/pixel)",
+    ].join("\n")
     const decisionNeeded = {
       ...waitingForGitHubWorkItem,
       state: "NEEDS_HUMAN",
       stateLabel: "Decision needed",
       status: "NEEDS_HUMAN",
       statusLabel: "Decision needed",
-      statusMessage:
-        "Should private-repository onboarding use signed enrollment or a GitHub App?",
+      statusMessage: request,
       canResume: true,
       canRetry: false,
       isTerminal: true,
       failureCode: "decision_needed",
-      decisionRequest:
-        "Should private-repository onboarding use signed enrollment or a GitHub App?",
+      decisionRequest: request,
       sessionId: "ses_decision",
     } satisfies WorkItem
     const html = renderToStaticMarkup(
@@ -85,7 +99,16 @@ describe("WorkItemLifecycleStatus", () => {
       </QueryClientProvider>,
     )
     expect(html).toContain("Decision needed")
-    expect(html).toContain("signed enrollment")
+    expect(html).toContain("<p><strong>High finding fixed.</strong>")
+    expect(html).toContain("<p><strong>Medium finding remains open.</strong>")
+    expect(html).toContain("<code>ssm:PutParameter</code>")
+    expect(html).toContain("<ol>")
+    expect(html).toContain("<li><strong>Recommended:</strong>")
+    expect(html).toContain("<li>Authorize a one-time write.</li>")
+    expect(html).toContain("<p>No production changes were made.</p>")
+    expect(html).not.toContain("<img")
+    expect(html).not.toContain("onerror")
+    expect(html).not.toContain("javascript:")
     expect(html).toContain(">Resume<")
     expect(html).not.toContain(">Retry<")
     expect(html).not.toContain("<textarea")
@@ -100,7 +123,7 @@ describe("WorkItemLifecycleStatus", () => {
       status: "NEEDS_HUMAN",
       statusLabel: "Needs human",
       statusMessage:
-        "Merge would trigger production deployment despite the deployment freeze",
+        "Merge would trigger production deployment despite the **deployment freeze**",
       canResume: true,
       canRetry: false,
       isTerminal: true,
@@ -113,7 +136,7 @@ describe("WorkItemLifecycleStatus", () => {
         <WorkItemLifecycleStatus workItem={mergeHandoff} compact />
       </QueryClientProvider>,
     )
-    expect(html).toContain("deployment freeze")
+    expect(html).toContain("**deployment freeze**")
     expect(html).toContain(">Resume<")
     expect(html).not.toContain(">Retry<")
     expect(html).not.toContain("<textarea")

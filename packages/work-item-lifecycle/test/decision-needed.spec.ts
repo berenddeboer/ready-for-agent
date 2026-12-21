@@ -35,6 +35,36 @@ describe("parseDecisionNeeded", () => {
     })
   })
 
+  it("preserves Markdown spacing and validates the entire final answer", () => {
+    const request = [
+      "**High finding fixed.** The regression test passed.",
+      "",
+      "**Medium finding remains open.** Verification requires `ssm:PutParameter`.",
+      "",
+      "Please authorize one option:",
+      "",
+      "1. **Recommended:** Grant narrowly scoped access.",
+      "   - Only for this parameter.",
+      "2. Authorize a one-time write.",
+      "",
+      "No production changes were made.",
+    ].join("\n")
+    const answer = `${request}\n\nREADY_FOR_AGENT_RESULT: DECISION_NEEDED\n`
+    expect(parseDecisionNeeded(answer)).toEqual({ _tag: "needed", request })
+    expect(parseDecisionNeeded(`${answer}\nTrailing text`)._tag).toBe("invalid")
+  })
+
+  it("counts wrapped result lines when rejecting conflicts and duplicates", () => {
+    for (const result of ["REVIEW_CLEAN", "DECISION_NEEDED"]) {
+      const answer = [
+        "Which option?",
+        `\`READY_FOR_AGENT_RESULT: ${result}\``,
+        "READY_FOR_AGENT_RESULT: DECISION_NEEDED",
+      ].join("\n")
+      expect(parseDecisionNeeded(answer)._tag).toBe("invalid")
+    }
+  })
+
   it("rejects a marker with no request, a duplicate, or a contradictory result", () => {
     expect(
       parseDecisionNeeded("READY_FOR_AGENT_RESULT: DECISION_NEEDED")._tag,

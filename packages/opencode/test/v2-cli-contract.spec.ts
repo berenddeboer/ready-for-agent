@@ -494,6 +494,8 @@ const openFixture = async (): Promise<Fixture> => {
             "tool_calls",
           )
         }
+        if (content?.includes("BER-130 apply findings"))
+          return chatReply({ content: REPAIR_DECISION })
         if (content?.includes(RESUME_PROMPT)) {
           return chatReply({ content: RESUME_REPLY })
         }
@@ -1641,6 +1643,13 @@ describe("installed OpenCode V2 production CLI contract", () => {
                     .slice(beforeRecovery)
                     .some(({ args }) => args[0] === "run"),
                 ).toBe(false)
+                const review = yield* backend.continueTurn({
+                  ...options,
+                  sessionId: started.sessionId,
+                  prompt: "BER-130 apply findings",
+                  replyToPromptOnly: "verbatim",
+                })
+                expect(review.assistantText).toBe(REPAIR_DECISION)
                 const repair = yield* backend.continueTurn({
                   ...options,
                   sessionId: started.sessionId,
@@ -1711,6 +1720,7 @@ describe("installed OpenCode V2 production CLI contract", () => {
                   ["session", "export", missingSessionId],
                 ]
               : []),
+            exportArgs(mode === "explicit"),
             exportArgs(mode === "explicit"),
             exportArgs(mode === "explicit"),
             exportArgs(mode === "explicit"),

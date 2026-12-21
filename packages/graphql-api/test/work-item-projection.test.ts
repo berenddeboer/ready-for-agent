@@ -1148,32 +1148,29 @@ describe("operator Retry eligibility and latest Step Run reason", () => {
   })
 
   test("Decision needed is Attention copy with Resume, not Retry", () => {
+    const request =
+      "**Choose:**\n\n1. Grant `write`.\n   - Once only.\n2. Decline."
     const decisionNeeded = workItemWith({
       state: "needs_human",
       holdsWorkerSlot: false,
       failureCode: "decision_needed",
-      failureMessage:
-        "Should private-repository onboarding use signed enrollment or a GitHub App?",
+      failureMessage: request,
       stepRuns: [
         {
           ...baseStepRun,
           step: "implement",
           status: "succeeded",
           reasonCode: STEP_RUN_REASON.decisionNeeded,
-          reasonMessage:
-            "Should private-repository onboarding use signed enrollment or a GitHub App?",
+          reasonMessage: request,
         },
       ],
     })
     expect(workItemCanRetry(decisionNeeded)).toBe(false)
     expect(workItemCanResume(decisionNeeded)).toBe(true)
-    expect(workItemDecisionRequest(decisionNeeded)).toContain(
-      "signed enrollment",
-    )
+    expect(workItemDecisionRequest(decisionNeeded)).toBe(request)
     expect(workItemStatusLabel(decisionNeeded)).toBe("Decision needed")
     expect(workItemStateLabel(decisionNeeded)).toBe("Decision needed")
-    expect(workItemStatusMessage(decisionNeeded)).toContain("signed enrollment")
-    expect(workItemDecisionRequest(decisionNeeded)).not.toBeNull()
+    expect(workItemStatusMessage(decisionNeeded)).toBe(request)
     expect(
       workItemCanResume({
         ...decisionNeeded,

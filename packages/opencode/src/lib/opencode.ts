@@ -700,7 +700,7 @@ export const Opencode = {
           }
           const command = input.command
           const scopedReply =
-            command === undefined && input.replyToPromptOnly === true
+            command === undefined && Boolean(input.replyToPromptOnly)
           if (scopedReply && input.sessionId && input.promptFromHistory) {
             const { sessionId, promptFromHistory, ...turn } = input
             return captureAt(
@@ -1174,6 +1174,7 @@ export const Opencode = {
                   transcript: exported.stdout,
                   sessionId: streamed.sessionId,
                   submittedPrompt: prompt,
+                  verbatim: input.replyToPromptOnly === "verbatim",
                   hasBackgroundResult: input.hasBackgroundResult,
                   collectBackgroundReplies: input.collectBackgroundReplies,
                 })

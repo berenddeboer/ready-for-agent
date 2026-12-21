@@ -4,7 +4,7 @@ import {
   STEP_RUN_REASON,
   type StepRunReasonCode,
 } from "@ready-for-agent/lifecycle-model"
-import { resultNameFromLine } from "./result-line.js"
+import { isResultLookingLine, resultNameFromLine } from "./result-line.js"
 import {
   promptUserContentSection,
   sanitizePromptUserContent,
@@ -19,7 +19,6 @@ export const DECISION_NEEDED_RESULT_LINE =
 /** Work Item failure code that distinguishes this handoff from other Needs Human parks. */
 export const DECISION_NEEDED_FAILURE_CODE = "decision_needed"
 
-const RESULT_PREFIX = /^READY_FOR_AGENT_RESULT:/i
 const DECISION_RESULT_LINE = /^READY_FOR_AGENT_RESULT:\s*DECISION_NEEDED$/i
 
 export type DecisionNeededParse =
@@ -42,11 +41,11 @@ export type DecisionNeededParse =
 export const parseDecisionNeeded = (
   finalReply: string,
 ): DecisionNeededParse => {
-  const nonEmpty = finalReply
-    .split("\n")
+  const lines = finalReply.trimEnd().split(/\r?\n/)
+  const nonEmpty = lines
     .map((line) => line.trim())
     .filter((line) => line !== "")
-  const resultLines = nonEmpty.filter((line) => RESULT_PREFIX.test(line))
+  const resultLines = nonEmpty.filter(isResultLookingLine)
   const decisionLine = resultLines.find(
     (line) => resultNameFromLine(line) === DECISION_NEEDED_MARKER,
   )
@@ -65,7 +64,7 @@ export const parseDecisionNeeded = (
         "DECISION_NEEDED must be the unique final READY_FOR_AGENT_RESULT line, with no trailing content or other result markers",
     }
   }
-  const request = nonEmpty.slice(0, -1).join("\n").trim()
+  const request = lines.slice(0, -1).join("\n").trimEnd()
   if (request === "") {
     return {
       _tag: "invalid",
