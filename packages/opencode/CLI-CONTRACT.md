@@ -257,11 +257,17 @@ worker="$PWD/packages/opencode/dist/lib/machine-worker.js"
 Keep the invitation private and discard it after pairing. The worker
 stores its identity and server address/key outside the checkout in
 `.machine-key` and `.machine-link`. A paired home rejects a new invitation
-before connecting. Use a fresh home to pair again. Empty stdin or an
-interactive terminal selects reconnect. Stopping the worker ends active commands.
-Restarting restores access to the surviving checkout. Use trusted code
-for the local trial: shell commands run as the worker user and the
-directory check does not sandbox shell commands or symlinks.
+before connecting. Use a fresh home to pair again. An interactive terminal
+or EOF with no invitation selects reconnect. When piping input, close the
+writer to signal EOF; an open pipe leaves the worker waiting for input.
+For unattended reconnects, redirect stdin from `/dev/null` as above.
+Stopping the worker ends active commands. Restarting restores access to
+the surviving checkout.
+
+Use trusted code for the local trial. The directory check is not a security
+boundary: it checks path text only. Symlinks can point outside the worker
+home, and shell commands run with the worker user's permissions. Protocol 3
+allows the server to override the worker's `HOME` and `PATH` per command.
 
 The scripted provider changes cwd once with `tools.cd({path:"trial:~/repo"})`.
 It exercises relative read, write, patch and shell calls across turns,
