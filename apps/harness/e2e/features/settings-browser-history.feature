@@ -6,6 +6,32 @@ Feature: Route Harness Settings through browser history
   Repos, or Completed surface (issue #1146). Automatic first-run Settings
   stays local-only.
 
+  Scenario: Configure remote execution once and reload the saved choice
+    Given the Harness has no configured Repositories
+    And the Harness has a configured default build model
+    When I open the home page
+    And I open Harness settings from the masthead
+    Then remote execution has no AWS profiles available
+    When I cancel the Harness settings dialog
+    And I add an AWS profile on the Harness host
+    And I open Harness settings from the masthead
+    And I configure remote execution for a trusted repository
+    And I save Harness settings without changing values
+    And I refresh the page
+    And I open Harness settings from the masthead
+    Then the saved remote execution settings are shown
+    When I cancel the Harness settings dialog
+    And another tab sets the remote lifetime to "7200"
+    And I open Harness settings from the masthead
+    Then the remote lifetime is "7200"
+    When another tab sets the remote lifetime to "1800"
+    And I save Harness settings without changing values
+    And I refresh the page
+    And I open Harness settings from the masthead
+    Then the remote lifetime is "1800"
+    When I disable remote execution
+    And I save Harness settings without changing values
+
   Scenario: Explicit Settings open pushes /settings and preserves theme search
     Given the Harness has no configured Repositories
     When I open the home page with theme dark

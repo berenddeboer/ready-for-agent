@@ -161,6 +161,28 @@ describe("DbService", () => {
     )
 
   describe("config", () => {
+    it("preserves remote settings on omitted updates and clears them on null", () =>
+      runTest(
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const initial = yield* db.getConfig
+          expect(initial.remoteExecution).toBeUndefined()
+          const remoteExecution = {
+            profile: "dev",
+            region: "ap-southeast-2",
+            architecture: "ARM_64",
+            memoryMiB: 4096,
+            lifetimeSeconds: 28800,
+          } as const
+          yield* db.updateConfig({ ...initial, remoteExecution })
+          expect((yield* db.getConfig).remoteExecution).toEqual(remoteExecution)
+          yield* db.updateConfig(initial)
+          expect((yield* db.getConfig).remoteExecution).toEqual(remoteExecution)
+          yield* db.updateConfig({ ...initial, remoteExecution: null })
+          expect((yield* db.getConfig).remoteExecution).toBeUndefined()
+        }),
+      ))
+
     it("returns null build model on empty DB and persists updates", () =>
       runTest(
         Effect.gen(function* () {

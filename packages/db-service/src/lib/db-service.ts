@@ -3,6 +3,7 @@ import {
   Context,
   Effect,
   Layer,
+  Option,
   PubSub,
   Queue,
   Schema,
@@ -60,6 +61,7 @@ import {
   LinearTeamWorkflowSelection,
   type ProviderRecoveryEpisodeRecord,
   ProviderRecoveryEpisodeSqlRow,
+  RemoteExecution,
   RepositoryId,
   RepositoryRecord,
   RepositorySettingsConfigSqlRow,
@@ -790,9 +792,13 @@ export const DbServiceLive = Layer.effect(
 
     const configSelect = `selected_agent_backend, default_model, default_thinking_level,
                     review_model, review_thinking_level, backend_model_prefs,
-                    max_concurrent_agent_turns, max_concurrent_work_items`
+                    max_concurrent_agent_turns, max_concurrent_work_items, remote_execution`
 
+    const decodeRemote = Schema.decodeUnknownOption(
+      Schema.fromJsonString(RemoteExecution),
+    )
     const toConfigRecord = (row: {
+      readonly remoteExecution: string | null
       readonly selectedAgentBackend: string
       readonly defaultModel: string | null
       readonly defaultThinkingLevel: string | null
@@ -802,6 +808,13 @@ export const DbServiceLive = Layer.effect(
       readonly maxConcurrentWorkItems: number
     }): ConfigRecord =>
       ConfigRecord.make({
+        ...(row.remoteExecution === null
+          ? {}
+          : {
+              remoteExecution: Option.getOrUndefined(
+                decodeRemote(row.remoteExecution),
+              ),
+            }),
         selectedAgentBackend: row.selectedAgentBackend,
         defaultModel: row.defaultModel,
         defaultThinkingLevel: row.defaultThinkingLevel,
@@ -1279,8 +1292,8 @@ export const DbServiceLive = Layer.effect(
                    id, selected_agent_backend, default_model, default_thinking_level,
                    review_model, review_thinking_level, backend_model_prefs,
                    max_concurrent_agent_turns, max_concurrent_work_items,
-                   agent_backend_configured_at, created_at, updated_at
-                 ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   remote_execution, agent_backend_configured_at, created_at, updated_at
+                 ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT (id) DO UPDATE SET
                    selected_agent_backend = excluded.selected_agent_backend,
                    default_model = excluded.default_model,
@@ -1290,6 +1303,7 @@ export const DbServiceLive = Layer.effect(
                    backend_model_prefs = excluded.backend_model_prefs,
                    max_concurrent_agent_turns = excluded.max_concurrent_agent_turns,
                    max_concurrent_work_items = excluded.max_concurrent_work_items,
+                   remote_execution = excluded.remote_execution,
                    agent_backend_configured_at = excluded.agent_backend_configured_at,
                    updated_at = excluded.updated_at
                  RETURNING ${configSelect}`,
@@ -1302,6 +1316,11 @@ export const DbServiceLive = Layer.effect(
                   backendModelPrefs,
                   maxConcurrentAgentTurns,
                   maxConcurrentWorkItems,
+                  input.remoteExecution === undefined
+                    ? latest.remoteExecution
+                    : input.remoteExecution === null
+                      ? null
+                      : JSON.stringify(input.remoteExecution),
                   now,
                   now,
                   now,

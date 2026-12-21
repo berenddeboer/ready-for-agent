@@ -319,7 +319,46 @@ export const emptyBackendModelPrefs = (): BackendModelPrefs => ({
   reviewThinkingLevel: null,
 })
 
+// Lambda MicroVM image baselines: memory determines CPU (2 GB per vCPU).
+// https://docs.aws.amazon.com/lambda/latest/dg/microvms-images.html
+export const RemoteExecution = Schema.Struct({
+  profile: Schema.String.check(Schema.isPattern(/^\S+$/)),
+  // Lambda MicroVM availability (21 regions as of 2026-11-20).
+  // https://aws.amazon.com/about-aws/whats-new/2026/11/aws-lambda-microvms-7-regions/
+  region: Schema.Literals([
+    "ap-east-1",
+    "ap-northeast-1",
+    "ap-northeast-2",
+    "ap-northeast-3",
+    "ap-south-1",
+    "ap-southeast-1",
+    "ap-southeast-2",
+    "ap-southeast-5",
+    "ap-southeast-7",
+    "ca-central-1",
+    "eu-central-1",
+    "eu-north-1",
+    "eu-south-2",
+    "eu-west-1",
+    "eu-west-2",
+    "eu-west-3",
+    "sa-east-1",
+    "us-east-1",
+    "us-east-2",
+    "us-west-1",
+    "us-west-2",
+  ]),
+  architecture: Schema.Literals(["ARM_64", "X86_64"]),
+  memoryMiB: Schema.Literals([512, 1024, 2048, 4096, 8192]),
+  lifetimeSeconds: Schema.Int.check(
+    Schema.isGreaterThan(0),
+    Schema.isLessThanOrEqualTo(28800),
+  ),
+})
+export type RemoteExecution = typeof RemoteExecution.Type
+
 export const ConfigRecord = Schema.Struct({
+  remoteExecution: Schema.optional(RemoteExecution),
   selectedAgentBackend: Schema.String,
   defaultModel: Schema.NullOr(Schema.String),
   defaultThinkingLevel: Schema.NullOr(Schema.String),
@@ -335,6 +374,7 @@ export const ConfigRecord = Schema.Struct({
 export type ConfigRecord = typeof ConfigRecord.Type
 
 export const UpdateConfigInput = Schema.Struct({
+  remoteExecution: Schema.optional(Schema.NullOr(RemoteExecution)),
   selectedAgentBackend: Schema.String,
   /**
    * Build model for the selected backend. Required when keeping the same
@@ -630,6 +670,7 @@ export type CiRepairAuthorizationSqlRow =
   typeof CiRepairAuthorizationSqlRow.Type
 
 export const ConfigSqlRow = Schema.Struct({
+  remoteExecution: Schema.NullOr(Schema.String),
   selectedAgentBackend: Schema.String,
   defaultModel: Schema.NullOr(Schema.String),
   defaultThinkingLevel: Schema.NullOr(Schema.String),
@@ -646,6 +687,7 @@ export const ConfigSqlRow = Schema.Struct({
     reviewModel: "review_model",
     reviewThinkingLevel: "review_thinking_level",
     backendModelPrefs: "backend_model_prefs",
+    remoteExecution: "remote_execution",
     maxConcurrentAgentTurns: "max_concurrent_agent_turns",
     maxConcurrentWorkItems: "max_concurrent_work_items",
   }),

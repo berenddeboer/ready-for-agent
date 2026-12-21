@@ -405,6 +405,7 @@ describe("runMigrations", () => {
           { name: "20261202130000_repository_webhooks" },
           { name: "20261202140000_confirmed_merge_observation" },
           { name: "20261205120000_issue_backlog" },
+          { name: "20261222090000_remote_execution" },
         ])
       }).pipe(Effect.provide(SqliteTest)),
     )
@@ -1526,6 +1527,33 @@ describe("runMigrations", () => {
             status: "queued",
             finished_at: null,
             postponed_until: null,
+          },
+        ])
+      }).pipe(Effect.provide(SqliteTest)),
+    )
+  })
+
+  it("leaves upgraded Harness installations unconfigured for remote execution", async () => {
+    const migration = await readFile(
+      join(
+        import.meta.dir,
+        "../../db-schema/drizzle/20261222090000_remote_execution/migration.sql",
+      ),
+      "utf8",
+    )
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* sql.unsafe(
+          "CREATE TABLE config (id text PRIMARY KEY, selected_agent_backend text)",
+        )
+        yield* sql.unsafe("INSERT INTO config VALUES ('default', 'opencode')")
+        yield* sql.unsafe(migration)
+        expect(yield* sql.unsafe("SELECT * FROM config")).toEqual([
+          {
+            id: "default",
+            selected_agent_backend: "opencode",
+            remote_execution: null,
           },
         ])
       }).pipe(Effect.provide(SqliteTest)),

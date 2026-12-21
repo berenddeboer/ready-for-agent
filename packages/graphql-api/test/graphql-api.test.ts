@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { Duration, Effect, Layer, ManagedRuntime, Stream } from "effect"
 import {
   AGENT_MODEL_CATALOG_FRESHNESS_MS,
@@ -2503,6 +2506,118 @@ describe("GraphQL API", () => {
         }),
       ],
     })
+  })
+
+  test("remote execution requires a local profile and valid MicroVM settings before writing", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "remote-settings-"))
+    try {
+      const environment = {
+        AWS_CONFIG_FILE: join(dir, "config"),
+        AWS_SHARED_CREDENTIALS_FILE: join(dir, "credentials"),
+      }
+      writeFileSync(
+        environment.AWS_CONFIG_FILE,
+        [
+          "[profile dev]",
+          "region = us-east-1",
+          "[profile services.production]",
+          "region = eu-west-2",
+          "[profile sso-session.dev]",
+          "region = us-east-2",
+          "[sso-session company]",
+          "sso_region = us-east-1",
+          "[services internal]",
+          "s3 =",
+          "  endpoint_url = https://example.org",
+        ].join("\n"),
+      )
+      writeFileSync(
+        environment.AWS_SHARED_CREDENTIALS_FILE,
+        "[build]\naws_secret_access_key = synthetic-secret\n",
+      )
+      const writes: unknown[] = []
+      const api = createGraphqlApi(
+        makeRuntime({
+          updateConfig: (input) => {
+            writes.push(input.remoteExecution)
+            return Effect.succeed({
+              ...config,
+              remoteExecution: input.remoteExecution ?? undefined,
+            })
+          },
+        }),
+        { environment },
+      )
+      const fields =
+        "remoteExecution { profile region architecture memoryMiB lifetimeSeconds }"
+      const read = await api.fetch(
+        graphqlRequest({
+          query: `query { config { ${fields} } remoteExecutionOptions { profiles sizesMiB } }`,
+        }),
+      )
+      expect(await read.json()).toEqual({
+        data: {
+          config: { remoteExecution: null },
+          remoteExecutionOptions: {
+            profiles: [
+              "build",
+              "dev",
+              "services.production",
+              "sso-session.dev",
+            ],
+            sizesMiB: [512, 1024, 2048, 4096, 8192],
+          },
+        },
+      })
+      const save = async (remoteExecution: unknown) => {
+        const response = await api.fetch(
+          graphqlRequest({
+            query: `mutation Save($input: UpdateConfigInput!) { updateConfig(input: $input) { ${fields} } }`,
+            variables: {
+              input: {
+                selectedAgentBackend: "opencode",
+                maxConcurrentAgentTurns: 2,
+                maxConcurrentWorkItems: 5,
+                remoteExecution,
+              },
+            },
+          }),
+        )
+        return response.json()
+      }
+      const valid = {
+        profile: "services.production",
+        region: "ap-southeast-1",
+        architecture: "ARM_64",
+        memoryMiB: 4096,
+        lifetimeSeconds: 28800,
+      }
+      for (const patch of [
+        { profile: "" },
+        { profile: "missing" },
+        { profile: "services.internal" },
+        { profile: "sso-session.company" },
+        { region: "unknown" },
+        { architecture: "arm" },
+        { memoryMiB: 3072 },
+        { lifetimeSeconds: 0 },
+        { lifetimeSeconds: 28801 },
+        { profile: undefined },
+        { secretAccessKey: "synthetic-secret" },
+      ]) {
+        expect((await save({ ...valid, ...patch })).errors).toBeDefined()
+      }
+      expect(writes).toEqual([])
+      expect(await save(valid)).toEqual({
+        data: { updateConfig: { remoteExecution: valid } },
+      })
+      expect(await save(null)).toEqual({
+        data: { updateConfig: { remoteExecution: null } },
+      })
+      expect(writes).toEqual([valid, null])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   test("reads and updates config", async () => {

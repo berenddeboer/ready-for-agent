@@ -131,6 +131,7 @@ export const config = snakeCase.table("config", {
   backendModelPrefs: text().notNull().default("{}"),
   maxConcurrentAgentTurns: integer({ mode: "number" }).notNull().default(2),
   maxConcurrentWorkItems: integer({ mode: "number" }).notNull().default(5),
+  remoteExecution: text(),
   /**
    * Maximum elapsed Provider Recovery wait in milliseconds, measured from the
    * episode start. Null means keep retrying.

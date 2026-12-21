@@ -77,6 +77,7 @@ export class InvalidConfigInputError extends Schema.TaggedError<InvalidConfigInp
       "maxConcurrentAgentTurns",
       "maxConcurrentWorkItems",
       "providerRecoveryMaxWaitMs",
+      "remoteExecution",
     ]),
     message: Schema.String,
   },
