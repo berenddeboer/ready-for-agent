@@ -11,6 +11,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { createServer, request as httpRequest } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { BunServices } from "@effect/platform-bun"
 import { type Context, Effect, Fiber, Layer, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
@@ -396,6 +397,8 @@ const registerIsolatedService = async (
   )
 }
 
+const machineCalls: { name: string; arguments: string }[] = []
+const machineResults: string[] = []
 const openFixture = async (): Promise<Fixture> => {
   const root = await mkdtemp(join(tmpdir(), "opencode-cli-contract-"))
   const cwd = join(root, 'work "item"')
@@ -432,6 +435,32 @@ const openFixture = async (): Promise<Fixture> => {
       const body = await request.text()
       providerRequests.push(body)
       const parsed = jsonObject(body)
+      if (parsed?.model === "machine" || parsed?.model === "gpt-machine") {
+        if (!Array.isArray(parsed.tools) || !parsed.tools.length)
+          return chatReply({ content: "Trial" })
+
+        const last = Array.isArray(parsed.messages)
+          ? parsed.messages.at(-1)
+          : undefined
+        if (isRecord(last) && last.role === "tool")
+          machineResults.push(JSON.stringify(last.content))
+        const next = machineCalls.shift()
+        return next
+          ? chatReply(
+              {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: `call_${crypto.randomUUID()}`,
+                    type: "function",
+                    function: next,
+                  },
+                ],
+              },
+              "tool_calls",
+            )
+          : chatReply({ content: "Machine step done." })
+      }
       if (parsed?.model === "reply") {
         const last: unknown = Array.isArray(parsed.messages)
           ? parsed.messages.at(-1)
@@ -539,12 +568,15 @@ const openFixture = async (): Promise<Fixture> => {
     TMPDIR: root,
     LANG: "C",
     TERM: "dumb",
+    OPENCODE_FLAGS: "machines",
     OPENCODE_CONFIG_CONTENT: JSON.stringify({
       providers: {
         "contract-loopback": {
           package: "@opencode/ai/providers/openai-compatible",
           settings: { baseURL: `${provider.url.origin}/v1`, apiKey: "fixture" },
           models: {
+            "gpt-machine": { name: "Patch" },
+            machine: { name: "Machine" },
             blocked: { name: "Blocked contract model" },
             reply: { name: "Reply contract model" },
           },
@@ -934,6 +966,186 @@ describe("installed OpenCode V2 production CLI contract", () => {
       `[opencode-cli-contract] elapsedMs=${String(Math.round(performance.now() - startedAt))}`,
     )
   }, CASE_TIMEOUT_MS)
+
+  test(
+    "Machine protocol 3 runs relative tools and reconnects without local fallback",
+    async () => {
+      await exclusive(async () => {
+        const current = requireFixture()
+        const { owned, cwd } = current
+        const home = join(current.root, "worker")
+        const repo = join(home, "repo")
+        await mkdir(repo, { recursive: true })
+        const env = { HOME: home, PATH: current.env.PATH }
+        const init = Bun.spawnSync(["git", "init", "-q"], { cwd: repo, env })
+        expect(init.exitCode).toBe(0)
+        await writeFile(join(repo, "answer"), "wrong\n")
+        await writeFile(
+          join(repo, "test.sh"),
+          "grep -qx right answer || { echo broken-answer >&2; exit 7; }\necho verified-answer\n",
+        )
+        await writeFile(
+          join(repo, ".git/hooks/pre-commit"),
+          "#!/bin/sh\nsh test.sh\n",
+          { mode: 0o755 },
+        )
+        await writeFile(join(cwd, "answer"), "host\n")
+        const api = `${owned.baseUrl}/api/experimental/machine`
+        const request = await fetch(api, {
+          method: "POST",
+          headers: { ...owned.headers, "content-type": "application/json" },
+          body: JSON.stringify({
+            name: "trial",
+            reach: [
+              { type: "url", url: `${api.replace("http:", "ws:")}/link` },
+            ],
+          }),
+        })
+        if (!request.ok) throw new Error(await request.text())
+        const invite = jsonObject(await request.text())?.data
+        if (!isRecord(invite) || typeof invite.join !== "string")
+          throw new Error("No Machine invitation")
+        const input = new Blob([invite.join])
+        const launch = (stdin: Blob) =>
+          Bun.spawn(
+            [
+              process.execPath,
+              fileURLToPath(
+                import.meta.resolve("@ready-for-agent/opencode/machine-worker"),
+              ),
+            ],
+            { cwd: home, env, stdin, stderr: "inherit" },
+          )
+        let worker = launch(input)
+        const waitFor = async (status: string) => {
+          for (let n = 0; n < 100; n++) {
+            const response = await fetch(api, { headers: owned.headers })
+            const text = await response.text()
+            if (text.includes(`"type":"${status}"`)) return
+            if (n === 99 || (status === "online" && worker.exitCode !== null))
+              throw new Error(text)
+            await Bun.sleep(50)
+          }
+        }
+        const turn = (prompt: string, sessionId?: string) =>
+          runOwned("explicit", [], (backend) => {
+            const args = {
+              cwd,
+              prompt,
+              // OpenCode offers write and patch to different model families.
+              model: sessionId
+                ? "contract-loopback/gpt-machine"
+                : "contract-loopback/machine",
+              thinkingLevel: null,
+            }
+            return sessionId
+              ? backend.continueTurn({ ...args, sessionId })
+              : backend.startTurn(args)
+          })
+        const tool = (name: string, args: Record<string, unknown>) =>
+          machineCalls.push({ name, arguments: JSON.stringify(args) })
+        const shell = (command: string) =>
+          tool("shell", { command, description: "Verify checkout" })
+        try {
+          await waitFor("online")
+          tool("execute", {
+            code: 'return await tools.cd({path:"trial:~/repo"})',
+          })
+          tool("read", { path: "answer" })
+          shell("sh test.sh")
+          tool("write", { path: "note", content: "worker only" })
+          const { sessionId } = await turn("exercise machine")
+          tool("patch", {
+            patchText:
+              "*** Begin Patch\n*** Update File: answer\n@@\n-wrong\n+right\n*** End Patch",
+          })
+          shell(
+            "git add answer && git -c user.name=Test -c user.email=test@example.org commit -m fix && git log -1 --format=%s",
+          )
+
+          await turn("patch machine", sessionId)
+          expect(machineResults.join(" ")).toContain("1: wrong")
+          expect(machineResults.join(" ")).toMatch(
+            /broken-answer.*Exit code: 7/,
+          )
+          expect(machineResults.at(-1)).toContain("verified-answer")
+          expect(machineResults.at(-1)).toContain("root-commit")
+          expect(await readFile(join(repo, "answer"), "utf8")).toBe("right\n")
+          expect(await readFile(join(repo, "note"), "utf8")).toBe("worker only")
+          tool("shell", {
+            command:
+              "echo $$ > pid.tmp && mv pid.tmp running.pid && exec sleep 15",
+            description: "Keep a command active through Ctrl-C",
+            background: true,
+          })
+          const active = turn("start long command", sessionId)
+          const marker = Bun.file(join(repo, "running.pid"))
+          for (let i = 0; i < 100 && !(await marker.exists()); i++)
+            await Bun.sleep(50)
+          const pid = Number(await readFile(join(repo, "running.pid"), "utf8"))
+          expect(pid).toBeGreaterThan(1)
+          process.kill(pid, 0)
+          worker.kill("SIGINT")
+          await worker.exited
+          await waitFor("offline")
+          expect(() => process.kill(pid, 0)).toThrow(/ESRCH|No such process/i)
+          worker = launch(new Blob([]))
+          await waitFor("online")
+          await active
+          worker.kill()
+          await worker.exited
+          await waitFor("offline")
+          tool("patch", {
+            patchText:
+              "*** Begin Patch\n*** Add File: offline-note\n+fallback\n*** End Patch",
+          })
+          shell("echo fallback > answer")
+          await turn("offline machine", sessionId)
+          expect(machineResults.at(-1)).toContain(
+            "trial is offline, command not sent",
+          )
+          expect(await Bun.file(join(cwd, "offline-note")).exists()).toBe(false)
+          expect(await Bun.file(join(repo, "offline-note")).exists()).toBe(
+            false,
+          )
+          worker = launch(new Blob([]))
+          await waitFor("online")
+          shell("cat note && git status --short")
+          await turn("resume machine", sessionId)
+          expect(machineResults.at(-1)).toContain("worker only")
+          tool("shell", {
+            command: "trap 'echo stopped > cancelled; exit 0' TERM; sleep 30",
+            description: "Cancel long command",
+            background: true,
+            timeout: 500,
+          })
+          await turn("cancel machine command", sessionId)
+          for (
+            let i = 0;
+            i < 100 && !(await Bun.file(join(repo, "cancelled")).exists());
+            i++
+          )
+            await Bun.sleep(50)
+          expect(await readFile(join(repo, "cancelled"), "utf8")).toBe(
+            "stopped\n",
+          )
+          worker.kill()
+          await worker.exited
+          expect(await readFile(join(cwd, "answer"), "utf8")).toBe("host\n")
+          expect(await Bun.file(join(cwd, "note")).exists()).toBe(false)
+
+          await rm(home, { recursive: true })
+          expect(
+            JSON.stringify(await sessionMessages(owned, sessionId)),
+          ).toContain("verified-answer")
+        } finally {
+          worker.kill()
+          await worker.exited
+        }
+      })
+    },
+    CASE_TIMEOUT_MS,
+  )
 
   test(
     "version discovery and both catalog modes honor the worktree",

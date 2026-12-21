@@ -232,6 +232,43 @@ no wait for future completions.
 The optional pre-turn export uses the same session and server. Unavailable
 history or compaction that loses the prior instructions means a full prompt.
 
+## Machine worker (protocol 3)
+
+The Machine case uses the existing owned `serve` and explicit-server turn
+commands with `OPENCODE_FLAGS=machines` in the isolated fixture. Production
+OpenCode argv and the default local launch environment are unchanged.
+Pair through authenticated `POST /api/experimental/machine` with a name
+and a URL reach pointing to the same loopback server's
+`ws://127.0.0.1:<port>/api/experimental/machine/link`. Only the one-use
+`data.join` goes to the worker. No Harness listener or system service is
+needed. The worker uses the pinned `@opencode/core` link and file APIs.
+
+Run the Bun entry point `@ready-for-agent/opencode/machine-worker` in
+a private, disposable POSIX home containing a checkout named `repo`.
+For example, after `bunx nx run opencode:build`, from the repository root:
+
+```sh
+worker="$PWD/packages/opencode/dist/lib/machine-worker.js"
+(cd "$worker_home" && env -i HOME="$PWD" PATH="$PATH" bun "$worker") < "$invite_file"
+# After disconnect, reconnect with the same home and no invitation:
+(cd "$worker_home" && env -i HOME="$PWD" PATH="$PATH" bun "$worker") </dev/null
+```
+
+Keep the invitation private and discard it after pairing. The worker
+stores its identity and server address/key outside the checkout in
+`.machine-key` and `.machine-link`. Stopping it ends active commands.
+Restarting restores access to the surviving checkout. Use trusted code
+for the local trial: shell commands run as the worker user and the
+directory check does not sandbox shell commands or symlinks.
+
+The scripted provider changes cwd once with `tools.cd({path:"trial:~/repo"})`.
+It exercises relative read, write, patch and shell calls across turns,
+including a failing test (exit 7), a Git commit with a passing pre-commit
+hook, offline errors without local writes, reconnect and process group
+cancellation. OpenCode exposes write and patch to different models, so the
+fixture changes scripted models within the same session. The local server
+must still return the hook output after the worker home is deleted.
+
 ## Not a harness invocation
 
 - `.agents/skills/audit-opencode-session-tokens` calls `opencode db path`.
