@@ -15,32 +15,32 @@ import { Effect, Option, Queue, Stream } from "effect"
 import { commands } from "./machine-commands.js"
 
 const home = process.cwd()
-function path(input: string) {
+function resolveInHome(input: string) {
   const target = resolve(input)
   if (target !== home && !target.startsWith(home + sep))
     throw new Error("Outside worker home")
   return target
 }
 
-function file(call: FileCall) {
+function runFileCall(call: FileCall) {
   switch (call.call) {
     case "move":
-      return localFiles.move(path(call.from), path(call.to))
+      return localFiles.move(resolveInHome(call.from), resolveInHome(call.to))
     case "read":
-      return localFiles.read(path(call.path), call.range)
+      return localFiles.read(resolveInHome(call.path), call.range)
     case "write":
     case "append":
-      return localFiles[call.call](path(call.path), call.bytes)
+      return localFiles[call.call](resolveInHome(call.path), call.bytes)
     default:
-      return localFiles[call.call](path(call.path))
+      return localFiles[call.call](resolveInHome(call.path))
   }
 }
 
-function files(call: FileCall, send: (reply: FromWorker) => void) {
+function handleFileCall(call: FileCall, send: (reply: FromWorker) => void) {
   return Effect.gen(function* () {
     const req = call.req
     try {
-      const result = yield* Effect.result(file(call))
+      const result = yield* Effect.result(runFileCall(call))
       if (result._tag === "Success")
         return send({
           type: "fs",
@@ -77,8 +77,19 @@ function files(call: FileCall, send: (reply: FromWorker) => void) {
 }
 
 const run = Effect.gen(function* () {
-  const input = (yield* Effect.promise(() => Bun.stdin.text())).trim()
   const state = ".machine-link"
+  const input = process.stdin.isTTY
+    ? ""
+    : (yield* Effect.promise(() => Bun.stdin.text())).trim()
+  const paired = existsSync(state)
+  if (input && paired)
+    throw new Error(
+      "Worker home already paired. Reconnect with empty stdin or use a fresh home.",
+    )
+  if (!input && !paired)
+    throw new Error(
+      "Unpaired worker home. Supply a Machine invitation on stdin.",
+    )
   const invite = Join.decode(input || readFileSync(state, "utf8"))
   if (Option.isNone(invite)) throw new Error("Invalid Machine invitation")
   const { reach, home: server, secret } = invite.value
@@ -127,10 +138,15 @@ const run = Effect.gen(function* () {
       Join.encode({ ...invite.value, secret: new Uint8Array(32) }),
       { flag: "wx", mode: 0o600 },
     )
-  const jobs = commands({ home, path, send: link.send })
+  const jobs = commands({ home, resolveInHome, send: link.send })
   yield* Effect.addFinalizer(() => Effect.sync(jobs.stop))
-  process.once("SIGINT", () => socket.close())
-  process.once("SIGTERM", () => socket.close())
+  // Stop detached groups before waiting for the WebSocket close handshake.
+  const shutdown = () => {
+    jobs.stop()
+    socket.close()
+  }
+  process.on("SIGINT", shutdown)
+  process.on("SIGTERM", shutdown)
   link.send({
     type: "hello",
     protocol: 3,
@@ -144,7 +160,7 @@ const run = Effect.gen(function* () {
   })
   yield* Stream.runForEach(link.messages, (call) =>
     call.type === "fs"
-      ? files(call, link.send)
+      ? handleFileCall(call, link.send)
       : Effect.sync(() => jobs.handle(call)),
   )
 })

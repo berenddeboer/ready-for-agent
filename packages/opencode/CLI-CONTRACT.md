@@ -256,7 +256,9 @@ worker="$PWD/packages/opencode/dist/lib/machine-worker.js"
 
 Keep the invitation private and discard it after pairing. The worker
 stores its identity and server address/key outside the checkout in
-`.machine-key` and `.machine-link`. Stopping it ends active commands.
+`.machine-key` and `.machine-link`. A paired home rejects a new invitation
+before connecting. Use a fresh home to pair again. Empty stdin or an
+interactive terminal selects reconnect. Stopping the worker ends active commands.
 Restarting restores access to the surviving checkout. Use trusted code
 for the local trial: shell commands run as the worker user and the
 directory check does not sandbox shell commands or symlinks.

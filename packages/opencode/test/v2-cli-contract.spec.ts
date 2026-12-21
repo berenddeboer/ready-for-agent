@@ -1006,7 +1006,7 @@ describe("installed OpenCode V2 production CLI contract", () => {
         if (!isRecord(invite) || typeof invite.join !== "string")
           throw new Error("No Machine invitation")
         const input = new Blob([invite.join])
-        const launch = (stdin: Blob) =>
+        const launch = (stdin: Blob, stderr: "inherit" | "pipe" = "inherit") =>
           Bun.spawn(
             [
               process.execPath,
@@ -1014,7 +1014,7 @@ describe("installed OpenCode V2 production CLI contract", () => {
                 import.meta.resolve("@ready-for-agent/opencode/machine-worker"),
               ),
             ],
-            { cwd: home, env, stdin, stderr: "inherit" },
+            { cwd: home, env, stdin, stderr },
           )
         let worker = launch(input)
         const waitFor = async (status: string) => {
@@ -1048,6 +1048,12 @@ describe("installed OpenCode V2 production CLI contract", () => {
           tool("shell", { command, description: "Verify checkout" })
         try {
           await waitFor("online")
+          // Reject before decoding or sending another invitation.
+          const duplicate = launch(new Blob(["unused invitation"]), "pipe")
+          expect(await duplicate.exited).not.toBe(0)
+          expect(await new Response(duplicate.stderr).text()).toContain(
+            "Worker home already paired",
+          )
           tool("execute", {
             code: 'return await tools.cd({path:"trial:~/repo"})',
           })

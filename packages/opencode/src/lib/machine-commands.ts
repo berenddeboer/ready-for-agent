@@ -4,11 +4,11 @@ import type { FromWorker, ToWorker } from "@opencode/core/machine/wire"
 
 export function commands({
   home,
-  path,
+  resolveInHome,
   send,
 }: {
   home: string
-  path: (input: string) => string
+  resolveInHome: (input: string) => string
   send: (reply: FromWorker) => void
 }) {
   const running = new Map<string, ChildProcess>()
@@ -24,20 +24,24 @@ export function commands({
     }
   }
   function start(call: Extract<ToWorker, { type: "start" }>) {
-    const { id, argv, outputFile } = call
+    const { id, argv } = call
     const fail = (error: unknown) =>
       send({ type: "failed", request: "start", id, message: String(error) })
     let fd: number | undefined
     try {
-      const cwd = path(call.cwd)
-      if (outputFile) fd = openSync(path(outputFile), "wx", 0o600)
+      const cwd = resolveInHome(call.cwd)
+      const outputFile = call.outputFile && resolveInHome(call.outputFile)
+      if (outputFile) fd = openSync(outputFile, "wx", 0o600)
       const child = spawn(argv[0], argv.slice(1), {
         cwd,
         detached: true,
+        // Protocol 3 overlays the command environment on the worker defaults.
         env: { HOME: home, PATH: process.env.PATH, ...call.env },
         stdio: [call.stdin ? "pipe" : "ignore", fd ?? "pipe", fd ?? "pipe"],
       })
-      child.on("error", fail)
+      child.on("error", (error) => {
+        if (!child.pid) fail(error)
+      })
       if (!child.pid) return
       running.set(id, child)
       send({ type: "started", id, pid: child.pid })
