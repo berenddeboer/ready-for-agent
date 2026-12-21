@@ -828,6 +828,8 @@ export const createGraphqlApi = <R>(
     })
     // Smithy normalizes [services foo] and [profile services.foo] to the
     // same key. Check the original headers in its cached file for those names.
+    // Accept whitespace (including tabs) after "profile". Names containing
+    // spaces, even when quoted, are outside Smithy's supported profile syntax.
     const names = Object.keys(configFile)
     const ambiguous = /^(sso-session|services)\./
     const headers = new Set<string>()

@@ -2614,6 +2614,25 @@ describe("GraphQL API", () => {
       expect(await save(null)).toEqual({
         data: { updateConfig: { remoteExecution: null } },
       })
+      // Missing or malformed config must not break discovery or expose raw errors.
+      for (const contents of [
+        null,
+        "[profile __proto__]\nregion = us-east-1\n",
+      ]) {
+        if (contents === null) rmSync(environment.AWS_CONFIG_FILE)
+        else writeFileSync(environment.AWS_CONFIG_FILE, contents)
+        const options = await api.fetch(
+          graphqlRequest({
+            query: "query { remoteExecutionOptions { profiles } }",
+          }),
+        )
+        expect(await options.json()).toEqual({
+          data: { remoteExecutionOptions: { profiles: ["build"] } },
+        })
+        expect((await save(valid)).errors[0].extensions.field).toBe(
+          "remoteExecution",
+        )
+      }
       expect(writes).toEqual([valid, null])
     } finally {
       rmSync(dir, { recursive: true, force: true })

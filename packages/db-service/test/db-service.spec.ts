@@ -183,6 +183,25 @@ describe("DbService", () => {
         }),
       ))
 
+    it("leaves invalid remote settings inactive and preserves them on unrelated saves", () =>
+      runTest(
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const sql = yield* SqlClient.SqlClient
+          const initial = yield* db.getConfig
+          yield* sql.unsafe(
+            "UPDATE config SET remote_execution = 'invalid' WHERE id = 'default'",
+          )
+          expect((yield* db.getConfig).remoteExecution).toBeUndefined()
+          yield* db.updateConfig(initial)
+          expect(
+            yield* sql.unsafe(
+              "SELECT remote_execution FROM config WHERE id = 'default'",
+            ),
+          ).toEqual([{ remote_execution: "invalid" }])
+        }),
+      ))
+
     it("returns null build model on empty DB and persists updates", () =>
       runTest(
         Effect.gen(function* () {

@@ -797,24 +797,24 @@ export const DbServiceLive = Layer.effect(
     const decodeRemote = Schema.decodeUnknownOption(
       Schema.fromJsonString(RemoteExecution),
     )
-    const toConfigRecord = (row: {
-      readonly remoteExecution: string | null
-      readonly selectedAgentBackend: string
-      readonly defaultModel: string | null
-      readonly defaultThinkingLevel: string | null
-      readonly reviewModel: string | null
-      readonly reviewThinkingLevel: string | null
-      readonly maxConcurrentAgentTurns: number
-      readonly maxConcurrentWorkItems: number
-    }): ConfigRecord =>
-      ConfigRecord.make({
-        ...(row.remoteExecution === null
-          ? {}
-          : {
-              remoteExecution: Option.getOrUndefined(
-                decodeRemote(row.remoteExecution),
-              ),
-            }),
+    // Config is read frequently. Warn once per service without logging stored data.
+    const warnInvalidRemote = yield* Effect.cached(
+      Effect.logWarning(
+        "Stored remote execution settings are invalid. Remote execution is disabled; reconfigure it in Harness Settings.",
+      ),
+    )
+    const toConfigRecord = Effect.fn("DbService.toConfigRecord")(function* (
+      row: ConfigSqlRow,
+    ) {
+      const remoteExecution =
+        row.remoteExecution === null
+          ? undefined
+          : Option.getOrUndefined(decodeRemote(row.remoteExecution))
+      if (row.remoteExecution !== null && remoteExecution === undefined) {
+        yield* warnInvalidRemote
+      }
+      return ConfigRecord.make({
+        ...(remoteExecution === undefined ? {} : { remoteExecution }),
         selectedAgentBackend: row.selectedAgentBackend,
         defaultModel: row.defaultModel,
         defaultThinkingLevel: row.defaultThinkingLevel,
@@ -823,6 +823,7 @@ export const DbServiceLive = Layer.effect(
         maxConcurrentAgentTurns: row.maxConcurrentAgentTurns,
         maxConcurrentWorkItems: row.maxConcurrentWorkItems,
       })
+    })
 
     const readCount = (rows: readonly { readonly count: number }[]): number => {
       const count = rows[0]?.count
@@ -920,7 +921,7 @@ export const DbServiceLive = Layer.effect(
 
     const getConfig: Effect.Effect<ConfigRecord, DatabaseError> = Effect.gen(
       function* () {
-        return toConfigRecord(yield* readConfigRow)
+        return yield* toConfigRecord(yield* readConfigRow)
       },
     ).pipe(Effect.withSpan("DbService.getConfig"))
 
@@ -1369,7 +1370,7 @@ export const DbServiceLive = Layer.effect(
       if (repositoryProjectionChanged) {
         yield* publishRepositoryChanged()
       }
-      return toConfigRecord(row)
+      return yield* toConfigRecord(row)
     })
 
     const addRepository = Effect.fn("DbService.addRepository")(function* (

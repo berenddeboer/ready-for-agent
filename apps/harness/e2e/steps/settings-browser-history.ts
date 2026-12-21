@@ -382,6 +382,18 @@ Then("the remote lifetime is {string}", async ({ page }, seconds: string) => {
   )
 })
 
+When("I remove the AWS profile from the Harness host", async () => {
+  writeControlFile(readLiveHarnessState(), CONTROL_FILES.awsConfig, "")
+})
+
+Then("the saved AWS profile is unavailable", async ({ page }) => {
+  await expect(
+    settingsDialog(page).getByText(
+      /Configure an AWS profile on the Harness host/,
+    ),
+  ).toBeVisible()
+})
+
 When("I disable remote execution", async ({ page }) => {
   await settingsDialog(page)
     .getByLabel("Configure AWS Lambda MicroVMs")

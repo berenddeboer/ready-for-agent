@@ -29,6 +29,15 @@ Feature: Route Harness Settings through browser history
     And I refresh the page
     And I open Harness settings from the masthead
     Then the remote lifetime is "1800"
+    When I cancel the Harness settings dialog
+    And I remove the AWS profile from the Harness host
+    And I open Harness settings from the masthead
+    Then the saved AWS profile is unavailable
+    When I save Harness settings without changing values
+    And I add an AWS profile on the Harness host
+    And I refresh the page
+    And I open Harness settings from the masthead
+    Then the remote lifetime is "1800"
     When I disable remote execution
     And I save Harness settings without changing values
 

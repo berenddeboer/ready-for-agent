@@ -67,6 +67,12 @@ export function RemoteExecutionSettings({
                   }
                 >
                   <option value="">Select a profile</option>
+                  {value.profile &&
+                    !options.profiles.includes(value.profile) && (
+                      <option disabled value={value.profile}>
+                        {value.profile} (unavailable)
+                      </option>
+                    )}
                   {options.profiles.map((name) => (
                     <option key={name}>{name}</option>
                   ))}
