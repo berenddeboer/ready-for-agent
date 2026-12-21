@@ -1,22 +1,20 @@
-import { Clock, Duration, Effect, FileSystem, Stream } from "effect"
-import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { Clock, Duration, Effect, FileSystem } from "effect"
 import { SqlClient } from "effect/sql"
 import {
   AgentBackend,
   AgentBackendStartupTimeoutError,
   agentBackendLabel,
   formatAgentBackendStartupTimeoutMessage,
-  spawnOwned,
 } from "@ready-for-agent/agent-backend"
 import { DbService } from "@ready-for-agent/db-service"
 import { CurrentStepRun } from "./agent-turn-limiter.js"
+import { runGitInWorktree } from "./checkout-execution.js"
 import {
   decisionNeededPromptSection,
   parseDecisionNeeded,
 } from "./decision-needed.js"
 import type { LifecycleStepContext } from "./lifecycle-steps.js"
 import { preCommit } from "./pre-commit.js"
-import { repositoryProcessOptions } from "./repository-process-environment.js"
 import {
   classifyUnparsedResult,
   formatResultLineFailure,
@@ -488,35 +486,6 @@ export const parseRerunAssessmentResult = (
   output: string,
 ): RerunAssessmentResult | null =>
   lastValidResult(output, tryParseRerunAssessmentLine)
-
-const runGitInWorktree = (cwd: string, args: ReadonlyArray<string>) =>
-  Effect.gen(function* () {
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-    const command = ChildProcess.make("git", args, {
-      cwd,
-      ...repositoryProcessOptions(),
-      stdin: "ignore",
-    })
-
-    return yield* Effect.scoped(
-      Effect.gen(function* () {
-        const handle = yield* spawnOwned(spawner, command)
-        const [exitCode, stdout, stderr] = yield* Effect.all(
-          [
-            handle.exitCode,
-            Stream.decodeText(handle.stdout).pipe(Stream.mkString),
-            Stream.decodeText(handle.stderr).pipe(Stream.mkString),
-          ],
-          { concurrency: 3 },
-        )
-        return {
-          exitCode: Number(exitCode),
-          stdout,
-          stderr,
-        }
-      }),
-    )
-  })
 
 const worktreeFingerprint = (worktreePath: string) =>
   Effect.gen(function* () {

@@ -12,10 +12,12 @@ import { disabledKeymaxxerLayer } from "@ready-for-agent/keymaxxer-service"
 import { LinearService } from "@ready-for-agent/linear-service"
 import { SqliteQueueServiceLive } from "@ready-for-agent/sqlite-queue-service"
 import {
-  LifecycleStepsLive,
+  type CheckoutExecutionShape,
   SharedAgentTurnAdmissionLive,
   WorkItemLifecycle,
   WorkItemLifecycleLive,
+  localCheckoutExecution,
+  makeLifecycleStepsLive,
   readSpecWaiverOptions,
   stubActiveAgentBackendLayer,
   stubAzureDevOpsServiceLayer,
@@ -200,9 +202,17 @@ it.each(
       })
 
     const database = makeFileDatabaseTest(join(root, "db.sqlite"))
+    const selected = join(root, "selected")
+    const checkout: CheckoutExecutionShape | undefined =
+      scenario === "fixed"
+        ? {
+            ...localCheckoutExecution,
+            worktreePath: ({ workItemId }) => join(selected, workItemId),
+          }
+        : undefined
     const layers = () =>
       Layer.merge(WorkItemLifecycleLive, IssueReconcilerLive).pipe(
-        Layer.provideMerge(LifecycleStepsLive),
+        Layer.provideMerge(makeLifecycleStepsLive(checkout)),
         Layer.provideMerge(SharedAgentTurnAdmissionLive),
         Layer.provideMerge(
           stubActiveAgentBackendLayer({
@@ -290,7 +300,9 @@ it.each(
           )
           if (!item) throw new Error("Expected a validation Work Item")
           expect(item.origin).toBe("spec_validation")
-          yield* run(item.id, "create_worktree")
+          const created = yield* run(item.id, "create_worktree")
+          if (checkout)
+            expect(created.worktreePath).toBe(join(selected, item.id))
           const validated = yield* run(item.id, "validate_spec")
           expect(validated.state).toBe(
             scenario === "mixed" ? "needs_human" : "complete",

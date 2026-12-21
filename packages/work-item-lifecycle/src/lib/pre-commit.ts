@@ -1,11 +1,7 @@
 import { dirname } from "node:path"
-import { Effect, FileSystem, Stream } from "effect"
-import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import {
-  AgentBackend,
-  agentBackendLabel,
-  spawnOwned,
-} from "@ready-for-agent/agent-backend"
+import { Effect, FileSystem } from "effect"
+import { AgentBackend, agentBackendLabel } from "@ready-for-agent/agent-backend"
+import { runGitInWorktree } from "./checkout-execution.js"
 import { parseDecisionNeeded } from "./decision-needed.js"
 import type { LifecycleStepContext } from "./lifecycle-steps.js"
 import {
@@ -15,7 +11,6 @@ import {
   PreCommitStageError,
   PreCommitWorktreeContextMissingError,
 } from "./pre-commit-errors.js"
-import { repositoryProcessOptions } from "./repository-process-environment.js"
 import { loadScopeHandoff } from "./scope-handoff.js"
 import { DEFAULT_LIFECYCLE_MAX_DURATIONS } from "./types.js"
 
@@ -65,38 +60,6 @@ const resolveSessionId = (context: LifecycleStepContext) => {
   }
   return Effect.succeed(sessionId)
 }
-
-const runGitInWorktree = (cwd: string, args: ReadonlyArray<string>) =>
-  Effect.gen(function* () {
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-    const command = ChildProcess.make("git", args, {
-      cwd,
-      ...repositoryProcessOptions(),
-      stdin: "ignore",
-    })
-
-    return yield* Effect.scoped(
-      Effect.gen(function* () {
-        const handle = yield* spawnOwned(spawner, command)
-        const [exitCode, stdout, stderr] = yield* Effect.all(
-          [
-            handle.exitCode,
-            Stream.decodeText(handle.stdout).pipe(Stream.mkString),
-            Stream.decodeText(handle.stderr).pipe(Stream.mkString),
-          ],
-          { concurrency: 3 },
-        )
-        const output = [stdout, stderr]
-          .map((part) => part.trim())
-          .filter((part) => part.length > 0)
-          .join("\n")
-        return {
-          exitCode: Number(exitCode),
-          output,
-        }
-      }),
-    )
-  })
 
 const writeHookOutputLog = (workItemId: string, output: string) =>
   Effect.gen(function* () {

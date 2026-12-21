@@ -20,6 +20,11 @@ import {
   limitAgentTurns,
 } from "./agent-turn-limiter.js"
 import { assessChanges } from "./assess-changes.js"
+import {
+  CheckoutExecution,
+  type CheckoutExecutionShape,
+  localCheckoutExecution,
+} from "./checkout-execution.js"
 import { closeIssue } from "./close-issue.js"
 import { commit } from "./commit.js"
 import { createPr } from "./create-pr.js"
@@ -70,6 +75,7 @@ export const LifecycleStepsLive = Layer.effect(
   Effect.gen(function* () {
     const db = yield* DbService
     const keymaxxer = yield* KeymaxxerService
+    const checkout = yield* CheckoutExecution
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
@@ -140,6 +146,7 @@ export const LifecycleStepsLive = Layer.effect(
     const services = Layer.mergeAll(
       Layer.succeed(DbService, db),
       Layer.succeed(KeymaxxerService, keymaxxer),
+      Layer.succeed(CheckoutExecution, checkout),
       Layer.succeed(FileSystem.FileSystem, fs),
       Layer.succeed(Path.Path, path),
       Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
@@ -195,3 +202,10 @@ export const LifecycleStepsLive = Layer.effect(
     })
   }),
 )
+
+export const makeLifecycleStepsLive = (
+  checkout: CheckoutExecutionShape = localCheckoutExecution,
+) =>
+  LifecycleStepsLive.pipe(
+    Layer.provide(Layer.succeed(CheckoutExecution, checkout)),
+  )

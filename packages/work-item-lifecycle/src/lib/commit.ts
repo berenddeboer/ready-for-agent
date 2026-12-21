@@ -1,12 +1,8 @@
-import { Effect, FileSystem, Stream } from "effect"
+import { Effect, FileSystem } from "effect"
 import type { PlatformError } from "effect/PlatformError"
-import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import type { ChildProcessSpawner } from "effect/process"
 import { SqlClient } from "effect/sql"
-import {
-  AgentBackend,
-  agentBackendLabel,
-  spawnOwned,
-} from "@ready-for-agent/agent-backend"
+import { AgentBackend, agentBackendLabel } from "@ready-for-agent/agent-backend"
 import { DbService } from "@ready-for-agent/db-service"
 import {
   publicationCopyOptions,
@@ -17,6 +13,7 @@ import {
   buildNoChangeConfirmationPrompt,
   parseAssessChangesResult,
 } from "./assess-changes.js"
+import { runGitInWorktree } from "./checkout-execution.js"
 import { buildCiRepairNoChangeConfirmationPrompt } from "./ci-repair-work-item.js"
 import {
   type CommitError,
@@ -49,7 +46,6 @@ import {
 import { rewritePublicationCopyAttachments } from "./publication-copy-attachments.js"
 import type { NativeAttemptOutcome } from "./repair-fallback.js"
 import { repairFallback } from "./repair-fallback.js"
-import { repositoryProcessOptions } from "./repository-process-environment.js"
 import {
   classifyUnparsedResult,
   formatResultLineFailure,
@@ -143,39 +139,6 @@ const resolveSessionId = (context: LifecycleStepContext) => {
   }
   return Effect.succeed(sessionId)
 }
-
-const runGitInWorktree = (cwd: string, args: ReadonlyArray<string>) =>
-  Effect.gen(function* () {
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-    const command = ChildProcess.make("git", args, {
-      cwd,
-      ...repositoryProcessOptions(),
-      stdin: "ignore",
-    })
-
-    return yield* Effect.scoped(
-      Effect.gen(function* () {
-        const handle = yield* spawnOwned(spawner, command)
-        const [exitCode, stdout, stderr] = yield* Effect.all(
-          [
-            handle.exitCode,
-            Stream.decodeText(handle.stdout).pipe(Stream.mkString),
-            Stream.decodeText(handle.stderr).pipe(Stream.mkString),
-          ],
-          { concurrency: 3 },
-        )
-        return {
-          exitCode: Number(exitCode),
-          stdout,
-          stderr,
-          output: [stdout, stderr]
-            .map((part) => part.trim())
-            .filter((part) => part.length > 0)
-            .join("\n"),
-        }
-      }),
-    )
-  })
 
 const boundDiagnostics = (text: string): string => {
   const trimmed = text.trim()

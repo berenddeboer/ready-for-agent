@@ -1,12 +1,11 @@
-import { Effect, FileSystem, Stream } from "effect"
+import { Effect, FileSystem } from "effect"
 import type { PlatformError } from "effect/PlatformError"
-import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { ChildProcessSpawner } from "effect/process"
 import { SqlClient } from "effect/sql"
 import {
   type ActiveAgentBackend,
   AgentBackend,
   agentBackendLabel,
-  spawnOwned,
 } from "@ready-for-agent/agent-backend"
 import {
   AZURE_DEVOPS_PAT_ENV_VAR,
@@ -45,6 +44,7 @@ import {
   resolveAgentTurnForgeAuth,
 } from "./agent-turn-forge-auth.js"
 import { CurrentStepRun } from "./agent-turn-limiter.js"
+import { CheckoutExecution, runGitInWorktree } from "./checkout-execution.js"
 import {
   CreatePrCredentialError,
   type CreatePrError,
@@ -73,11 +73,7 @@ import {
   publicationCopyFromCommitMessage,
 } from "./publication-copy.js"
 import { repairFallback } from "./repair-fallback.js"
-import {
-  SANITIZED_REPOSITORY_SHELL_PREFIX,
-  repositoryProcessOptions,
-  runOwnedWithSecrets,
-} from "./repository-process-environment.js"
+import { SANITIZED_REPOSITORY_SHELL_PREFIX } from "./repository-process-environment.js"
 import {
   DEFAULT_LIFECYCLE_MAX_DURATIONS,
   type LifecycleStepCompletion,
@@ -165,39 +161,6 @@ const boundDiagnostics = (text: string): string => {
 
 const errorMessage = (cause: unknown): string =>
   formatUserFacingError(cause, "Unknown error")
-
-const runGitInWorktree = (cwd: string, args: ReadonlyArray<string>) =>
-  Effect.gen(function* () {
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-    const command = ChildProcess.make("git", args, {
-      cwd,
-      ...repositoryProcessOptions(),
-      stdin: "ignore",
-    })
-
-    return yield* Effect.scoped(
-      Effect.gen(function* () {
-        const handle = yield* spawnOwned(spawner, command)
-        const [exitCode, stdout, stderr] = yield* Effect.all(
-          [
-            handle.exitCode,
-            Stream.decodeText(handle.stdout).pipe(Stream.mkString),
-            Stream.decodeText(handle.stderr).pipe(Stream.mkString),
-          ],
-          { concurrency: 3 },
-        )
-        return {
-          exitCode: Number(exitCode),
-          stdout,
-          stderr,
-          output: [stdout, stderr]
-            .map((part) => part.trim())
-            .filter((part) => part.length > 0)
-            .join("\n"),
-        }
-      }),
-    )
-  })
 
 /**
  * @deprecated Prefer Work Item publicationTitle/Body. Kept for test fixtures that
@@ -435,20 +398,22 @@ const attemptAzureDevOpsHttpsPush = (
         shellQuote(refspec),
       ].join(" ")
 
-      const result = yield* runOwnedWithSecrets(keymaxxer, {
-        command,
-        cwd: worktreePath,
-        secrets: [tokenName],
-        timeoutMs: NATIVE_PUSH_TIMEOUT_MS,
-      }).pipe(
-        Effect.catch((cause) =>
-          Effect.succeed({
-            exitCode: 1,
-            stdout: "",
-            stderr: `Keymaxxer runWithSecrets failed: ${errorMessage(cause)}`,
-          }),
-        ),
-      )
+      const result = yield* (yield* CheckoutExecution)
+        .runWithSecrets(keymaxxer, {
+          command,
+          cwd: worktreePath,
+          secrets: [tokenName],
+          timeoutMs: NATIVE_PUSH_TIMEOUT_MS,
+        })
+        .pipe(
+          Effect.catch((cause) =>
+            Effect.succeed({
+              exitCode: 1,
+              stdout: "",
+              stderr: `Keymaxxer runWithSecrets failed: ${errorMessage(cause)}`,
+            }),
+          ),
+        )
 
       if (result.exitCode !== 0) {
         const output = [result.stdout, result.stderr]
@@ -572,20 +537,22 @@ const attemptNativePush = (
       shellQuote(branch),
     ].join(" ")
 
-    const result = yield* runOwnedWithSecrets(keymaxxer, {
-      command,
-      cwd: worktreePath,
-      secrets: [tokenName],
-      timeoutMs: NATIVE_PUSH_TIMEOUT_MS,
-    }).pipe(
-      Effect.catch((cause) =>
-        Effect.succeed({
-          exitCode: 1,
-          stdout: "",
-          stderr: `Keymaxxer runWithSecrets failed: ${errorMessage(cause)}`,
-        }),
-      ),
-    )
+    const result = yield* (yield* CheckoutExecution)
+      .runWithSecrets(keymaxxer, {
+        command,
+        cwd: worktreePath,
+        secrets: [tokenName],
+        timeoutMs: NATIVE_PUSH_TIMEOUT_MS,
+      })
+      .pipe(
+        Effect.catch((cause) =>
+          Effect.succeed({
+            exitCode: 1,
+            stdout: "",
+            stderr: `Keymaxxer runWithSecrets failed: ${errorMessage(cause)}`,
+          }),
+        ),
+      )
 
     if (result.exitCode !== 0) {
       const output = [result.stdout, result.stderr]
@@ -638,20 +605,22 @@ const attemptGitLabHttpsPush = (
         shellQuote(refspec),
       ].join(" ")
 
-      const result = yield* runOwnedWithSecrets(keymaxxer, {
-        command,
-        cwd: worktreePath,
-        secrets: [tokenName],
-        timeoutMs: NATIVE_PUSH_TIMEOUT_MS,
-      }).pipe(
-        Effect.catch((cause) =>
-          Effect.succeed({
-            exitCode: 1,
-            stdout: "",
-            stderr: `Keymaxxer runWithSecrets failed: ${errorMessage(cause)}`,
-          }),
-        ),
-      )
+      const result = yield* (yield* CheckoutExecution)
+        .runWithSecrets(keymaxxer, {
+          command,
+          cwd: worktreePath,
+          secrets: [tokenName],
+          timeoutMs: NATIVE_PUSH_TIMEOUT_MS,
+        })
+        .pipe(
+          Effect.catch((cause) =>
+            Effect.succeed({
+              exitCode: 1,
+              stdout: "",
+              stderr: `Keymaxxer runWithSecrets failed: ${errorMessage(cause)}`,
+            }),
+          ),
+        )
 
       if (result.exitCode !== 0) {
         const output = [result.stdout, result.stderr]

@@ -5,6 +5,11 @@ export * from "./lib/assess-changes.js"
 export * from "./lib/assess-changes-errors.js"
 export * from "./lib/azure-devops-service-test.js"
 export * from "./lib/catalog-selection.js"
+export {
+  CheckoutExecution,
+  type CheckoutExecutionShape,
+  localCheckoutExecution,
+} from "./lib/checkout-execution.js"
 export * from "./lib/close-issue.js"
 export * from "./lib/close-issue-errors.js"
 export * from "./lib/commit.js"

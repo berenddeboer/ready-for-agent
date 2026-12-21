@@ -1,18 +1,20 @@
 import { Effect, FileSystem, Path } from "effect"
-import type { RepositoryRecord } from "@ready-for-agent/db-service"
 import { DbService } from "@ready-for-agent/db-service"
+import { CheckoutExecution } from "./checkout-execution.js"
 import {
   CreateWorktreeRepositoryNotFoundError,
   GitCommandError,
   WorktreeConflictError,
 } from "./create-worktree-errors.js"
-import { type GitRepository, gitExitCode, runGit } from "./git.js"
-import type { LifecycleStepContext } from "./lifecycle-steps.js"
 import {
-  workItemBranchName,
-  workItemWorktreePath,
-  worktreeParentPath,
-} from "./worktree-names.js"
+  type GitRepository,
+  branchCheckedOutAt,
+  gitExitCode,
+  resolveWorktreeRepository,
+  runGit,
+} from "./git.js"
+import type { LifecycleStepContext } from "./lifecycle-steps.js"
+import { workItemBranchName, workItemWorktreePath } from "./worktree-names.js"
 
 const resolveRepository = (repositoryId: string) =>
   Effect.gen(function* () {
@@ -24,11 +26,6 @@ const resolveRepository = (repositoryId: string) =>
     }
     return repository
   })
-
-const asGitRepository = (repository: RepositoryRecord): GitRepository => ({
-  localPath: repository.localPath,
-  isBare: repository.isBare,
-})
 
 const parseDefaultBranchName = (lsRemoteOutput: string): string | null => {
   const match = lsRemoteOutput.match(/^ref: refs\/heads\/([^\t\n]+)\tHEAD$/m)
@@ -128,32 +125,6 @@ const worktreeListContains = (
     }),
   )
 
-const branchCheckedOutAt = (
-  repository: GitRepository,
-  branchName: string,
-  worktreePath: string,
-) =>
-  runGit(repository, ["worktree", "list", "--porcelain"]).pipe(
-    Effect.map((output) => {
-      const normalized = worktreePath.replace(/[/\\]+$/, "")
-      const blocks = output.split("\n\n")
-      return blocks.some((block) => {
-        const lines = block.split("\n")
-        const pathLine = lines.find((line) => line.startsWith("worktree "))
-        const branchLine = lines.find((line) => line.startsWith("branch "))
-        if (pathLine === undefined || branchLine === undefined) {
-          return false
-        }
-        const path = pathLine.slice("worktree ".length).replace(/[/\\]+$/, "")
-        const branch = branchLine.slice("branch ".length)
-        return (
-          path === normalized &&
-          (branch === `refs/heads/${branchName}` || branch === branchName)
-        )
-      })
-    }),
-  )
-
 const ensureParentDirectory = (parentPath: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
@@ -232,19 +203,7 @@ export const createWorktree = (
   Effect.gen(function* () {
     const pathService = yield* Path.Path
     const repository = yield* resolveRepository(context.repositoryId)
-    const configuredGitRepository = asGitRepository(repository)
-    const gitRepository = repository.isBare
-      ? {
-          ...configuredGitRepository,
-          localPath: (yield* runGit(configuredGitRepository, [
-            "rev-parse",
-            "--absolute-git-dir",
-          ])).trim(),
-        }
-      : configuredGitRepository
-    const worktreeLocalPath = repository.isBare
-      ? gitRepository.localPath
-      : repository.localPath
+    const gitRepository = yield* resolveWorktreeRepository(repository)
 
     const branchName = workItemBranchName({
       projectPath: repository.projectPath,
@@ -254,7 +213,7 @@ export const createWorktree = (
     })
 
     const plannedPath = workItemWorktreePath({
-      localPath: worktreeLocalPath,
+      localPath: gitRepository.localPath,
       isBare: repository.isBare,
       projectPath: repository.projectPath,
       issueNumber: context.issueNumber,
@@ -263,15 +222,11 @@ export const createWorktree = (
       tmpDir: options.tmpDir,
     })
 
-    const worktreePath = pathService.resolve(plannedPath)
-    const parentPath = pathService.resolve(
-      worktreeParentPath({
-        localPath: worktreeLocalPath,
-        isBare: repository.isBare,
-        projectPath: repository.projectPath,
-        tmpDir: options.tmpDir,
-      }),
+    const execution = yield* CheckoutExecution
+    const worktreePath = pathService.resolve(
+      execution.worktreePath(context, plannedPath),
     )
+    const parentPath = pathService.dirname(worktreePath)
 
     const hasBranch = yield* branchExists(gitRepository, branchName)
     const pathPresent = yield* pathExists(worktreePath)
