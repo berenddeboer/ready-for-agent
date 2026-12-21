@@ -31,6 +31,7 @@ const completeConfig = {
   maxConcurrentAgentTurns: 2,
   maxConcurrentWorkItems: 5,
   providerRecoveryMaxWaitMs: null,
+  remoteExecution: null,
   unfinishedWorkItemCount: 3,
   blockingUnfinishedWorkItemCount: 1,
 }

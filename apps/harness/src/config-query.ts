@@ -19,6 +19,13 @@ export const configSelection = {
   maxConcurrentAgentTurns: true,
   maxConcurrentWorkItems: true,
   providerRecoveryMaxWaitMs: true,
+  remoteExecution: {
+    profile: true,
+    region: true,
+    architecture: true,
+    memoryMiB: true,
+    lifetimeSeconds: true,
+  },
   unfinishedWorkItemCount: true,
   blockingUnfinishedWorkItemCount: true,
 } as const

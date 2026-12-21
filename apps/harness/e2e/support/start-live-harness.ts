@@ -221,6 +221,8 @@ try {
 
 const env: NodeJS.ProcessEnv = {
   ...process.env,
+  AWS_CONFIG_FILE: controlFile(CONTROL_FILES.awsConfig),
+  AWS_SHARED_CREDENTIALS_FILE: join(runDir, "empty-credentials"),
   PATH: productPath,
   SQLITE_DATABASE_PATH: dbPath,
   PORT: String(port),

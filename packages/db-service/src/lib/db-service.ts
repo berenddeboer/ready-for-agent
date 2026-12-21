@@ -3,6 +3,7 @@ import {
   Context,
   Effect,
   Layer,
+  Option,
   PubSub,
   Queue,
   Schema,
@@ -60,6 +61,7 @@ import {
   LinearTeamWorkflowSelection,
   type ProviderRecoveryEpisodeRecord,
   ProviderRecoveryEpisodeSqlRow,
+  RemoteExecution,
   RepositoryId,
   RepositoryRecord,
   RepositorySettingsConfigSqlRow,
@@ -790,18 +792,29 @@ export const DbServiceLive = Layer.effect(
 
     const configSelect = `selected_agent_backend, default_model, default_thinking_level,
                     review_model, review_thinking_level, backend_model_prefs,
-                    max_concurrent_agent_turns, max_concurrent_work_items`
+                    max_concurrent_agent_turns, max_concurrent_work_items, remote_execution`
 
-    const toConfigRecord = (row: {
-      readonly selectedAgentBackend: string
-      readonly defaultModel: string | null
-      readonly defaultThinkingLevel: string | null
-      readonly reviewModel: string | null
-      readonly reviewThinkingLevel: string | null
-      readonly maxConcurrentAgentTurns: number
-      readonly maxConcurrentWorkItems: number
-    }): ConfigRecord =>
-      ConfigRecord.make({
+    const decodeRemote = Schema.decodeUnknownOption(
+      Schema.fromJsonString(RemoteExecution),
+    )
+    // Config is read frequently. Warn once per service without logging stored data.
+    const warnInvalidRemote = yield* Effect.cached(
+      Effect.logWarning(
+        "Stored remote execution settings are invalid. Remote execution is disabled; reconfigure it in Harness Settings.",
+      ),
+    )
+    const toConfigRecord = Effect.fn("DbService.toConfigRecord")(function* (
+      row: ConfigSqlRow,
+    ) {
+      const remoteExecution =
+        row.remoteExecution === null
+          ? undefined
+          : Option.getOrUndefined(decodeRemote(row.remoteExecution))
+      if (row.remoteExecution !== null && remoteExecution === undefined) {
+        yield* warnInvalidRemote
+      }
+      return ConfigRecord.make({
+        ...(remoteExecution === undefined ? {} : { remoteExecution }),
         selectedAgentBackend: row.selectedAgentBackend,
         defaultModel: row.defaultModel,
         defaultThinkingLevel: row.defaultThinkingLevel,
@@ -810,6 +823,7 @@ export const DbServiceLive = Layer.effect(
         maxConcurrentAgentTurns: row.maxConcurrentAgentTurns,
         maxConcurrentWorkItems: row.maxConcurrentWorkItems,
       })
+    })
 
     const readCount = (rows: readonly { readonly count: number }[]): number => {
       const count = rows[0]?.count
@@ -907,7 +921,7 @@ export const DbServiceLive = Layer.effect(
 
     const getConfig: Effect.Effect<ConfigRecord, DatabaseError> = Effect.gen(
       function* () {
-        return toConfigRecord(yield* readConfigRow)
+        return yield* toConfigRecord(yield* readConfigRow)
       },
     ).pipe(Effect.withSpan("DbService.getConfig"))
 
@@ -1279,8 +1293,8 @@ export const DbServiceLive = Layer.effect(
                    id, selected_agent_backend, default_model, default_thinking_level,
                    review_model, review_thinking_level, backend_model_prefs,
                    max_concurrent_agent_turns, max_concurrent_work_items,
-                   agent_backend_configured_at, created_at, updated_at
-                 ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   remote_execution, agent_backend_configured_at, created_at, updated_at
+                 ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT (id) DO UPDATE SET
                    selected_agent_backend = excluded.selected_agent_backend,
                    default_model = excluded.default_model,
@@ -1290,6 +1304,7 @@ export const DbServiceLive = Layer.effect(
                    backend_model_prefs = excluded.backend_model_prefs,
                    max_concurrent_agent_turns = excluded.max_concurrent_agent_turns,
                    max_concurrent_work_items = excluded.max_concurrent_work_items,
+                   remote_execution = excluded.remote_execution,
                    agent_backend_configured_at = excluded.agent_backend_configured_at,
                    updated_at = excluded.updated_at
                  RETURNING ${configSelect}`,
@@ -1302,6 +1317,11 @@ export const DbServiceLive = Layer.effect(
                   backendModelPrefs,
                   maxConcurrentAgentTurns,
                   maxConcurrentWorkItems,
+                  input.remoteExecution === undefined
+                    ? latest.remoteExecution
+                    : input.remoteExecution === null
+                      ? null
+                      : JSON.stringify(input.remoteExecution),
                   now,
                   now,
                   now,
@@ -1350,7 +1370,7 @@ export const DbServiceLive = Layer.effect(
       if (repositoryProjectionChanged) {
         yield* publishRepositoryChanged()
       }
-      return toConfigRecord(row)
+      return yield* toConfigRecord(row)
     })
 
     const addRepository = Effect.fn("DbService.addRepository")(function* (

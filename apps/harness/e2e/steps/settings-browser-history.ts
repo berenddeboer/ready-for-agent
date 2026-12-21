@@ -7,6 +7,11 @@ import {
   ensureConfiguredDefaultBuildModel,
   settingsDialog,
 } from "../support/first-run-settings.ts"
+import {
+  CONTROL_FILES,
+  readLiveHarnessState,
+  writeControlFile,
+} from "../support/live-harness-control.ts"
 import { Given, Then, When } from "./fixtures.ts"
 
 const awaitCatalogSettled = async (
@@ -306,4 +311,100 @@ Then("a settings save error is shown", async ({ page }) => {
     hasText: /Simulated settings save failure|could not be saved/i,
   })
   await expect(saveError).toBeVisible()
+})
+
+Then("remote execution has no AWS profiles available", async ({ page }) => {
+  const dialog = settingsDialog(page)
+  await dialog.getByLabel("Configure AWS Lambda MicroVMs").check()
+  await expect(
+    dialog.getByText(/Configure an AWS profile on the Harness host/),
+  ).toBeVisible()
+})
+
+When("I add an AWS profile on the Harness host", async () => {
+  writeControlFile(
+    readLiveHarnessState(),
+    CONTROL_FILES.awsConfig,
+    "[profile remote-test]\nregion = us-east-1\n",
+  )
+})
+
+When(
+  "I configure remote execution for a trusted repository",
+  async ({ page }) => {
+    const dialog = settingsDialog(page)
+    const toggle = dialog.getByLabel("Configure AWS Lambda MicroVMs")
+    await expect(toggle).not.toBeChecked()
+    await toggle.check()
+    const save = dialog.getByRole("button", { name: "Save settings" })
+    await expect(save).toBeDisabled()
+    await expect(dialog.getByLabel("AWS region")).toHaveValue("ap-southeast-2")
+    await expect(dialog.getByLabel("Architecture")).toHaveValue("ARM_64")
+    await expect(dialog.getByLabel("Baseline capacity")).toHaveValue("4096")
+    const lifetime = dialog.getByLabel("Maximum lifetime")
+    await expect(lifetime).toHaveValue("28800")
+    await expect(dialog.getByText(/burst to 8 vCPU/)).toBeVisible()
+    await expect(
+      dialog.getByText(/GitHub token.*after the VM expires.*outbound internet/),
+    ).toBeVisible()
+    await expect(
+      dialog.getByRole("option", { name: "remote-test" }),
+    ).toHaveCount(1, { timeout: 5000 })
+    await dialog.getByLabel("AWS profile").selectOption("remote-test")
+    await lifetime.fill("28801")
+    await expect(save).toBeDisabled()
+    await lifetime.fill("3600")
+    await dialog.getByLabel("Baseline capacity").selectOption("2048")
+    await dialog.getByLabel("Architecture").selectOption("X86_64")
+    await dialog.getByLabel("AWS region").selectOption("eu-west-2")
+  },
+)
+
+When(
+  "another tab sets the remote lifetime to {string}",
+  async ({ page }, seconds: string) => {
+    const other = await page.context().newPage()
+    try {
+      await other.goto("/settings")
+      const dialog = settingsDialog(other)
+      await dialog.getByLabel("Maximum lifetime").fill(seconds)
+      await dialog.getByRole("button", { name: "Save settings" }).click()
+      await expect(dialog).toBeHidden()
+    } finally {
+      await other.close()
+    }
+  },
+)
+
+Then("the remote lifetime is {string}", async ({ page }, seconds: string) => {
+  await expect(settingsDialog(page).getByLabel("Maximum lifetime")).toHaveValue(
+    seconds,
+  )
+})
+
+When("I remove the AWS profile from the Harness host", async () => {
+  writeControlFile(readLiveHarnessState(), CONTROL_FILES.awsConfig, "")
+})
+
+Then("the saved AWS profile is unavailable", async ({ page }) => {
+  await expect(
+    settingsDialog(page).getByText(
+      /Configure an AWS profile on the Harness host/,
+    ),
+  ).toBeVisible()
+})
+
+When("I disable remote execution", async ({ page }) => {
+  await settingsDialog(page)
+    .getByLabel("Configure AWS Lambda MicroVMs")
+    .uncheck()
+})
+
+Then("the saved remote execution settings are shown", async ({ page }) => {
+  const dialog = settingsDialog(page)
+  await expect(dialog.getByLabel("AWS profile")).toHaveValue("remote-test")
+  await expect(dialog.getByLabel("AWS region")).toHaveValue("eu-west-2")
+  await expect(dialog.getByLabel("Architecture")).toHaveValue("X86_64")
+  await expect(dialog.getByLabel("Baseline capacity")).toHaveValue("2048")
+  await expect(dialog.getByLabel("Maximum lifetime")).toHaveValue("3600")
 })

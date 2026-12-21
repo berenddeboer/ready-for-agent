@@ -21,6 +21,7 @@ type Query {
   repositories(repositoryId: ID): [Repository!]!
   repositoryCredentials: [RepositoryCredential!]!
   config: Config!
+  remoteExecutionOptions: RemoteExecutionOptions!
   """
   Built-in Agent Backends available for Harness Config selection.
   """
@@ -620,7 +621,30 @@ type CompletedWorkItemsConnection {
   hasPreviousPage: Boolean!
 }
 
+type RemoteExecutionOptions {
+  profiles: [String!]!
+  regions: [String!]!
+  sizesMiB: [Int!]!
+}
+
+type RemoteExecution {
+  profile: String!
+  region: String!
+  architecture: String!
+  memoryMiB: Int!
+  lifetimeSeconds: Int!
+}
+
+input RemoteExecutionInput {
+  profile: String!
+  region: String!
+  architecture: String!
+  memoryMiB: Int!
+  lifetimeSeconds: Int!
+}
+
 type Config {
+  remoteExecution: RemoteExecution
   """
   Harness default Agent Backend (hot-activated on Save). Repositories without
   an override inherit this selection.
@@ -1775,6 +1799,10 @@ input AddRepositoryInput {
 }
 
 input UpdateConfigInput {
+  """
+  Omit to preserve the current settings, null to disable remote execution.
+  """
+  remoteExecution: RemoteExecutionInput
   selectedAgentBackend: String!
   """
   Optional. Null (or omitted) means "no explicit override — inherit the

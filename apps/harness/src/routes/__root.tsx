@@ -26,6 +26,7 @@ import {
   useRef,
   useState,
 } from "react"
+import type { RemoteExecutionInput } from "@ready-for-agent/graphql-client"
 import {
   formatProviderRecoveryMaxWaitMinutes,
   parseProviderRecoveryMaxWaitMinutes,
@@ -62,6 +63,7 @@ import { JobsRepositoryFilterProvider } from "../jobs-repository-filter.js"
 import { JobsViewSwitcher } from "../jobs-view-switcher.js"
 import { MastheadScrollwork } from "../masthead-scrollwork.js"
 import { ProviderRecoverySettingsFields } from "../provider-recovery-settings.js"
+import { RemoteExecutionSettings } from "../remote-execution-settings.js"
 import { repositoriesQuery } from "../repositories-query.js"
 import {
   isHarnessSettingsPath,
@@ -434,6 +436,28 @@ function SettingsChrome() {
   const [maxConcurrentAgentTurns, setMaxConcurrentOpencodeSessions] =
     useState("2")
   const [maxConcurrentWorkItems, setMaxConcurrentWorkItems] = useState("5")
+  // An untouched draft follows refreshed settings and is omitted on Save.
+  // Explicit null means the operator chose to disable remote execution.
+  const [remoteDraft, setRemoteDraft] = useState<RemoteExecutionInput | null>()
+  const remoteExecution =
+    remoteDraft === undefined
+      ? (config.data?.remoteExecution ?? null)
+      : remoteDraft
+  const remoteOptions = useQuery({
+    queryKey: ["remoteExecutionOptions"],
+    staleTime: 0,
+    enabled: dialogOpen && remoteExecution !== null,
+    queryFn: async () =>
+      (
+        await graphql.query({
+          remoteExecutionOptions: {
+            profiles: true,
+            regions: true,
+            sizesMiB: true,
+          },
+        })
+      ).remoteExecutionOptions,
+  })
   const [providerRecoveryMode, setProviderRecoveryMode] = useState<
     "unlimited" | "limited"
   >("unlimited")
@@ -615,6 +639,7 @@ function SettingsChrome() {
       reviewThinkingLevel: string | null
       maxConcurrentAgentTurns: number
       maxConcurrentWorkItems: number
+      remoteExecution?: RemoteExecutionInput | null
       providerRecoveryMaxWaitMs: number | null
     }) =>
       graphql.mutation({
@@ -785,6 +810,7 @@ function SettingsChrome() {
    */
   const prepareSettingsSessionRef = useRef(() => {})
   prepareSettingsSessionRef.current = () => {
+    setRemoteDraft(undefined)
     // Allow one hydrate for this open (effect or inline below).
     formHydratedForOpenRef.current = false
     // Discard any in-flight preview from a previous dialog session, then
@@ -1183,6 +1209,11 @@ function SettingsChrome() {
     modelsLoading ||
     updateConfig.isPending ||
     !providerRecoveryWait.ok ||
+    (remoteDraft != null &&
+      (!remoteOptions.data?.profiles.includes(remoteDraft.profile) ||
+        !Number.isInteger(remoteDraft.lifetimeSeconds) ||
+        remoteDraft.lifetimeSeconds < 1 ||
+        remoteDraft.lifetimeSeconds > 28800)) ||
     // Claude mode unknown (pending/error/missing agentBackends entry) — fail closed.
     claudeConfigurationModeUnresolved ||
     (backendChangeBlocked && backendChanging) ||
@@ -1214,6 +1245,7 @@ function SettingsChrome() {
         reviewThinkingLevel.trim() === "" ? null : reviewThinkingLevel.trim(),
       maxConcurrentAgentTurns: parsedMaxSessions,
       maxConcurrentWorkItems: parsedMaxWorkItems,
+      ...(remoteDraft === undefined ? {} : { remoteExecution: remoteDraft }),
       providerRecoveryMaxWaitMs,
     })
   }
@@ -1844,6 +1876,12 @@ function SettingsChrome() {
                   </label>
                 </section>
 
+                <RemoteExecutionSettings
+                  value={remoteExecution}
+                  options={remoteOptions.data}
+                  failed={remoteOptions.isError}
+                  onChange={setRemoteDraft}
+                />
                 <ProviderRecoverySettingsFields
                   mode={providerRecoveryMode}
                   minutes={providerRecoveryMinutes}

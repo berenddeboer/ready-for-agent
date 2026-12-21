@@ -1,3 +1,9 @@
+import { join } from "node:path"
+import {
+  getHomeDir,
+  loadSharedConfigFiles,
+  readFile,
+} from "@smithy/core/config"
 import {
   Cause,
   Clock,
@@ -6,6 +12,7 @@ import {
   Exit,
   type ManagedRuntime,
   Result,
+  Schema,
   Semaphore,
   Stream,
 } from "effect"
@@ -36,6 +43,7 @@ import {
   InvalidConfigInputError,
   InvalidRepositorySettingsError,
   type MergePolicy,
+  RemoteExecution,
   RepositoryNotFoundError,
   type RepositoryRecord,
 } from "@ready-for-agent/db-service"
@@ -189,6 +197,7 @@ type UpdateConfigArgs = {
     reviewThinkingLevel?: string | null
     maxConcurrentAgentTurns: number
     maxConcurrentWorkItems: number
+    remoteExecution?: RemoteExecution | null
     /**
      * Undefined leaves the stored maximum unchanged. Null means keep retrying.
      */
@@ -805,6 +814,38 @@ export const createGraphqlApi = <R>(
     options.keymaxxerMetadataTimeout ?? DEFAULT_KEYMAXXER_METADATA_TIMEOUT
   const environment =
     options.environment ?? (process.env as Record<string, string | undefined>)
+  // Read local profile names only. Never resolve credentials or contact AWS.
+  const awsProfiles = async () => {
+    const path =
+      environment.AWS_CONFIG_FILE || join(getHomeDir(), ".aws", "config")
+    const configFilepath = path.startsWith("~/")
+      ? join(getHomeDir(), path.slice(2))
+      : path
+    const { configFile, credentialsFile } = await loadSharedConfigFiles({
+      configFilepath,
+      filepath: environment.AWS_SHARED_CREDENTIALS_FILE,
+      ignoreCache: true,
+    })
+    // Smithy normalizes [services foo] and [profile services.foo] to the
+    // same key. Check the original headers in its cached file for those names.
+    // Accept whitespace (including tabs) after "profile". Names containing
+    // spaces, even when quoted, are outside Smithy's supported profile syntax.
+    const names = Object.keys(configFile)
+    const ambiguous = /^(sso-session|services)\./
+    const headers = new Set<string>()
+    if (names.some((name) => ambiguous.test(name))) {
+      const text = await readFile(configFilepath).catch(() => "")
+      for (const match of text.matchAll(
+        /^\s*\[profile\s+(["']?)([^\s"']+)\1\]\s*(?:[;#].*)?$/gm,
+      )) {
+        if (match[2]) headers.add(match[2])
+      }
+    }
+    const profiles = names.filter(
+      (name) => !ambiguous.test(name) || headers.has(name),
+    )
+    return [...new Set([...profiles, ...Object.keys(credentialsFile)])].sort()
+  }
   const harnessVersion = options.version ?? "0.0.0"
   const prepareOpenCodeSessionHandoff = options.prepareOpenCodeSessionHandoff
   const resolveOpenCodeSessionUrl = async (
@@ -876,6 +917,11 @@ export const createGraphqlApi = <R>(
       typeDefs,
       resolvers: {
         Query: {
+          remoteExecutionOptions: async () => ({
+            profiles: await awsProfiles(),
+            regions: RemoteExecution.fields.region.literals,
+            sizesMiB: RemoteExecution.fields.memoryMiB.literals,
+          }),
           health: () => true,
           version: () => harnessVersion,
           addRepositoryCommand: () =>
@@ -2330,6 +2376,20 @@ export const createGraphqlApi = <R>(
                       reviewThinkingLevel:
                         args.input.reviewThinkingLevel ?? null,
                     }
+                    const remote = args.input.remoteExecution
+                    if (
+                      remote != null &&
+                      (!Schema.is(RemoteExecution)(remote) ||
+                        !(yield* Effect.promise(awsProfiles)).includes(
+                          remote.profile,
+                        ))
+                    ) {
+                      return yield* new InvalidConfigInputError({
+                        field: "remoteExecution",
+                        message:
+                          "Select an available AWS profile, supported region, architecture and size, and a lifetime of 1 to 28800 seconds.",
+                      })
+                    }
                     if (args.input.providerRecoveryMaxWaitMs !== undefined) {
                       const maxWait = args.input.providerRecoveryMaxWaitMs
                       if (
@@ -2359,6 +2419,9 @@ export const createGraphqlApi = <R>(
                         new InvalidConfigInputError({ field, message }),
                     })
                     const next = yield* db.updateConfig({
+                      ...(remote === undefined
+                        ? {}
+                        : { remoteExecution: remote }),
                       selectedAgentBackend: args.input.selectedAgentBackend,
                       defaultModel: args.input.defaultModel ?? null,
                       defaultThinkingLevel:

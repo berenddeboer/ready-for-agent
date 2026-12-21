@@ -50,6 +50,7 @@ export type LiveHarnessState = {
 export type FakeClaudeMode = "firstParty" | "unauthenticated"
 
 export const CONTROL_FILES = {
+  awsConfig: "aws-config",
   /** Current {@link FakeClaudeMode}, read by the fake CLI on every probe. */
   claudeMode: "claude-mode",
   /**

@@ -161,6 +161,47 @@ describe("DbService", () => {
     )
 
   describe("config", () => {
+    it("preserves remote settings on omitted updates and clears them on null", () =>
+      runTest(
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const initial = yield* db.getConfig
+          expect(initial.remoteExecution).toBeUndefined()
+          const remoteExecution = {
+            profile: "dev",
+            region: "ap-southeast-2",
+            architecture: "ARM_64",
+            memoryMiB: 4096,
+            lifetimeSeconds: 28800,
+          } as const
+          yield* db.updateConfig({ ...initial, remoteExecution })
+          expect((yield* db.getConfig).remoteExecution).toEqual(remoteExecution)
+          yield* db.updateConfig(initial)
+          expect((yield* db.getConfig).remoteExecution).toEqual(remoteExecution)
+          yield* db.updateConfig({ ...initial, remoteExecution: null })
+          expect((yield* db.getConfig).remoteExecution).toBeUndefined()
+        }),
+      ))
+
+    it("leaves invalid remote settings inactive and preserves them on unrelated saves", () =>
+      runTest(
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const sql = yield* SqlClient.SqlClient
+          const initial = yield* db.getConfig
+          yield* sql.unsafe(
+            "UPDATE config SET remote_execution = 'invalid' WHERE id = 'default'",
+          )
+          expect((yield* db.getConfig).remoteExecution).toBeUndefined()
+          yield* db.updateConfig(initial)
+          expect(
+            yield* sql.unsafe(
+              "SELECT remote_execution FROM config WHERE id = 'default'",
+            ),
+          ).toEqual([{ remote_execution: "invalid" }])
+        }),
+      ))
+
     it("returns null build model on empty DB and persists updates", () =>
       runTest(
         Effect.gen(function* () {
