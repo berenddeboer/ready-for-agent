@@ -203,6 +203,8 @@ export const LifecycleStepsLive = Layer.effect(
   }),
 )
 
+/** The factory pins its argument (local by default) over any outer provider.
+ * Use LifecycleStepsLive directly to inherit CheckoutExecution from context. */
 export const makeLifecycleStepsLive = (
   checkout: CheckoutExecutionShape = localCheckoutExecution,
 ) =>

@@ -3,6 +3,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  rename,
   rm,
   symlink,
   writeFile,
@@ -617,6 +618,44 @@ describe("removeWorktree", () => {
     }
   })
 
+  it("reports a missing bare repository and preserves the checkout for retry", async () => {
+    const root = await mkdtemp(join(tmpdir(), "rfa-missing-bare-"))
+    try {
+      const bare = await initBareRepository(root)
+      const moved = join(root, "moved.git")
+      await run(
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const repository = yield* db.addRepository({
+            forge: "github",
+            forgeHost: "github.com",
+            projectPath: "acme/widgets",
+            localPath: bare,
+            isBare: true,
+          })
+          const context = baseContext({
+            workItemId: makeWorkItemId(),
+            repositoryId: repository.id,
+          })
+          const created = yield* createWorktree(context)
+          const cleanup = localCleanup({ ...context, ...created })
+          yield* Effect.promise(() => rename(bare, moved))
+          const failure = yield* cleanup.pipe(Effect.flip)
+          expect(failure.message).toContain(bare)
+          const fs = yield* FileSystem.FileSystem
+          expect(
+            yield* fs.readFileString(join(created.worktreePath, "README.md")),
+          ).toBe("# widgets\n")
+          yield* Effect.promise(() => rename(moved, bare))
+          yield* cleanup
+          expect(yield* fs.exists(created.worktreePath)).toBe(false)
+        }),
+      )
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it("recovers a selected path derived from a bare repository wrapper", async () => {
     const root = await mkdtemp(join(tmpdir(), "rfa-wrapper-"))
     try {
@@ -714,7 +753,11 @@ describe("removeWorktree", () => {
                 await writeFile(marker, "keep")
               })
               const error = yield* localCleanup(context).pipe(Effect.flip)
-              expect(error._tag).toBe("GitCommandError")
+              expect(error._tag).toBe("WorktreeConflictError")
+              if (error._tag === "WorktreeConflictError") {
+                expect(error.worktreePath).toBe(created.worktreePath)
+                expect(error.branchName).toContain(workItemId)
+              }
               expect(error.message).toContain(created.worktreePath)
               expect(
                 yield* Effect.promise(() => readFile(marker, "utf8")),

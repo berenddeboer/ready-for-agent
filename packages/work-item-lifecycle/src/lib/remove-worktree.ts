@@ -4,6 +4,7 @@ import { CheckoutExecution } from "./checkout-execution.js"
 import {
   CreateWorktreeRepositoryNotFoundError,
   GitCommandError,
+  WorktreeConflictError,
 } from "./create-worktree-errors.js"
 import {
   forgePullRequestMutations,
@@ -210,6 +211,8 @@ const removeLocalArtifacts = (
       tmpDir: options.tmpDir,
     })
 
+    // Creation writes only to the selected path and persists its real path on
+    // success. Recompute only before persistence: the plan may point elsewhere.
     const persisted = context.worktreePath?.trim() ? context.worktreePath : null
     const execution = yield* CheckoutExecution
     const selectedPath = pathService.resolve(
@@ -297,14 +300,10 @@ const removeLocalArtifacts = (
       (yield* pathExists(worktreePath)) &&
       !(yield* worktreeListContains(gitRepository, worktreePath))
     ) {
-      const message = `Cannot verify ownership of remaining checkout directory ${worktreePath} for branch ${branchName}. Inspect the directory before retrying cleanup.`
-      return yield* new GitCommandError({
-        message,
-        command: "git",
-        args: ["worktree", "list", "--porcelain"],
-        cwd: gitRepository.localPath,
-        exitCode: 1,
-        stderr: message,
+      return yield* new WorktreeConflictError({
+        message: `Cannot verify ownership of remaining checkout directory ${worktreePath} for branch ${branchName}. Inspect the directory before retrying cleanup.`,
+        branchName,
+        worktreePath,
       })
     }
 
@@ -355,5 +354,6 @@ export const removeWorktree = (
 
 export type RemoveWorktreeError =
   | CreateWorktreeRepositoryNotFoundError
+  | WorktreeConflictError
   | GitCommandError
   | RemoveWorktreeRemoteError

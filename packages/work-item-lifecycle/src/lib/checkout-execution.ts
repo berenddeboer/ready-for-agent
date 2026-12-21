@@ -11,6 +11,8 @@ import {
  * Select a dedicated worktree at creation. Its real path is persisted for
  * subsequent steps (including file reads and Agent Turns). Cleanup also needs
  * the same deterministic selection if creation failed before persistence.
+ * Route both ordinary commands (spawn) and credentialed pushes (runWithSecrets)
+ * to that checkout. The latter use the secret provider's execution boundary.
  */
 export interface CheckoutExecutionShape {
   readonly worktreePath: (
