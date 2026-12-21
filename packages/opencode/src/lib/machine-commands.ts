@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process"
-import { closeSync, openSync, statSync } from "node:fs"
+import { closeSync, openSync, statSync, unlinkSync } from "node:fs"
 import type { FromWorker, ToWorker } from "@opencode/core/machine/wire"
 
 export function commands({
@@ -25,13 +25,27 @@ export function commands({
   }
   function start(call: Extract<ToWorker, { type: "start" }>) {
     const { id, argv } = call
-    const fail = (error: unknown) =>
-      send({ type: "failed", request: "start", id, message: String(error) })
+    let pendingOutput: string | undefined
+    const fail = (error: unknown) => {
+      let message = String(error)
+      if (pendingOutput) {
+        try {
+          unlinkSync(pendingOutput)
+        } catch (cleanupError) {
+          message += `; output cleanup failed: ${String(cleanupError)}`
+        }
+        pendingOutput = undefined
+      }
+      send({ type: "failed", request: "start", id, message })
+    }
     let fd: number | undefined
     try {
       const cwd = resolveInHome(call.cwd)
       const outputFile = call.outputFile && resolveInHome(call.outputFile)
-      if (outputFile) fd = openSync(outputFile, "wx", 0o600)
+      if (outputFile) {
+        fd = openSync(outputFile, "wx", 0o600)
+        pendingOutput = outputFile
+      }
       const child = spawn(argv[0], argv.slice(1), {
         cwd,
         detached: true,
@@ -43,6 +57,7 @@ export function commands({
         if (!child.pid) fail(error)
       })
       if (!child.pid) return
+      pendingOutput = undefined
       running.set(id, child)
       send({ type: "started", id, pid: child.pid })
       let bytes = 0
