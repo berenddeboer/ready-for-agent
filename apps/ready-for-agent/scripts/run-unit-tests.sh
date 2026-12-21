@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Bun runs all CLI suites, including those using @effect/vitest.
 set -euo pipefail
 
 conditions="@ready-for-agent/source"
@@ -22,6 +23,7 @@ integration_ignore=(
 
 # Match the 15s default used for ready-for-agent Bun suites on main (host-binary
 # smoke can exceed the Bun default under load).
-bun --conditions="$conditions" test --parallel=3 --timeout=15000 "${ignore_args[@]}" "${integration_ignore[@]}"
+bun --conditions="$conditions" test --parallel=3 --timeout=15000 \
+  --preload ./test/effect-vitest-ci.ts "${ignore_args[@]}" "${integration_ignore[@]}"
 bun --conditions="$conditions" test --timeout=60000 \
   src/jump-tmux-shell.integration.test.ts
