@@ -2777,6 +2777,20 @@ rfa:ImplementLocally
   rfa:avoidanceRationale "GLOSSARY.md prefers Implement Locally for this concept."@en ;
 ] .
 
+rfa:ImplementRemotely
+  a owl:Class, skos:Concept, rfa:ContextTerm ;
+  skos:prefLabel "Implement Remotely"@en ;
+  skos:definition "An explicit operator request to run an Actionable Issue's implementation and verification on a dedicated machine while the OpenCode session and its history stay with the Harness. The Work Item uses no Worker Slot and otherwise follows the Implement Now lifecycle, including the Repository's Merge Policy."@en ;
+  skos:hiddenLabel "Implement with worker"@en .
+
+[
+  a owl:Axiom ;
+  owl:annotatedSource rfa:ImplementRemotely ;
+  owl:annotatedProperty skos:hiddenLabel ;
+  owl:annotatedTarget "Implement with worker"@en ;
+  rfa:avoidanceRationale "Worker could suggest that this action consumes a Worker Slot. Implement Remotely uses no Worker Slot."@en ;
+] .
+
 rfa:NotImplemented
   a owl:Class, skos:Concept, rfa:ContextTerm ;
   skos:prefLabel "Not Implemented"@en ;

@@ -423,6 +423,10 @@ _Avoid_: Relevant Issue (broader), Intake Plan, Intake member
 An explicit operator request that creates a Work Item for an Actionable Issue like Implement Now, but records that the Work Item should pause before remote completion. Subject to the same Worker Slot admission rules as Implement Now. Local steps run only after admission; changed work continues from Assess Changes through Pre-Commit and Review before pausing at Commit, while a No-Change Outcome pauses at Close Issue immediately after Assess Changes or after a confirmed late No-Change Outcome from Commit. No Step Run is enqueued for the paused step, so the operator can inspect the worktree. Start resumes the selected branch and continues the lifecycle. Implement With may request the same inspection pause on an Actionable Issue while also persisting an Explicit Work Item Execution Profile and Work Item Merge Policy pin; it cannot pause on a Parent Issue. The one-click Implement Locally action remains a separate command without those choices. Queue has no Locally variant.
 _Avoid_: Local-only mode, dry run, Implement Now without PR, Queue
 
+**Implement Remotely**:
+An explicit operator request to run an Actionable Issue's implementation and verification on a dedicated machine while the OpenCode session and its history stay with the Harness. The Work Item uses no Worker Slot and otherwise follows the Implement Now lifecycle, including the Repository's Merge Policy.
+_Avoid_: Implement with worker
+
 **Not Implemented**:
 The derived status of an Issue for which no Work Item has ever been created. It is not a persisted Work Item lifecycle state.
 _Avoid_: Pending, queued
