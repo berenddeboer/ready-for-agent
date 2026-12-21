@@ -8,8 +8,7 @@ import type { LifecycleStepCompletion } from "./types.js"
  * via `checkAfterNative`.
  */
 export type NativeAttemptOutcome =
-  | { readonly ok: true }
-  | { readonly ok: false; readonly diagnostics: string }
+  { readonly ok: true } | { readonly ok: false; readonly diagnostics: string }
 
 export type RepairFallbackOutcome<V> = {
   readonly completion: LifecycleStepCompletion

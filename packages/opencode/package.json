@@ -20,14 +20,14 @@
     }
   },
   "dependencies": {
-    "@opencode/client": "2.4.3",
-    "@opencode/core": "2.4.6",
+    "@opencode/client": "2.6.4",
+    "@opencode/core": "2.6.4",
     "@ready-for-agent/agent-backend": "workspace:*",
-    "effect": "4.1.7",
+    "effect": "4.2.1",
     "tslib": "^2.9.1"
   },
   "devDependencies": {
-    "@effect/platform-bun": "4.1.7",
-    "@types/bun": "^1.4.5"
+    "@effect/platform-bun": "4.2.1",
+    "@types/bun": "^1.5.0"
   }
 }

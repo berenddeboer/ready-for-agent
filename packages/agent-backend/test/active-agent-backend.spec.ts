@@ -2014,8 +2014,7 @@ describe("Agent Model catalog refresh freshness", () => {
 
 describe("inspectStartupBackend malformed-output confirmation", () => {
   type SequencedInspect =
-    | { kind: "ready" }
-    | { kind: "fail"; error: () => AgentBackendError }
+    { kind: "ready" } | { kind: "fail"; error: () => AgentBackendError }
 
   const makeSequencedResolve = (
     inspectResults: ReadonlyArray<SequencedInspect>,

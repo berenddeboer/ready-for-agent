@@ -21,9 +21,7 @@ import {
 import type { Forge } from "@ready-for-agent/lifecycle-model"
 
 export type ForgeMutationError =
-  | GitHubServiceError
-  | GitLabServiceError
-  | AzureDevOpsServiceError
+  GitHubServiceError | GitLabServiceError | AzureDevOpsServiceError
 
 export type ResolvedLifecycleForgePullRequestMutations =
   ResolvedForgePullRequestMutations<ForgeMutationError>

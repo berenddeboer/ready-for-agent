@@ -2978,9 +2978,11 @@ describe("operator binary jump command", () => {
           stdout = "%3\n"
         }
         const bytes = encoder.encode(stdout)
+        const exitCode = ChildProcessSpawner.ExitCode(exit)
         return ChildProcessSpawner.makeHandle({
           pid: ChildProcessSpawner.ProcessId(1),
-          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(exit)),
+          exitCode: Effect.succeed(exitCode),
+          exitStatus: Effect.succeed({ _tag: "Exited", code: exitCode }),
           isRunning: Effect.succeed(false),
           kill: () => Effect.void,
           stdin: {

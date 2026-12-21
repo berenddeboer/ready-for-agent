@@ -24,8 +24,7 @@ import type {
 import type { GitLabReadyLabeledIssue, GitLabRepository } from "./types.js"
 
 export type GitLabServiceError =
-  | GitLabProjectUnavailableError
-  | GitLabRequestError
+  GitLabProjectUnavailableError | GitLabRequestError
 
 export interface GitLabServiceShape
   extends ForgeIssueOperations<GitLabServiceError>,

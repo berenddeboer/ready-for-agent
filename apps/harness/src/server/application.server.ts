@@ -115,9 +115,7 @@ export interface CreateApplicationOptions {
 }
 
 type PlatformServices =
-  | ChildProcessSpawner.ChildProcessSpawner
-  | FileSystem.FileSystem
-  | Path.Path
+  ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path
 
 type OpenCodeRuntimeConnection =
   | {

@@ -88,13 +88,13 @@ describe("resolveGlabHostToken", () => {
             ? `X ${host} has not been authenticated with glab\n`
             : `${host}\n  x API call failed\n  ✓ Token found: ${token}\nERROR\nX could not authenticate\n`
         const bytes = encoder.encode(body)
+        const exitCode = ChildProcessSpawner.ExitCode(
+          token === undefined ? 1 : (options.exitCode ?? 1),
+        )
         return ChildProcessSpawner.makeHandle({
           pid: ChildProcessSpawner.ProcessId(1),
-          exitCode: Effect.succeed(
-            ChildProcessSpawner.ExitCode(
-              token === undefined ? 1 : (options.exitCode ?? 1),
-            ),
-          ),
+          exitCode: Effect.succeed(exitCode),
+          exitStatus: Effect.succeed({ _tag: "Exited", code: exitCode }),
           isRunning: Effect.succeed(false),
           kill: () => Effect.void,
           stdin: {

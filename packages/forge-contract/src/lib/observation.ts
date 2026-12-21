@@ -17,10 +17,7 @@ import type {
  * owns scheduling policy.
  */
 export type ForgeOperationOrigin =
-  | "operator"
-  | "lifecycle"
-  | "polling"
-  | "background"
+  "operator" | "lifecycle" | "polling" | "background"
 
 export interface ForgeOperationOptions {
   readonly origin: ForgeOperationOrigin

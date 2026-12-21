@@ -231,9 +231,7 @@ export interface SpecValidationWorkItemRecord extends WorkItemRecordBase {
 }
 
 export type WorkItemRecord =
-  | IssueWorkItemRecord
-  | CiRepairWorkItemRecord
-  | SpecValidationWorkItemRecord
+  IssueWorkItemRecord | CiRepairWorkItemRecord | SpecValidationWorkItemRecord
 
 export const isIssueWorkItem = (
   workItem: WorkItemRecord,

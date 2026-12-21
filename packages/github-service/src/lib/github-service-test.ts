@@ -27,8 +27,7 @@ export interface GitHubServiceTestErrorFixture
 }
 
 export type GitHubServiceTestFixture =
-  | GitHubServiceTestIssuesFixture
-  | GitHubServiceTestErrorFixture
+  GitHubServiceTestIssuesFixture | GitHubServiceTestErrorFixture
 
 const repositoryKey = ({ forge, forgeHost, projectPath }: GitHubRepository) =>
   `${forge.toLowerCase()}/${forgeHost.toLowerCase()}/${projectPath.toLowerCase()}`

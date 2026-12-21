@@ -22,9 +22,7 @@ import {
 } from "./forge-helper-schemas.js"
 
 type CiPrCheckHelperOperation =
-  | "list-ci-gate-catalog"
-  | "observe-ci-gate"
-  | "get-pr-check-status"
+  "list-ci-gate-catalog" | "observe-ci-gate" | "get-pr-check-status"
 
 type KeymaxxerCiPrCheckCallHelper<Repo, E> = <A>(input: {
   readonly operation: CiPrCheckHelperOperation
