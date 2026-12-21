@@ -4536,96 +4536,106 @@ describe("GraphQL API", () => {
     expect(verifications).toBe(0)
   })
 
-  test("persists canonical Forge Host when updateRepositorySettings re-verifies identity", async () => {
-    const gitlabRepository = makeRepositoryRecord({
-      id: repository.id,
-      forge: "gitlab",
-      forgeHost: "git.drupal.org",
-      projectPath: "project/oauth_client",
-    })
-    let settingsInput: {
-      forgeHost?: string
-      projectPath?: string
-    } | null = null
-    await runtime.dispose()
-    runtime = makeRuntime(
-      {
-        listRepositories: Effect.succeed([gitlabRepository]),
-        updateRepositorySettings: (input) => {
-          settingsInput = {
-            forgeHost: input.forgeHost,
-            projectPath: input.projectPath,
-          }
-          return Effect.succeed({
-            ...gitlabRepository,
-            forge: input.forge ?? gitlabRepository.forge,
-            forgeHost: input.forgeHost ?? gitlabRepository.forgeHost,
-            projectPath: input.projectPath ?? gitlabRepository.projectPath,
-          })
+  test.each(["gitlab", "github"] as const)(
+    "persists canonical Forge Host and retires the previous %s identity",
+    async (previous) => {
+      const retired: string[] = []
+      const original =
+        previous === "github"
+          ? repository
+          : makeRepositoryRecord({
+              id: repository.id,
+              forge: "gitlab",
+              forgeHost: "git.drupal.org",
+              projectPath: "project/oauth_client",
+            })
+      let settingsInput: {
+        forgeHost?: string
+        projectPath?: string
+      } | null = null
+      await runtime.dispose()
+      runtime = makeRuntime(
+        {
+          listRepositories: Effect.succeed([original]),
+          updateRepositorySettings: (input) => {
+            settingsInput = {
+              forgeHost: input.forgeHost,
+              projectPath: input.projectPath,
+            }
+            return Effect.succeed({
+              ...original,
+              forge: input.forge ?? original.forge,
+              forgeHost: input.forgeHost ?? original.forgeHost,
+              projectPath: input.projectPath ?? original.projectPath,
+            })
+          },
         },
-      },
-      {},
-      {
-        // Identity correction suspends then re-activates Issue Polling.
-        removeKeyed: () => Effect.succeed(0),
-        ensureKeyed: () => Effect.succeed(makeJobId()),
-      },
-      {},
-      {},
-      {},
-      {},
-      {
-        verifyProject: (identity) =>
-          Effect.succeed({
-            forge: identity.forge,
-            forgeHost: "git.drupalcode.org",
-            projectPath: identity.projectPath,
-          }),
-        hasCredentials: () => Effect.succeed(false),
-        hasAmbientCredentials: () => Effect.succeed(false),
-      },
-    )
+        {},
+        {
+          // Identity correction suspends then re-activates Issue Polling.
+          removeKeyed: () => Effect.succeed(0),
+          ensureKeyed: () => Effect.succeed(makeJobId()),
+        },
+        {},
+        {},
+        {},
+        { resetPullRequestCount: (repo) => retired.push(repo.projectPath) },
+        {
+          verifyProject: (identity) =>
+            Effect.succeed({
+              forge: identity.forge,
+              forgeHost: "git.drupalcode.org",
+              projectPath: identity.projectPath,
+            }),
+          hasCredentials: () => Effect.succeed(false),
+          hasAmbientCredentials: () => Effect.succeed(false),
+        },
+      )
 
-    const response = await createGraphqlApi(runtime).fetch(
-      graphqlRequest({
-        query: `mutation UpdateRepositorySettings($input: UpdateRepositorySettingsInput!) {
+      const response = await createGraphqlApi(runtime).fetch(
+        graphqlRequest({
+          query: `mutation UpdateRepositorySettings($input: UpdateRepositorySettingsInput!) {
           updateRepositorySettings(input: $input) {
             forgeHost
             projectPath
           }
         }`,
-        variables: {
-          input: {
-            repositoryId: gitlabRepository.id,
-            forge: "gitlab",
-            forgeHost: "git.drupal.org",
+          variables: {
+            input: {
+              repositoryId: original.id,
+              forge: "gitlab",
+              forgeHost: "git.drupal.org",
+              projectPath: "project/other_client",
+              paused: true,
+              defaultModel: null,
+              defaultThinkingLevel: null,
+              reviewModel: null,
+              reviewThinkingLevel: null,
+              mergePolicy: "OFF",
+              includeAllIssueAuthors: false,
+              waitForReadyForReviewChecks: true,
+            },
+          },
+        }),
+      )
+
+      expect(await response.json()).toEqual({
+        data: {
+          updateRepositorySettings: {
+            forgeHost: "git.drupalcode.org",
             projectPath: "project/other_client",
-            paused: true,
-            defaultModel: null,
-            defaultThinkingLevel: null,
-            reviewModel: null,
-            reviewThinkingLevel: null,
-            mergePolicy: "OFF",
-            includeAllIssueAuthors: false,
-            waitForReadyForReviewChecks: true,
           },
         },
-      }),
-    )
-
-    expect(await response.json()).toEqual({
-      data: {
-        updateRepositorySettings: {
-          forgeHost: "git.drupalcode.org",
-          projectPath: "project/other_client",
-        },
-      },
-    })
-    expect(settingsInput).toEqual({
-      forgeHost: "git.drupalcode.org",
-      projectPath: "project/other_client",
-    })
-  })
+      })
+      expect(retired).toEqual(
+        previous === "github" ? [repository.projectPath] : [],
+      )
+      expect(settingsInput).toEqual({
+        forgeHost: "git.drupalcode.org",
+        projectPath: "project/other_client",
+      })
+    },
+  )
 
   test("exposes scoped gate counts on Config and Repository", async () => {
     await runtime.dispose()
@@ -5425,6 +5435,7 @@ describe("GraphQL API", () => {
       localPath: "/repos/oauth-client",
     })
     let openNonDraft = 2
+    let gitlabCalls = 0
     runtime = makeRuntime(
       {
         listRepositories: Effect.succeed([gitlabRepository]),
@@ -5436,10 +5447,28 @@ describe("GraphQL API", () => {
       {},
       {},
       {
-        countOpenNonDraftPullRequests: () => Effect.succeed(openNonDraft),
+        countOpenNonDraftPullRequests: () =>
+          Effect.sync(() => {
+            gitlabCalls++
+            return openNonDraft
+          }),
       },
     )
 
+    const snapshot = await createGraphqlApi(runtime).fetch(
+      graphqlRequest({
+        query: `{ repositories {
+        normal: pullRequestCountObservation { count refreshing }
+        poll: pullRequestCountObservation(github: true) { count }
+      } }`,
+      }),
+    )
+    expect(await snapshot.json()).toEqual({
+      data: {
+        repositories: [{ normal: { count: 2, refreshing: false }, poll: null }],
+      },
+    })
+    expect(gitlabCalls).toBe(1)
     const query = {
       query: `query {
         repositories { id pullRequestCount }
@@ -5583,6 +5612,339 @@ describe("GraphQL API", () => {
     })
   })
 
+  test("GitHub refresh deadlines and authentication recovery are delivered while GitLab is pending", async () => {
+    await runtime.dispose()
+    const gitlab = makeRepositoryRecord({
+      forge: "gitlab",
+      forgeHost: "gitlab.example",
+      projectPath: "team/api",
+      localPath: "/gitlab/api",
+    })
+    const held = Promise.withResolvers<number>()
+    const started = Promise.withResolvers<void>()
+    let now = 0
+    let calls = 0
+    const first = Promise.withResolvers<number>()
+    runtime = makeRuntime(
+      { listRepositories: Effect.succeed([repository, gitlab]) },
+      {},
+      {},
+      {},
+      {},
+      {},
+      {
+        countOpenNonDraftPullRequests: () => {
+          calls++
+          if (calls === 1) return Effect.promise(() => first.promise)
+          if (calls === 2)
+            return Effect.fail(
+              new GitHubRequestError({
+                statusCode: 401,
+                authenticationSource: "keymaxxer",
+                message: "Unauthorized",
+              }),
+            )
+          return Effect.succeed(7)
+        },
+      },
+      {
+        countOpenNonDraftPullRequests: () =>
+          Effect.promise(() => {
+            started.resolve()
+            return held.promise
+          }),
+      },
+    )
+    const api = createGraphqlApi(runtime, {
+      countClock: Effect.sync(() => now),
+    })
+    const read = async (github: boolean) =>
+      (
+        await api.fetch(
+          graphqlRequest({
+            query: `{ repositories { snapshot: pullRequestCountObservation(github: ${github}) {
+        count refreshAfterMs authenticationError successfulLookupStartedAtMs
+      } } }`,
+          }),
+        )
+      ).json()
+    const expected = (
+      count: number | null,
+      refreshAfterMs: number,
+      successfulLookupStartedAtMs: number | null,
+      authenticationError: string | null = null,
+    ) => ({
+      data: {
+        repositories: [
+          {
+            snapshot: {
+              count,
+              refreshAfterMs,
+              authenticationError,
+              successfulLookupStartedAtMs,
+            },
+          },
+          { snapshot: null },
+        ],
+      },
+    })
+    const other = read(false)
+    await started.promise
+    expect(calls).toBe(0)
+    expect(await read(true)).toEqual(expected(null, 2_000, null))
+    now = 40_000
+    first.resolve(4)
+    await Bun.sleep(0)
+    expect(await read(true)).toEqual(expected(4, 90_000, 0))
+    now = 120_000
+    expect(await read(true)).toEqual(expected(4, 10_000, 0))
+    now = 130_000
+    await read(true)
+    await Bun.sleep(0)
+    expect(await read(true)).toEqual(
+      expected(
+        4,
+        10_000,
+        0,
+        "GitHub authentication failed — rotate the GitHub secret in Keymaxxer.",
+      ),
+    )
+    now += 10_000
+    await read(true)
+    await Bun.sleep(0)
+    expect(await read(true)).toEqual(expected(7, 90_000, 140_000))
+    held.resolve(2)
+    expect(await other).toEqual({
+      data: {
+        repositories: [
+          { snapshot: null },
+          {
+            snapshot: {
+              count: 2,
+              refreshAfterMs: null,
+              successfulLookupStartedAtMs: null,
+              authenticationError: null,
+            },
+          },
+        ],
+      },
+    })
+  })
+
+  test("count observations coalesce without holding local HTTP reads or actions, retain successes and recover", async () => {
+    await runtime.dispose()
+    let now = 0
+    let calls = 0
+    let pending = Promise.withResolvers<number>()
+    const started = Promise.withResolvers<void>()
+    runtime = makeRuntime(
+      {},
+      {},
+      {},
+      {
+        listWorkItemsForRepository: () => Effect.succeed([]),
+        implementNow: () => Effect.succeed(workItem),
+        queue: () => Effect.succeed(workItem),
+      },
+      {},
+      {},
+      {
+        countOpenNonDraftPullRequests: (repo) =>
+          Effect.gen(function* () {
+            calls++
+            started.resolve()
+            const value = yield* Effect.promise(() => pending.promise)
+            if (value < 0)
+              return yield* new GitHubRepositoryUnavailableError(repo)
+            return value
+          }),
+      },
+    )
+    const api = createGraphqlApi(runtime, {
+      countClock: Effect.sync(() => now),
+    })
+    const request = async (query: string) =>
+      (await api.fetch(graphqlRequest({ query }))).json()
+    const read = () =>
+      request(
+        "{ repositories { pullRequestCountObservation { count refreshing } } }",
+      )
+    const observation = (count: number | null, refreshing: boolean) => ({
+      data: {
+        repositories: [{ pullRequestCountObservation: { count, refreshing } }],
+      },
+    })
+    const finish = async (value: number) => {
+      pending.resolve(value)
+      await Bun.sleep(0)
+      pending = Promise.withResolvers<number>()
+    }
+    const cold = await Promise.all([read(), read(), read()])
+    expect(cold).toEqual(Array(3).fill(observation(null, true)))
+    await started.promise
+    const args = `repositoryId: "${repository.id}", nativeId: "${issue.nativeId}"`
+    expect(
+      await request(`{
+      repositories { id }
+      issues(repositoryId: "${repository.id}") { nativeId }
+      kanbanStatus { lanes { id } }
+    }`),
+    ).toMatchObject({
+      data: {
+        repositories: [{ id: repository.id }],
+        issues: [{ nativeId: issue.nativeId }],
+        kanbanStatus: { lanes: expect.any(Array) },
+      },
+    })
+    for (const action of ["implementNow", "queue"]) {
+      expect(await request(`mutation { ${action}(${args}) { id } }`)).toEqual({
+        data: { [action]: { id: workItem.id } },
+      })
+    }
+    now = 120_000
+    expect(await read()).toEqual(observation(null, true))
+    expect(calls).toBe(1)
+    await finish(-1)
+    expect(await read()).toEqual(observation(null, false))
+    now += 10_000
+    expect(await read()).toEqual(observation(null, true))
+    await finish(4)
+    now += 89_999
+    expect(await read()).toEqual(observation(4, false))
+    expect(calls).toBe(2)
+    now++
+    expect(await read()).toEqual(observation(4, true))
+    expect(await read()).toEqual(observation(4, true))
+    await finish(-1)
+    expect(await read()).toEqual(observation(4, false))
+    now += 10_000
+    expect(await read()).toEqual(observation(4, true))
+    await finish(0)
+    expect(await read()).toEqual(observation(0, false))
+    expect(calls).toBe(4)
+  })
+
+  test.each(["absent", "retargeted"])(
+    "removal retires an authoritative count when the UI observation is %s",
+    async (prior) => {
+      await runtime.dispose()
+      let current = 4
+      let cached: number | undefined
+      let listed = repository
+      let present = true
+      runtime = makeRuntime(
+        {
+          listRepositories: Effect.sync(() => (present ? [listed] : [])),
+          removeRepository: () =>
+            Effect.sync(() => {
+              present = false
+            }),
+        },
+        {},
+        { removeKeyed: () => Effect.succeed(0) },
+        {},
+        {},
+        {},
+        {
+          countOpenNonDraftPullRequests: () =>
+            Effect.sync(() => (cached ??= current)),
+          resetPullRequestCount: (repo) => {
+            expect(present).toBe(false)
+            expect(repo.projectPath).toBe(repository.projectPath)
+            expect(repo.forgeHost).toBe(repository.forgeHost)
+            cached = undefined
+          },
+        },
+      )
+      const api = createGraphqlApi(runtime)
+      const request = async (query: string) =>
+        (await api.fetch(graphqlRequest({ query }))).json()
+      if (prior === "retargeted") {
+        listed = { ...repository, projectPath: "previous/project" }
+        await request(
+          "{ repositories { pullRequestCountObservation { count } } }",
+        )
+        await Bun.sleep(0)
+        listed = repository
+        cached = undefined
+      }
+      const count = () => request("{ repositories { pullRequestCount } }")
+      expect(await count()).toEqual({
+        data: { repositories: [{ pullRequestCount: 4 }] },
+      })
+      expect(
+        await request(
+          `mutation { removeRepository(repositoryId: "${repository.id}") }`,
+        ),
+      ).toEqual({
+        data: { removeRepository: repository.id },
+      })
+      // Re-add the same Forge path before the adapter's success TTL expires.
+      current = 7
+      present = true
+      expect(await count()).toEqual({
+        data: { repositories: [{ pullRequestCount: 7 }] },
+      })
+    },
+  )
+
+  test("credential changes and removal detach pending counts even when the id is reused", async () => {
+    await runtime.dispose()
+    let generation = 0
+    const pending = Array.from({ length: 3 }, () =>
+      Promise.withResolvers<number>(),
+    )
+    let calls = 0
+    runtime = makeRuntime(
+      { removeRepository: () => Effect.void },
+      {},
+      { removeKeyed: () => Effect.succeed(0) },
+      {},
+      {},
+      {},
+      {
+        pullRequestCountGeneration: () => generation,
+        countOpenNonDraftPullRequests: () =>
+          Effect.promise(() => pending[calls++]!.promise),
+      },
+    )
+    const api = createGraphqlApi(runtime)
+    const read = async () =>
+      (
+        await api.fetch(
+          graphqlRequest({
+            query: "{ repositories { pullRequestCountObservation { count } } }",
+          }),
+        )
+      ).json()
+    const empty = {
+      data: {
+        repositories: [{ pullRequestCountObservation: { count: null } }],
+      },
+    }
+    expect(await read()).toEqual(empty)
+    generation++
+    expect(await read()).toEqual(empty)
+    const removed = await api.fetch(
+      graphqlRequest({
+        query: `mutation { removeRepository(repositoryId: "${repository.id}") }`,
+      }),
+    )
+    expect(await removed.json()).toEqual({
+      data: { removeRepository: repository.id },
+    })
+    expect(await read()).toEqual(empty)
+    pending[2]!.resolve(3)
+    await Bun.sleep(0)
+    pending[0]!.resolve(1)
+    pending[1]!.resolve(2)
+    await Bun.sleep(0)
+    expect(await read()).toEqual({
+      data: { repositories: [{ pullRequestCountObservation: { count: 3 } }] },
+    })
+    expect(calls).toBe(3)
+  })
+
   test("pullRequestCount leaves a GitHub-unavailable observation unavailable", async () => {
     await runtime.dispose()
     runtime = makeRuntime(
@@ -5642,6 +6004,33 @@ describe("GraphQL API", () => {
         },
       ],
     })
+    const api = createGraphqlApi(runtime, {
+      countClock: Effect.succeed(retryAt - 300_000),
+    })
+    const read = async () =>
+      (
+        await api.fetch(
+          graphqlRequest({
+            query:
+              "{repositories{pullRequestCountObservation{count refreshAfterMs throttleRetryAtMs}}}",
+          }),
+        )
+      ).json()
+    await read()
+    await Bun.sleep(0)
+    expect(await read()).toMatchObject({
+      data: {
+        repositories: [
+          {
+            pullRequestCountObservation: {
+              count: null,
+              refreshAfterMs: 120_000,
+              throttleRetryAtMs: retryAt,
+            },
+          },
+        ],
+      },
+    })
   })
 
   test.each([
@@ -5692,6 +6081,7 @@ describe("GraphQL API", () => {
               extensions: {
                 code: "GITHUB_AUTH_FAILED",
                 authenticationSource: options.authenticationSource ?? "ambient",
+                failedAtMs: expect.any(Number),
               },
             },
           ],

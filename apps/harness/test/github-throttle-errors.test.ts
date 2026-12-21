@@ -6,6 +6,7 @@ import {
   githubThrottledRetryAtFromError,
   laterGithubThrottleDeadline,
 } from "../src/github-throttle-errors.js"
+import { countQueryKey } from "../src/refresh-open-pull-request-count-live.js"
 import { describe, expect, test } from "bun:test"
 
 const NOW_MS = Date.parse("2026-08-13T12:00:00.000Z")
@@ -115,6 +116,32 @@ describe("laterGithubThrottleDeadline", () => {
 })
 
 describe("followGithubThrottleErrors", () => {
+  test("a successful count response exposes the throttle deadline and clears locally", async () => {
+    const queryClient = new QueryClient()
+    const clock = createClock(NOW_MS)
+    const seen: (string | null)[] = []
+    const stop = followGithubThrottleErrors({
+      queryClient,
+      onRetryAtChange: (value) => seen.push(value),
+      now: clock.now,
+      scheduleHide: clock.scheduleHide,
+    })
+    try {
+      await queryClient.fetchQuery({
+        queryKey: countQueryKey(true),
+        meta: { cachedPullRequestCounts: true },
+        queryFn: async () => ({
+          r: { count: 4, throttleRetryAtMs: FUTURE_MS },
+        }),
+      })
+      expect(seen.at(-1)).toBe(FUTURE_ISO)
+      clock.advance(FUTURE_MS - NOW_MS)
+      expect(seen.at(-1)).toBeNull()
+    } finally {
+      stop()
+      queryClient.clear()
+    }
+  })
   test("shows a query-cache GITHUB_THROTTLED error and hides it when the deadline elapses", async () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },

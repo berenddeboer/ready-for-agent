@@ -63,6 +63,7 @@ import { JobsRepositoryFilterProvider } from "../jobs-repository-filter.js"
 import { JobsViewSwitcher } from "../jobs-view-switcher.js"
 import { MastheadScrollwork } from "../masthead-scrollwork.js"
 import { ProviderRecoverySettingsFields } from "../provider-recovery-settings.js"
+import { followGithubTokenSetup } from "../refresh-open-pull-request-count-live.js"
 import { RemoteExecutionSettings } from "../remote-execution-settings.js"
 import { repositoriesQuery } from "../repositories-query.js"
 import {
@@ -420,6 +421,7 @@ function SettingsChrome() {
   const [autoOpenAttempted, setAutoOpenAttempted] = useState(false)
   const config = useQuery(configQuery)
   const backendStatus = useQuery(agentBackendStatusQuery)
+  useEffect(() => followGithubTokenSetup(queryClient), [queryClient])
   const githubAuthFailureMessage = useGithubAuthFailureMessage()
   const githubThrottleRetryAt = useGithubThrottleRetryAt()
   // Do not treat pending/unknown as empty: hide the band only once membership

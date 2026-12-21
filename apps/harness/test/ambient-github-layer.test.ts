@@ -20,7 +20,11 @@ import { QueueService, makeJobId } from "@ready-for-agent/queue-service"
 import { stubQueueService } from "@ready-for-agent/queue-service/test"
 import { ambientGitHubLayer as makeAmbientGitHubLayer } from "../src/server/ambient-github-layer.js"
 import { githubCredentialRecoveryLayer } from "../src/server/github-credential-recovery.js"
-import { GitHubOperationCoordinatorLive } from "../src/server/github-operation-coordinator.js"
+import {
+  GitHubOperationCoordinator,
+  GitHubOperationCoordinatorLive,
+  makeGitHubOperationCoordinator,
+} from "../src/server/github-operation-coordinator.js"
 import {
   ISSUE_REFRESH_QUEUE,
   refreshAfterGitHubCredentialRecovery,
@@ -401,6 +405,192 @@ it.effect("shares concurrent ambient authenticated identity lookups", () =>
 )
 
 it.effect(
+  "overlapping authoritative and observation counts share only the pending ambient request",
+  () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      let calls = 0
+      const layer = ambientGitHubLayer({
+        workspaceRoot: "/workspace",
+        resolveToken: async () => "token",
+        makeService: () => ({
+          ...serviceWithList(() => Effect.succeed([])),
+          countOpenNonDraftPullRequests: () =>
+            Effect.gen(function* () {
+              calls++
+              yield* Deferred.succeed(started, undefined)
+              yield* Deferred.await(release)
+              return calls
+            }),
+        }),
+      })
+      yield* Effect.gen(function* () {
+        const github = yield* GitHubService
+        const first = yield* github
+          .countOpenNonDraftPullRequests(repository)
+          .pipe(Effect.forkChild)
+        yield* Deferred.await(started)
+        const second = yield* github
+          .countOpenNonDraftPullRequests(repository)
+          .pipe(Effect.forkChild)
+        yield* Effect.yieldNow
+        const cancelled = yield* github
+          .countOpenNonDraftPullRequests(repository)
+          .pipe(Effect.forkChild)
+        yield* Effect.yieldNow
+        yield* Fiber.interrupt(cancelled)
+        // Removing the Repository must leave existing authoritative readers alive.
+        github.resetPullRequestCount?.(repository)
+        yield* Deferred.succeed(release, undefined)
+        expect(yield* Fiber.join(first)).toBe(1)
+        expect(yield* Fiber.join(second)).toBe(1)
+        expect(calls).toBe(1)
+        expect(yield* github.countOpenNonDraftPullRequests(repository)).toBe(2)
+      }).pipe(Effect.provide(layer.pipe(Layer.provide(processLayer))))
+    }),
+)
+
+for (const interrupted of [true, false]) {
+  it.effect(
+    interrupted
+      ? "a later ambient acquisition detects a changed token after failed reauthentication"
+      : "a queued count adopts another operation's refreshed ambient token",
+    () =>
+      Effect.gen(function* () {
+        const started = yield* Deferred.make<void>()
+        const release = yield* Deferred.make<void>()
+        let attempts = 0
+        const layer = ambientGitHubLayer({
+          workspaceRoot: "/workspace",
+          resolveToken: async () => {
+            attempts++
+            if (attempts === 1) return "old"
+            if (interrupted && attempts === 2) throw new Error("logged out")
+            return "new"
+          },
+          makeService: (token) => ({
+            ...serviceWithList(() =>
+              token === "new"
+                ? Effect.succeed([])
+                : Effect.gen(function* () {
+                    yield* Deferred.succeed(started, undefined)
+                    yield* Deferred.await(release)
+                    return yield* new GitHubRequestError({
+                      message: "Unauthorized",
+                      statusCode: 401,
+                    })
+                  }),
+            ),
+            countOpenNonDraftPullRequests: () =>
+              Effect.succeed(token === "old" ? 7 : 2),
+          }),
+        })
+        yield* Effect.gen(function* () {
+          const github = yield* GitHubService
+          expect(yield* github.countOpenNonDraftPullRequests(repository)).toBe(
+            7,
+          )
+          const before = github.pullRequestCountGeneration?.(repository)
+          const active = yield* github
+            .listReadyIssues({ ...repository, projectPath: "acme/other" })
+            .pipe(Effect.exit, Effect.forkChild)
+          yield* Deferred.await(started)
+          const count = yield* github
+            .countOpenNonDraftPullRequests(repository)
+            .pipe(Effect.forkChild)
+          yield* Effect.yieldNow
+          yield* Deferred.succeed(release, undefined)
+          expect((yield* Fiber.join(active))._tag).toBe(
+            interrupted ? "Failure" : "Success",
+          )
+          expect(yield* Fiber.join(count)).toBe(2)
+          const after = github.pullRequestCountGeneration?.(repository)
+          expect(after).not.toBe(before)
+        }).pipe(Effect.provide(layer.pipe(Layer.provide(processLayer))))
+      }),
+  )
+}
+
+it.effect(
+  "a failed probe still retires a replaced ambient token and its count",
+  () =>
+    Effect.gen(function* () {
+      let token = "old"
+      const unauthorized = new GitHubRequestError({
+        message: "Unauthorized",
+        statusCode: 401,
+      })
+      const probes: string[] = []
+      const layer = ambientGitHubLayer({
+        workspaceRoot: "/workspace",
+        resolveToken: async () => token,
+        makeService: (value) => ({
+          ...serviceWithAuthenticatedUser(
+            () => {
+              probes.push(value)
+              return Effect.fail(unauthorized)
+            },
+            () => Effect.fail(unauthorized),
+          ),
+          countOpenNonDraftPullRequests: () =>
+            Effect.succeed(value === "old" ? 7 : 2),
+        }),
+      })
+      yield* Effect.gen(function* () {
+        const github = yield* GitHubService
+        expect(yield* github.countOpenNonDraftPullRequests(repository)).toBe(7)
+        const before = github.pullRequestCountGeneration?.(repository)
+        yield* Effect.flip(github.listReadyIssues(repository))
+        token = "new"
+        yield* TestClock.adjust("2 minutes")
+        expect(probes).toEqual(["new"])
+        expect(github.pullRequestCountGeneration?.(repository)).not.toBe(before)
+        expect(yield* github.countOpenNonDraftPullRequests(repository)).toBe(2)
+      }).pipe(Effect.provide(layer.pipe(Layer.provide(processLayer))))
+    }),
+)
+
+it.effect(
+  "same-token recovery preserves the count until the token changes",
+  () =>
+    Effect.gen(function* () {
+      let healthy = false
+      let resolutions = 0
+      const unauthorized = new GitHubRequestError({
+        message: "Unauthorized",
+        statusCode: 401,
+      })
+      const layer = ambientGitHubLayer({
+        workspaceRoot: "/workspace",
+        resolveToken: async () => (++resolutions <= 4 ? "same" : "replacement"),
+        makeService: (token) => ({
+          ...serviceWithAuthenticatedUser(
+            () =>
+              healthy ? Effect.succeed("operator") : Effect.fail(unauthorized),
+            () => Effect.fail(unauthorized),
+          ),
+          countOpenNonDraftPullRequests: () =>
+            token === "replacement"
+              ? Effect.succeed(7)
+              : Effect.fail(unauthorized),
+        }),
+      })
+      yield* Effect.gen(function* () {
+        const github = yield* GitHubService
+        const before = github.pullRequestCountGeneration?.(repository)
+        yield* Effect.flip(github.listReadyIssues(repository))
+        healthy = true
+        yield* TestClock.adjust("2 minutes")
+        expect(resolutions).toBe(3)
+        expect(github.pullRequestCountGeneration?.(repository)).toBe(before)
+        expect(yield* github.countOpenNonDraftPullRequests(repository)).toBe(7)
+        expect(github.pullRequestCountGeneration?.(repository)).not.toBe(before)
+      }).pipe(Effect.provide(layer.pipe(Layer.provide(processLayer))))
+    }),
+)
+
+it.effect(
   "ambient authentication refresh invalidates cached logins for every Repository",
   () =>
     Effect.gen(function* () {
@@ -434,7 +624,9 @@ it.effect(
         expect(yield* github.getAuthenticatedUserLogin(otherRepository)).toBe(
           "old",
         )
+        const before = github.pullRequestCountGeneration?.(repository)
         expect(yield* github.listReadyIssues(otherRepository)).toEqual([])
+        expect(github.pullRequestCountGeneration?.(repository)).not.toBe(before)
         expect(yield* github.getAuthenticatedUserLogin(repository)).toBe("new")
       }).pipe(Effect.provide(layer.pipe(Layer.provide(processLayer))))
 
@@ -584,6 +776,70 @@ it("application scope interrupts in-flight ambient authentication", async () => 
     process.complete("late-token")
   }
 })
+
+for (const retry of [false, true])
+  it(`cancelling the only count during token acquisition releases the GitHub permit (retry: ${retry})`, async () => {
+    const started = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<string>()
+    let resolutions = 0
+    const coordinator = makeGitHubOperationCoordinator()
+    let calls = 0
+    const runtime = ManagedRuntime.make(
+      makeAmbientGitHubLayer({
+        workspaceRoot: "/workspace",
+        resolveToken: async () => {
+          if (retry && resolutions++ === 0) return "expired"
+          started.resolve()
+          return held.promise
+        },
+        makeService: (token) => ({
+          ...serviceWithList(() => Effect.succeed([])),
+          countOpenNonDraftPullRequests: () =>
+            token === "expired"
+              ? Effect.fail(
+                  new GitHubRequestError({
+                    message: "Unauthorized",
+                    statusCode: 401,
+                  }),
+                )
+              : Effect.sync(() => ++calls),
+        }),
+      }).pipe(
+        Layer.provide(Layer.succeed(GitHubOperationCoordinator, coordinator)),
+        Layer.provide(githubCredentialRecoveryLayer(Effect.void)),
+        Layer.provide(processLayer),
+      ),
+    )
+    const controller = new AbortController()
+    const count = runtime.runPromiseExit(
+      Effect.gen(function* () {
+        const github = yield* GitHubService
+        return yield* github.countOpenNonDraftPullRequests(repository)
+      }),
+      { signal: controller.signal },
+    )
+    await started.promise
+    let admitted = false
+    const operator = runtime.runPromise(
+      coordinator.execute({
+        origin: "operator",
+        operation: Effect.sync(() => {
+          admitted = true
+        }),
+      }),
+    )
+    controller.abort()
+    await count
+    const beforeToken = admitted
+    held.resolve("shared-token")
+    try {
+      await operator
+      expect(beforeToken).toBe(true)
+      expect(calls).toBe(0)
+    } finally {
+      await runtime.dispose()
+    }
+  })
 
 it("canceling the first requester keeps shared authentication alive", async () => {
   // Cache.get is forked into the layer scope: canceling one requester only

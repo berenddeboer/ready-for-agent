@@ -1,5 +1,5 @@
 import { type QueryClient, isCancelledError } from "@tanstack/react-query"
-import { openPullRequestCountsQueryKey } from "./refresh-open-pull-request-count-live.js"
+import { refreshOpenPullRequestCounts } from "./refresh-open-pull-request-count-live.js"
 import {
   REPOSITORY_SSE_STALE_AFTER_MS,
   type RepositoryLiveStreamDisconnectReason,
@@ -266,16 +266,16 @@ export const followRepositoryMembershipLive = async ({
             continue
           }
 
-          // Dedicated count projection: schedule only.
-          void queryClient
-            .invalidateQueries({ queryKey: openPullRequestCountsQueryKey })
-            .catch(() => undefined)
-
           try {
             await queryClient.fetchQuery({
               ...repositoriesQuery,
               staleTime: 0,
             })
+            // Schedule counts after credential metadata has been observed.
+            void refreshOpenPullRequestCounts(queryClient).catch(
+              () => undefined,
+            )
+
             // Successful catch-up resets failure backoff.
             catchUpRetryDelayMs = retryDelayMs
           } catch (error) {

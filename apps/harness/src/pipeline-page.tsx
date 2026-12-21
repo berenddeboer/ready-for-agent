@@ -8,7 +8,7 @@ import { type FormEvent, Suspense, useEffect, useState } from "react"
 import { Banner, BannerActionButton } from "./banner.js"
 import { createHarnessGraphqlClient } from "./harness-graphql.js"
 import { KanbanBoard } from "./kanban-board.js"
-import { openPullRequestCountsQueryKey } from "./refresh-open-pull-request-count-live.js"
+import { refreshOpenPullRequestCounts } from "./refresh-open-pull-request-count-live.js"
 import {
   followRepositoryMembershipLive,
   liveUpdatesWarningPresentation,
@@ -247,9 +247,7 @@ export function AddRepositoryGuidance({
       await queryClient.invalidateQueries({
         queryKey: repositoriesQuery.queryKey,
       })
-      void queryClient.invalidateQueries({
-        queryKey: openPullRequestCountsQueryKey,
-      })
+      void refreshOpenPullRequestCounts(queryClient)
     },
     onError: (error) => {
       setErrorMessage(

@@ -1,21 +1,19 @@
-import { QueryClient } from "@tanstack/react-query"
+import { QueryClient, QueryObserver, focusManager } from "@tanstack/react-query"
 import {
+  type CountObservations,
   OPEN_PULL_REQUEST_COUNT_POLL_INTERVAL_MS,
-  followOpenPullRequestCountLive,
+  countQueryKey,
+  countQueryOptions,
+  followGithubTokenSetup,
+  githubCountCredentialChanged,
+  nextGithubCountPoll,
   openPullRequestCountPresentation,
   openPullRequestCountsQueryKey,
+  refreshOpenPullRequestCounts,
 } from "../src/refresh-open-pull-request-count-live.js"
 import { describe, expect, test } from "bun:test"
 
-const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
-
-const waitFor = async (predicate: () => boolean): Promise<void> => {
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    if (predicate()) return
-    await Promise.resolve()
-  }
-  throw new Error("condition did not become true")
-}
+const githubCountsKey = countQueryKey(true)
 
 describe("openPullRequestCountPresentation", () => {
   test("shows a known count with singular or plural label", () => {
@@ -80,7 +78,153 @@ describe("openPullRequestCountPresentation", () => {
   })
 })
 
-describe("followOpenPullRequestCountLive", () => {
+test("the earliest pending, retry or expiry deadline drives GitHub polling", () => {
+  expect(
+    nextGithubCountPoll({
+      a: { refreshAfterMs: 90_000 },
+      b: { refreshAfterMs: 10_000 },
+    }),
+  ).toBe(10_000)
+  expect(
+    nextGithubCountPoll({
+      a: { refreshAfterMs: 90_000 },
+      b: { refreshAfterMs: 2_000 },
+    }),
+  ).toBe(2_000)
+  // A success at 40s is still fresh at 120s; the next read is due at 130s.
+  expect(nextGithubCountPoll({ a: { refreshAfterMs: 10_000 } })).toBe(10_000)
+})
+
+test.each(["github", "gitlab"] as const)(
+  "%s membership changes share pending requests and preserve the latest count when revisiting a list",
+  async (forge) => {
+    const github = forge === "github"
+    const repo = {
+      id: "a",
+      forge,
+      forgeHost: `${forge}.com`,
+      projectPath: "acme/a",
+      credential: {
+        repositoryId: "a",
+        configured: true,
+        githubTokenSecretName: "first",
+        githubTokenCreationUrl: "",
+      },
+    }
+    const added = { ...repo, id: "b", projectPath: "acme/b" }
+    const prior = {
+      count: 7,
+      refreshing: false,
+      refreshAfterMs: null,
+      authenticationError: null,
+      throttleRetryAtMs: null,
+      successfulLookupStartedAtMs: null,
+    }
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    let pending = Promise.withResolvers<CountObservations>()
+    let calls = 0
+    const options = (...repos: (typeof repo)[]) =>
+      countQueryOptions(repos, github, () => {
+        calls++
+        return pending.promise
+      })
+    const observer = new QueryObserver(client, options(repo))
+    const stop = observer.subscribe(() => {})
+    const visible = () => observer.getCurrentResult().data
+    try {
+      observer.setOptions(options(repo, added))
+      const joined = refreshOpenPullRequestCounts(client)
+      expect(calls).toBe(1)
+      pending.resolve({ a: prior })
+      await joined
+      expect(visible()?.a?.count).toBe(7)
+      expect(visible()?.b).toBeUndefined()
+
+      pending = Promise.withResolvers()
+      const refresh = refreshOpenPullRequestCounts(client)
+      expect(visible()?.a?.count).toBe(7)
+      pending.resolve({ a: { ...prior, count: 8 }, b: prior })
+      await refresh
+      expect(visible()?.b?.count).toBe(7)
+      observer.setOptions(options(repo))
+      expect(visible()?.b).toBeUndefined()
+      pending = Promise.withResolvers()
+      const failed = refreshOpenPullRequestCounts(client)
+      expect(visible()?.a?.count).toBe(8)
+      pending.reject(new Error("HTTP unavailable"))
+      await failed
+      expect(observer.getCurrentResult().isError).toBe(true)
+      expect(visible()?.a?.count).toBe(8)
+
+      pending = Promise.withResolvers()
+      const late = refreshOpenPullRequestCounts(client)
+      const changed = github
+        ? {
+            ...repo,
+            credential: { ...repo.credential, githubTokenSecretName: "second" },
+          }
+        : { ...repo, projectPath: "new/project" }
+      observer.setOptions(options(changed))
+      pending.resolve({ a: prior })
+      await late
+      expect(visible()?.a).toBeUndefined()
+      pending = Promise.withResolvers()
+      const recovery = refreshOpenPullRequestCounts(client)
+      pending.resolve({ a: { ...prior, count: 0 } })
+      await recovery
+      expect(visible()?.a?.count).toBe(0)
+    } finally {
+      stop()
+      client.clear()
+    }
+  },
+)
+
+test("same-name token setup clears only the changed count in both tabs even when refresh fails", async () => {
+  const sender = new QueryClient()
+  const receiver = new QueryClient()
+  const closeSender = followGithubTokenSetup(sender)
+  const closeReceiver = followGithubTokenSetup(receiver)
+  const reset = Promise.withResolvers<void>()
+  const prior = { r: { count: 1 }, other: { count: 7 } }
+  sender.setQueryData(githubCountsKey, prior)
+  receiver.setQueryData(githubCountsKey, prior)
+  const active = new QueryObserver(sender, {
+    queryKey: githubCountsKey,
+    staleTime: Infinity,
+    retry: false,
+    queryFn: async () => {
+      throw new Error("HTTP unavailable")
+    },
+  })
+  const unmount = active.subscribe(() => {})
+  const stop = receiver.getQueryCache().subscribe(() => {
+    const counts = receiver.getQueryData<CountObservations>(githubCountsKey)
+    if (!counts?.r) reset.resolve()
+  })
+  try {
+    await githubCountCredentialChanged(sender, "r")
+    await reset.promise
+    expect(active.getCurrentResult().isError).toBe(true)
+    expect(sender.getQueryData(githubCountsKey)).toEqual({
+      other: { count: 7 },
+    })
+    expect(receiver.getQueryData(githubCountsKey)).toEqual({
+      other: { count: 7 },
+    })
+  } finally {
+    unmount()
+    stop()
+    closeSender?.()
+    closeReceiver?.()
+    sender.clear()
+    receiver.clear()
+  }
+})
+
+describe("count query refresh", () => {
   test("exports a positive poll interval for GitHub-backed counts", () => {
     expect(OPEN_PULL_REQUEST_COUNT_POLL_INTERVAL_MS).toBe(120_000)
   })
@@ -115,6 +259,32 @@ describe("followOpenPullRequestCountLive", () => {
         isFetching: false,
       }),
     ).toMatchObject({ display: "4", loading: false })
+  })
+
+  test("a failed poll overrides a stale refreshing flag without hiding successes", async () => {
+    const client = new QueryClient()
+    client.setQueryData(githubCountsKey, { count: null, refreshing: true })
+    const observer = new QueryObserver(client, {
+      queryKey: githubCountsKey,
+      queryFn: async (): Promise<{ count: null; refreshing: boolean }> => {
+        throw new Error("offline")
+      },
+      retry: false,
+    })
+    const result = await observer.refetch()
+    expect(result.data?.refreshing).toBe(true)
+    const state = {
+      isPending: result.isPending || result.data?.refreshing === true,
+      isFetching: result.isFetching,
+      isError: result.isError,
+    }
+    expect(
+      openPullRequestCountPresentation({ ...state, count: undefined }),
+    ).toMatchObject({ loading: false, display: "—" })
+    expect(
+      openPullRequestCountPresentation({ ...state, count: 7 }),
+    ).toMatchObject({ loading: false, display: "7" })
+    client.clear()
   })
 
   test("settles a first failed count fetch as unavailable rather than zero", async () => {
@@ -154,326 +324,44 @@ describe("followOpenPullRequestCountLive", () => {
     expect(openPullRequestCountsQueryKey).not.toEqual(["repositories"])
   })
 
-  test("visibility refresh retains the last known count after throttling", async () => {
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
+  test("remount, visibility and live catch-up share an outstanding count without cancelling local reads", async () => {
+    const client = new QueryClient()
+    const pending = Promise.withResolvers<number>()
+    const local = Promise.withResolvers<string[]>()
+    const repositories = client.fetchQuery({
+      queryKey: ["repositories"],
+      queryFn: () => local.promise,
     })
-    let countFetches = 0
-    let repositoryFetches = 0
-    const openPullRequestCountsQuery = {
-      queryKey: openPullRequestCountsQueryKey,
-      queryFn: async () => {
-        countFetches += 1
-        if (countFetches === 1) return { "repo-1": 4 }
-        throw new Error("GitHub throttled")
+    let calls = 0
+    const query = {
+      queryKey: githubCountsKey,
+      queryFn: () => {
+        calls++
+        return pending.promise
       },
     }
-    const repositoriesQuery = {
-      queryKey: ["repositories"] as const,
-      queryFn: async () => {
-        repositoryFetches += 1
-        return [{ id: "repo-1" }]
-      },
+    client.setQueryData(githubCountsKey, 1)
+    client.mount()
+    const mount = () => new QueryObserver(client, query).subscribe(() => {})
+    const unmount = mount()
+    unmount()
+    const stop = mount()
+    try {
+      focusManager.setFocused(false)
+      focusManager.setFocused(true)
+      const catchUp = refreshOpenPullRequestCounts(client)
+      local.resolve([])
+      expect(await repositories).toEqual([])
+      expect(calls).toBe(1)
+      pending.resolve(2)
+      await catchUp
+      expect(client.getQueryData(githubCountsKey)).toBe(2)
+      expect(calls).toBe(1)
+    } finally {
+      stop()
+      client.unmount()
+      focusManager.setFocused(undefined)
+      client.clear()
     }
-    await queryClient.fetchQuery(openPullRequestCountsQuery)
-    await queryClient.fetchQuery(repositoriesQuery)
-    repositoryFetches = 0
-
-    let visibilityState: DocumentVisibilityState = "hidden"
-    const listeners = new Map<string, EventListener>()
-    const documentRef = {
-      get visibilityState() {
-        return visibilityState
-      },
-      addEventListener: (type: string, listener: EventListener) => {
-        listeners.set(type, listener)
-      },
-      removeEventListener: (type: string) => {
-        listeners.delete(type)
-      },
-    }
-    const controller = new AbortController()
-    const follower = followOpenPullRequestCountLive({
-      queryClient,
-      openPullRequestCountsQuery,
-      signal: controller.signal,
-      documentRef,
-      pollIntervalMs: 60_000,
-    })
-
-    visibilityState = "visible"
-    listeners.get("visibilitychange")?.(new Event("visibilitychange"))
-    await waitFor(
-      () =>
-        countFetches === 2 &&
-        queryClient.getQueryState(openPullRequestCountsQuery.queryKey)
-          ?.fetchStatus === "idle",
-    )
-
-    expect(
-      queryClient.getQueryData<Readonly<Record<string, number>>>(
-        openPullRequestCountsQuery.queryKey,
-      ),
-    ).toEqual({ "repo-1": 4 })
-    expect(repositoryFetches).toBe(0)
-
-    controller.abort()
-    await follower
-    expect(
-      queryClient.getQueryData<Readonly<Record<string, number>>>(
-        openPullRequestCountsQuery.queryKey,
-      ),
-    ).toEqual({ "repo-1": 4 })
-  })
-
-  test("refetches only the dedicated count projection when the tab becomes visible", async () => {
-    const queryClient = new QueryClient()
-    let countFetches = 0
-    let repositoryFetches = 0
-    const openPullRequestCountsQuery = {
-      queryKey: openPullRequestCountsQueryKey,
-      queryFn: async () => {
-        countFetches += 1
-        return {}
-      },
-    }
-    const repositoriesQuery = {
-      queryKey: ["repositories"] as const,
-      queryFn: async () => {
-        repositoryFetches += 1
-        return []
-      },
-    }
-    // Seed repositories so any accidental cancel/refetch would be observable.
-    await queryClient.fetchQuery(repositoriesQuery)
-    repositoryFetches = 0
-
-    let visibilityState: DocumentVisibilityState = "hidden"
-    const listeners = new Map<string, EventListener>()
-    const documentRef = {
-      get visibilityState() {
-        return visibilityState
-      },
-      addEventListener: (type: string, listener: EventListener) => {
-        listeners.set(type, listener)
-      },
-      removeEventListener: (type: string) => {
-        listeners.delete(type)
-      },
-    }
-
-    const controller = new AbortController()
-    const follower = followOpenPullRequestCountLive({
-      queryClient,
-      openPullRequestCountsQuery,
-      signal: controller.signal,
-      documentRef,
-      pollIntervalMs: 60_000,
-    })
-
-    await wait(20)
-    expect(countFetches).toBe(0)
-    expect(repositoryFetches).toBe(0)
-
-    visibilityState = "visible"
-    listeners.get("visibilitychange")?.(new Event("visibilitychange"))
-    await wait(20)
-    expect(countFetches).toBe(1)
-    expect(repositoryFetches).toBe(0)
-    expect(
-      queryClient.getQueryState(repositoriesQuery.queryKey)?.dataUpdatedAt,
-    ).toBeGreaterThan(0)
-
-    controller.abort()
-    await follower
-  })
-
-  test("polls only the dedicated count projection while visible", async () => {
-    const queryClient = new QueryClient()
-    let countFetches = 0
-    let repositoryFetches = 0
-    const openPullRequestCountsQuery = {
-      queryKey: openPullRequestCountsQueryKey,
-      queryFn: async () => {
-        countFetches += 1
-        return {}
-      },
-    }
-    const repositoriesQuery = {
-      queryKey: ["repositories"] as const,
-      queryFn: async () => {
-        repositoryFetches += 1
-        return []
-      },
-    }
-    await queryClient.fetchQuery(repositoriesQuery)
-    repositoryFetches = 0
-
-    const documentRef = {
-      visibilityState: "visible" as DocumentVisibilityState,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-    }
-
-    const controller = new AbortController()
-    const follower = followOpenPullRequestCountLive({
-      queryClient,
-      openPullRequestCountsQuery,
-      signal: controller.signal,
-      documentRef,
-      pollIntervalMs: 30,
-    })
-
-    await wait(100)
-    expect(countFetches).toBeGreaterThanOrEqual(2)
-    expect(repositoryFetches).toBe(0)
-
-    controller.abort()
-    await follower
-  })
-
-  test("skips periodic poll ticks while the tab is hidden", async () => {
-    const queryClient = new QueryClient()
-    let fetches = 0
-    const openPullRequestCountsQuery = {
-      queryKey: openPullRequestCountsQueryKey,
-      queryFn: async () => {
-        fetches += 1
-        return {}
-      },
-    }
-
-    const documentRef = {
-      visibilityState: "hidden" as DocumentVisibilityState,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-    }
-
-    const controller = new AbortController()
-    const follower = followOpenPullRequestCountLive({
-      queryClient,
-      openPullRequestCountsQuery,
-      signal: controller.signal,
-      documentRef,
-      pollIntervalMs: 20,
-    })
-
-    await wait(70)
-    expect(fetches).toBe(0)
-
-    controller.abort()
-    await follower
-  })
-
-  test("keeps polling after a failed count fetch without touching repositories", async () => {
-    const queryClient = new QueryClient({
-      defaultOptions: {
-        queries: {
-          retry: false,
-        },
-      },
-    })
-    let countFetches = 0
-    let repositoryFetches = 0
-    const openPullRequestCountsQuery = {
-      queryKey: openPullRequestCountsQueryKey,
-      queryFn: async () => {
-        countFetches += 1
-        if (countFetches === 1) {
-          throw new Error("transient GraphQL failure")
-        }
-        return {}
-      },
-    }
-    const repositoriesQuery = {
-      queryKey: ["repositories"] as const,
-      queryFn: async () => {
-        repositoryFetches += 1
-        return []
-      },
-    }
-    await queryClient.fetchQuery(repositoriesQuery)
-    repositoryFetches = 0
-
-    const documentRef = {
-      visibilityState: "visible" as DocumentVisibilityState,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-    }
-
-    const controller = new AbortController()
-    const follower = followOpenPullRequestCountLive({
-      queryClient,
-      openPullRequestCountsQuery,
-      signal: controller.signal,
-      documentRef,
-      pollIntervalMs: 30,
-    })
-
-    await wait(100)
-    expect(countFetches).toBeGreaterThanOrEqual(2)
-    expect(repositoryFetches).toBe(0)
-
-    controller.abort()
-    await follower
-  })
-
-  test("abort does not cancel an in-flight repositories query", async () => {
-    const queryClient = new QueryClient()
-    let repositoriesCompleted = false
-    let repositoriesCanceled = false
-
-    const repositoriesQuery = {
-      queryKey: ["repositories"] as const,
-      queryFn: async () => {
-        await wait(80)
-        repositoriesCompleted = true
-        return [{ id: "repo-1" }]
-      },
-    }
-
-    // Seed cache then start a long-running repositories refetch that must
-    // complete even when the count follower aborts and cancels its own key.
-    await queryClient.fetchQuery(repositoriesQuery)
-    repositoriesCompleted = false
-    const repositoriesRefetch = queryClient
-      .fetchQuery({ ...repositoriesQuery, staleTime: 0 })
-      .then(() => {
-        repositoriesCompleted = true
-      })
-      .catch(() => {
-        repositoriesCanceled = true
-      })
-
-    const openPullRequestCountsQuery = {
-      queryKey: openPullRequestCountsQueryKey,
-      queryFn: async () => {
-        await wait(200)
-        return {}
-      },
-    }
-
-    const documentRef = {
-      visibilityState: "visible" as DocumentVisibilityState,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-    }
-
-    const controller = new AbortController()
-    const follower = followOpenPullRequestCountLive({
-      queryClient,
-      openPullRequestCountsQuery,
-      signal: controller.signal,
-      documentRef,
-      pollIntervalMs: 60_000,
-    })
-
-    await wait(10)
-    controller.abort()
-    await follower
-    await repositoriesRefetch
-
-    expect(repositoriesCanceled).toBe(false)
-    expect(repositoriesCompleted).toBe(true)
   })
 })

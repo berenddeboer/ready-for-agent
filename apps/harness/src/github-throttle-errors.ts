@@ -1,5 +1,6 @@
 import { type QueryClient, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useState } from "react"
+import { currentGithubCounts } from "./refresh-open-pull-request-count-live.js"
 
 const GITHUB_THROTTLED = "GITHUB_THROTTLED"
 
@@ -117,8 +118,23 @@ export const followGithubThrottleErrors = ({
     )
   }
 
+  const considerCounts = () => {
+    const counts = currentGithubCounts(queryClient)
+    for (const count of Object.values(counts ?? {})) {
+      if (count.throttleRetryAtMs != null && count.throttleRetryAtMs > now()) {
+        publish(
+          laterGithubThrottleDeadline(
+            retryAt,
+            isoFromRetryAt(count.throttleRetryAtMs),
+          ),
+        )
+      }
+    }
+  }
+  considerCounts()
   const unsubscribeQuery = queryClient.getQueryCache().subscribe((event) => {
     if (event.type !== "updated") return
+    if (event.query.meta?.cachedPullRequestCounts) considerCounts()
     considerError(event.query.state.error)
   })
   const unsubscribeMutation = queryClient

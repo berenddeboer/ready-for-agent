@@ -95,9 +95,11 @@ import {
 } from "./provider-recovery-status.js"
 import { followRepositoryIssuesLive } from "./refresh-issues-live.js"
 import {
-  followOpenPullRequestCountLive,
+  type CountObservations,
+  countQueryOptions,
+  githubCountCredentialChanged,
   openPullRequestCountPresentation,
-  openPullRequestCountsQueryKey,
+  refreshOpenPullRequestCounts,
 } from "./refresh-open-pull-request-count-live.js"
 import {
   followRepositoryMembershipLive,
@@ -214,29 +216,29 @@ const ciGateCatalogQuery = (repositoryId: string) => ({
 /** Empty select value means inherit the harness default (null override). */
 const HARNESS_DEFAULT_BACKEND_VALUE = ""
 
-/**
- * Dedicated cache identity for GitHub open non-draft Pull Request counts.
- * Independent of {@link repositoriesQuery}: a slow or failed count must not
- * cancel or block the Configured Repositories projection. Failures remain
- * failures so TanStack Query can retain the last successful count map, or
- * present unavailable when there is no successful observation yet.
- */
-const openPullRequestCountsQuery = {
-  queryKey: openPullRequestCountsQueryKey,
-  queryFn: async (): Promise<Readonly<Record<string, number>>> => {
-    const result = await graphql.query({
-      repositories: {
-        id: true,
-        pullRequestCount: true,
+// Independent responses let GitHub observations render while GitLab is pending.
+async function fetchCountObservations(
+  github: boolean,
+): Promise<CountObservations> {
+  const result = await graphqlUnbatched.query({
+    repositories: {
+      id: true,
+      pullRequestCountObservation: {
+        __args: { github },
+        count: true,
+        refreshing: true,
+        refreshAfterMs: true,
+        authenticationError: true,
+        throttleRetryAtMs: true,
+        successfulLookupStartedAtMs: true,
       },
-    })
-    return Object.fromEntries(
-      result.repositories.map(({ id, pullRequestCount }) => [
-        id,
-        pullRequestCount,
-      ]),
-    )
-  },
+    },
+  })
+  const counts: CountObservations = {}
+  for (const { id, pullRequestCountObservation } of result.repositories) {
+    if (pullRequestCountObservation) counts[id] = pullRequestCountObservation
+  }
+  return counts
 }
 
 export const issuesQuery = (repositoryId: string) => ({
@@ -727,6 +729,13 @@ export function RepositoryCards() {
   const { data: addRepositoryCommand } = useSuspenseQuery(
     addRepositoryCommandQuery,
   )
+  // TanStack Query pauses intervals in hidden tabs and refetches stale counts on focus.
+  const githubCounts = useQuery(
+    countQueryOptions(repositories, true, fetchCountObservations),
+  )
+  const otherCounts = useQuery(
+    countQueryOptions(repositories, false, fetchCountObservations),
+  )
   // Populated footer only; empty state uses EmptyRepositoriesBlankSlate.
   const [liveUpdatesUnavailable, setLiveUpdatesUnavailable] = useState(false)
   const [issuesChangeCounts, setIssuesChangeCounts] = useState<
@@ -788,19 +797,6 @@ export function RepositoryCards() {
     return () => controller.abort()
   }, [queryClient])
 
-  // GitHub-authoritative open non-draft PR header counts: dedicated projection
-  // only — poll while visible and refetch when a backgrounded tab returns
-  // (external PRs do not emit Work Item SSE events). Never touches repositoriesQuery.
-  useEffect(() => {
-    const controller = new AbortController()
-    void followOpenPullRequestCountLive({
-      queryClient,
-      openPullRequestCountsQuery,
-      signal: controller.signal,
-    })
-    return () => controller.abort()
-  }, [queryClient])
-
   const warningPresentation = liveUpdatesWarningPresentation(
     liveUpdatesUnavailable,
   )
@@ -827,13 +823,24 @@ export function RepositoryCards() {
     <>
       {warning}
       <section className={ui.repoCards} aria-label="Configured repositories">
-        {repositories.map((repository) => (
-          <RepositoryCard
-            issuesChangeCount={issuesChangeCounts[repository.id] ?? 0}
-            key={repository.id}
-            repository={repository}
-          />
-        ))}
+        {repositories.map((repository) => {
+          const counts =
+            repository.forge === "github" ? githubCounts : otherCounts
+          const observation = counts.data?.[repository.id]
+          return (
+            <RepositoryCard
+              countPresentation={openPullRequestCountPresentation({
+                count: observation?.count ?? undefined,
+                isPending: counts.isPending || observation?.refreshing === true,
+                isFetching: counts.isFetching,
+                isError: counts.isError,
+              })}
+              issuesChangeCount={issuesChangeCounts[repository.id] ?? 0}
+              key={repository.id}
+              repository={repository}
+            />
+          )
+        })}
       </section>
       <div className="mt-10 sm:mt-12">
         <AddRepositoryGuidance command={addRepositoryCommand} />
@@ -952,9 +959,11 @@ function RepoCardRail() {
 }
 
 function RepositoryCard({
+  countPresentation,
   issuesChangeCount,
   repository,
 }: {
+  countPresentation: ReturnType<typeof openPullRequestCountPresentation>
   issuesChangeCount: number
   repository: Repository
 }) {
@@ -1976,9 +1985,7 @@ function RepositoryCard({
       await queryClient.invalidateQueries({
         queryKey: repositoriesQuery.queryKey,
       })
-      void queryClient.invalidateQueries({
-        queryKey: openPullRequestCountsQuery.queryKey,
-      })
+      void refreshOpenPullRequestCounts(queryClient)
       // Dropping a repo may shrink selected-or-in-use Active backends.
       void queryClient.invalidateQueries({
         queryKey: ["agentBackendStatus"],
@@ -2078,6 +2085,7 @@ function RepositoryCard({
               : candidate,
           ),
       )
+      void githubCountCredentialChanged(queryClient, repository.id)
     },
   })
 
@@ -2214,21 +2222,11 @@ function RepositoryCard({
     !pauseFailed && repository.paused && ui.iconBtnPaused,
   )
   const repositoryLabel = `${repository.projectPath}`
-  // Dedicated count projection: loading/last-known must not block the card.
-  const {
-    data: openPullRequestCounts,
-    isPending: openPullRequestCountsPending,
-    isFetching: openPullRequestCountsFetching,
-  } = useQuery(openPullRequestCountsQuery)
   const {
     label: pullRequestCountLabel,
     display: pullRequestCountDisplay,
     loading: pullRequestCountLoading,
-  } = openPullRequestCountPresentation({
-    count: openPullRequestCounts?.[repository.id],
-    isPending: openPullRequestCountsPending,
-    isFetching: openPullRequestCountsFetching,
-  })
+  } = countPresentation
   const {
     collapsed: repositoryCollapsed,
     toggleCollapsed: toggleRepositoryCollapsed,
