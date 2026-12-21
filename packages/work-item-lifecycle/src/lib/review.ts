@@ -696,6 +696,7 @@ export const review = (context: LifecycleStepContext) =>
       const reviewing = yield* agentBackend
         .continueTurn({
           sessionId,
+          replyToPromptOnly: "verbatim",
           prompt: `${buildReviewingPrompt()}\n\n${reviewingScope}`,
           cwd: worktreePath,
           model: context.reviewModel,
@@ -752,6 +753,7 @@ export const review = (context: LifecycleStepContext) =>
         const verdict = yield* agentBackend
           .continueTurn({
             sessionId,
+            replyToPromptOnly: "verbatim",
             prompt: buildReviewVerdictPrompt(),
             cwd: worktreePath,
             model: context.reviewModel,
@@ -831,6 +833,7 @@ export const review = (context: LifecycleStepContext) =>
       const applying = yield* agentBackend
         .continueTurn({
           sessionId,
+          replyToPromptOnly: "verbatim",
           prompt: `${buildApplyFindingsPrompt(originalSeverity)}\n\n${applyingScope}`,
           cwd: worktreePath,
           model: context.model,
@@ -875,6 +878,7 @@ export const review = (context: LifecycleStepContext) =>
         const repair = yield* agentBackend
           .continueTurn({
             sessionId,
+            replyToPromptOnly: "verbatim",
             prompt: buildApplyFindingsVerdictPrompt(),
             cwd: worktreePath,
             model: context.model,
@@ -1030,6 +1034,7 @@ export const review = (context: LifecycleStepContext) =>
         const assessment = yield* agentBackend
           .continueTurn({
             sessionId,
+            replyToPromptOnly: "verbatim",
             prompt: buildRerunAssessmentPrompt(),
             cwd: worktreePath,
             model: context.model,

@@ -135,8 +135,8 @@ export interface StartTurnInput {
   /** Persist a stop obligation before submitting an Implement prompt. */
   readonly trackImplementStop?: TrackImplementStop
   readonly command?: string
-  /** For a plain prompt, collect its reply rather than session-wide CLI output. */
-  readonly replyToPromptOnly?: boolean
+  /** Collect a plain prompt's reply. "verbatim" preserves text across OpenCode part boundaries. */
+  readonly replyToPromptOnly?: boolean | "verbatim"
 }
 
 export interface ContinueTurnInput extends StartTurnInput {

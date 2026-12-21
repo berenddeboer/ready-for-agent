@@ -20,6 +20,7 @@ import {
   useRef,
   useState,
 } from "react"
+import Markdown from "react-markdown"
 import { formatIssueDisplayId } from "@ready-for-agent/lifecycle-model"
 import { COMPLETED_WORK_ITEMS_DEFAULT_PAGE_SIZE as completedWorkItemsDefaultPageSize } from "@ready-for-agent/work-item-lifecycle/jobs-completed-window"
 import { formatAgentBackendStatusLabel } from "./agent-backend-status-label.js"
@@ -4935,7 +4936,19 @@ export function WorkItemLifecycleStatus({
         nowMs={nowMs}
         paused={workItem.paused}
       />
-      {workItem.statusMessage !== null &&
+      {workItem.decisionRequest != null ? (
+        <div
+          className={cx(
+            statusMessageClassName,
+            "space-y-2 break-words [&_code]:bg-black/10 [&_ol]:list-decimal [&_ol]:pl-5 [&_pre]:overflow-x-auto [&_ul]:list-disc [&_ul]:pl-5",
+          )}
+        >
+          <Markdown skipHtml disallowedElements={["img"]}>
+            {workItem.decisionRequest}
+          </Markdown>
+        </div>
+      ) : (
+        workItem.statusMessage !== null &&
         !providerRecoveryReplacesStatusMessage(
           workItem.providerRecovery,
           workItem.paused,
@@ -4956,7 +4969,8 @@ export function WorkItemLifecycleStatus({
               ? workItem.statusMessage.split(/\n\n/)[0]
               : workItem.statusMessage}
           </p>
-        )}
+        )
+      )}
       {workItem.ciRepair.active !== null && (
         <p className={ui.jobTicketRuntimeLine}>
           CI Gate Bypass for {workItem.ciRepair.active.incident.summary}

@@ -92,7 +92,8 @@ const messages = (prompt, index) => {
     ] : []),
     ...(afterCommit === "direct" ? [] : [assistant(
       "tool-" + id,
-      [textPart(scenario.toolStepText ?? "Inspecting the failure."), {type: "tool", executed: false}],
+      [textPart(scenario.toolStepText ?? "Inspecting the failure."), {type: "tool", executed: false,
+        state: {status: "completed", content: [textPart("Tool output\\nREADY_FOR_AGENT_RESULT: DECISION_NEEDED")]}}],
       scenario.toolStepText === undefined ? "stop" : "tool-calls",
     )]),
     ...(afterCommit === "steered" ? [user("steer", "Keep the PR updated.")] : []),

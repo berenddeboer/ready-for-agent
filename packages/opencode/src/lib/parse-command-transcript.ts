@@ -36,7 +36,7 @@ const createdMs = (value: unknown): number | undefined => {
   return undefined
 }
 
-const textFromContent = (content: unknown): string => {
+const textFromContent = (content: unknown, preserveSpacing = false): string => {
   if (!Array.isArray(content)) {
     return ""
   }
@@ -49,10 +49,10 @@ const textFromContent = (content: unknown): string => {
       ) {
         return []
       }
-      const text = part.text.trim()
+      const text = preserveSpacing ? part.text : part.text.trim()
       return text.length > 0 ? [text] : []
     })
-    .join("\n")
+    .join(preserveSpacing ? "" : "\n")
 }
 
 const commandTaskResult = (
@@ -323,6 +323,7 @@ const parsePromptReply = (
   input: {
     readonly transcript: unknown
     readonly sessionId: string
+    readonly verbatim?: boolean
     readonly collectBackgroundReplies?: boolean
     readonly hasBackgroundResult?: (text: string) => boolean
   } & (
@@ -392,6 +393,7 @@ const parsePromptReply = (
     messages.length === parsed.messages.length
       ? input.hasBackgroundResult
       : undefined,
+    input.verbatim,
   )
 }
 
@@ -514,6 +516,7 @@ const parseReplySteps = (
   afterPrompt: readonly Message[],
   recovering: boolean,
   hasBackgroundResult: ((text: string) => boolean) | undefined,
+  verbatim = false,
 ): PromptExecution => {
   const idleIndex = afterPrompt.findIndex((message) => message.type === "idle")
   const idle = afterPrompt[idleIndex]
@@ -568,7 +571,8 @@ const parseReplySteps = (
     ) {
       return invalid(index)
     }
-    const text = textFromContent(message.content)
+    // A text part can start with list indentation or end with a paragraph break.
+    const text = textFromContent(message.content, verbatim)
     continuingTools = false
     if (message.finish === "error") {
       const error = message.error

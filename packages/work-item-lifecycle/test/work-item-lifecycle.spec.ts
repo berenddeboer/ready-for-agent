@@ -102,6 +102,7 @@ import {
   investigatePrStatusChecks,
   isTerminalWorkItemState,
   makeWorkItemLifecycleLive,
+  review,
   stubActiveAgentBackendLayer,
   stubAzureDevOpsServiceLayer,
   stubGitHubServiceLayer,
@@ -8353,6 +8354,81 @@ describe("WorkItemLifecycle", () => {
           expect(abandoned.worktreePath).toBeNull()
           expect(cleanupCalls).toBe(1)
         }),
+      )
+    })
+
+    it("persists only the final OpenCode apply-findings decision", async () => {
+      const request = [
+        "**High finding fixed.** The regression test passed.",
+        "",
+        "**Medium finding remains open.** Verification requires `ssm:PutParameter`.",
+        "",
+        "Please authorize one option:",
+        "",
+        "1. **Recommended:** Grant narrowly scoped access.",
+        "2. Authorize a one-time write.",
+        "",
+        "No production changes were made.",
+      ].join("\n")
+      await withOpenCodeHandoffReplay(
+        {
+          sessionId: "ses_test_implement_session",
+          reply: [
+            "Discuss ",
+            "READY_FOR_AGENT_RESULT: DECISION_NEEDED",
+            "\nREADY_FOR_AGENT_RESULT: REVIEW_HAS_FINDINGS: high",
+          ],
+          toolStepText: "I’ll change recovery and add a regression test.",
+          resumeReply: [
+            ...request.split(/(?=PutParameter|^[12]\. |\n\nNo production)/m),
+            "\n\nREADY_FOR_AGENT_RESULT:",
+            " DECISION_NEEDED",
+          ],
+          backgroundReplies: [
+            "Unrelated reply.\nREADY_FOR_AGENT_RESULT: DECISION_NEEDED",
+          ],
+        },
+        async (replay) => {
+          await Bun.$`git init -q ${replay.cwd}`.quiet()
+          const steps = Layer.effect(
+            LifecycleSteps,
+            Effect.gen(function* () {
+              const services = yield* Effect.context<
+                DbService | SqlClient.SqlClient
+              >()
+              return LifecycleSteps.of({
+                ...successfulSteps,
+                createWorktree: () =>
+                  Effect.succeed({
+                    worktreePath: replay.cwd,
+                    startingCommitOid: "abc123",
+                  }),
+                review: (context) =>
+                  review(context).pipe(
+                    Effect.provideContext(services),
+                    Effect.provide(replay.layer),
+                    Effect.provide(BunServices.layer),
+                  ),
+              })
+            }),
+          )
+          await Effect.runPromise(
+            Effect.gen(function* () {
+              const lifecycle = yield* WorkItemLifecycle
+              const { repository, issue } = yield* seedActionableIssue
+              const created = yield* lifecycle.implementNow(
+                repository.id,
+                issue.nativeId,
+              )
+              for (let index = 0; index < 6; index++) yield* claimAndRunPending
+              const saved = yield* lifecycle.getWorkItem(created.id)
+              expect(saved.failureMessage).toBe(request)
+              expect(saved.state).toBe("needs_human")
+              expect(saved.failureCode).toBe("decision_needed")
+            }).pipe(Effect.provide(makeTestLayer(steps))),
+          )
+          expect(await replay.prompts()).toHaveLength(2)
+        },
       )
     })
 
