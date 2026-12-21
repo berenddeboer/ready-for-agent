@@ -48,6 +48,8 @@ receives all permissions on it. The [Forge token scopes](../forge-token-scopes.m
 list the additional grants the Harness needs for the full PR lifecycle.
 The token retains its original expiry, which can outlast the VM. Report
 authentication failures to the operator. Automatic renewal is deferred.
+After the proof of concept, prefer a dedicated token limited to the Git
+operations above, keeping broader PR and issue permissions on the host.
 
 Warn the operator in Settings to use this approach only for trusted
 repositories: code in the MicroVM can access the token and has outbound
@@ -83,10 +85,10 @@ against the OpenCode Machine protocol.
 
 The [OpenCode CLI contract](../../packages/opencode/CLI-CONTRACT.md#supported-baseline-and-drift)
 and its `OPENCODE_V2_BASELINE` pin govern compatibility. Verify protocol 3
-pairing and remote working directory behaviour on that baseline (currently
-2.4.6). The earlier trial on 2.6.6 leaves that check outstanding. Any new
-or changed production OpenCode invocation must update the contract, add
-or adjust real CLI coverage and pass `bunx nx run opencode:cli-contract`.
+pairing and remote working directory behaviour on the pinned version.
+The earlier trial used 2.6.6. Any new or changed production OpenCode
+invocation must update the contract, add or adjust real CLI coverage
+and pass `bunx nx run opencode:cli-contract`.
 
 ## Lifetime and recovery
 
@@ -159,6 +161,10 @@ The proof of concept deliberately sets no spending limit or separate cap
 on concurrent remote Work Items. The Agent Turn limit controls model
 access. Multiple MicroVMs can accrue charges at the same time, including
 while waiting for an Agent Turn. The eight-hour limit applies to each VM.
+To stop further VM charges, use **Abandon** on each affected Work Item.
+If a Step Run is active, pause the Work Item first and let the step finish
+or use **Interrupt Work Item** before abandoning it. Check that each VM
+has terminated. Abandon discards unpushed changes.
 
 ## Final acceptance test
 
@@ -172,3 +178,4 @@ requires a code change. Verify that the fresh clone bootstraps, the
 implementation passes the usual checks and review, and the Harness opens
 a PR. Confirm suspension during CI, the AWS cost estimate and the complete
 local OpenCode history. This real-issue acceptance test is still pending.
+After it passes, record the outcome and revisit this proposal's status.
