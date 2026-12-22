@@ -7,6 +7,10 @@ concept assumes one operator running setup sequentially. Manage the images
 through their CloudFormation stacks; concurrent runs and manual image changes
 in AWS are unsupported.
 
+Choose a region in the standard `aws` partition where Lambda MicroVMs are
+available. Setup uses an `arn:aws:lambda:` base image ARN, so it does not
+support AWS GovCloud (US) or AWS China regions.
+
 ```sh
 bun scripts/provision-aws.ts --profile build-admin --account 123456789012 \
   --region ap-southeast-2 --architecture ARM_64 --memory-mib 4096
