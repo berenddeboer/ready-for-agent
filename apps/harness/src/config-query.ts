@@ -2,11 +2,12 @@
  * Shared Harness Config query for Home and Harness Settings.
  *
  * Lives outside any single route module so Settings chrome and Repository
- * settings share one cache shape without importing each other. Callers pass
- * their own GraphQL client so batching policy stays local.
+ * settings share one cache shape. Home passes its batched live-read client;
+ * Settings uses a separate, time-bounded client for this read.
  */
 
-import type { createHarnessGraphqlClient } from "./harness-graphql.js"
+import { createHarnessGraphqlClient } from "./harness-graphql.js"
+import { liveReadOptions } from "./refresh-lists.js"
 
 export const configQueryKey = ["config"] as const
 
@@ -31,8 +32,12 @@ export const configSelection = {
 } as const
 
 export const createConfigQuery = (
-  graphql: Pick<ReturnType<typeof createHarnessGraphqlClient>, "query">,
+  graphql: Pick<
+    ReturnType<typeof createHarnessGraphqlClient>,
+    "query"
+  > = createHarnessGraphqlClient({ timeoutMs: 10_000 }),
 ) => ({
+  refetchInterval: liveReadOptions.refetchInterval,
   queryKey: configQueryKey,
   queryFn: async () => {
     const result = await graphql.query({

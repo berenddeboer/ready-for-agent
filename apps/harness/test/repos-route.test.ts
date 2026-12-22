@@ -83,10 +83,7 @@ describe("/repos route", () => {
     // Soft-fail repositories so a load error cannot unmount home.
     expect(homeContent).toContain("useQuery(repositoriesQuery)")
     expect(homeContent).not.toContain("useSuspenseQuery(repositoriesQuery)")
-    // Membership SSE stays on home for blank-slate ↔ board live gate.
-    expect(source).toContain("function HomeRepositoryMembershipLive()")
-    expect(source).toContain("<HomeRepositoryMembershipLive />")
-    expect(source).toContain("followRepositoryMembershipLive")
+    expect(source).not.toContain("followRepositoryMembershipLive")
     // Old home Jobs surface is gone.
     expect(source).not.toContain("function JobsCard()")
     expect(source).not.toContain("function HomeBody()")

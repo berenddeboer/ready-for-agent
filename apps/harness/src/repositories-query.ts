@@ -13,8 +13,9 @@ import type {
   CiGateStoryInput,
 } from "./ci-gate-status-story.js"
 import { createHarnessGraphqlClient } from "./harness-graphql.js"
+import { liveReadOptions } from "./refresh-lists.js"
 
-const graphql = createHarnessGraphqlClient({ batch: true })
+const graphql = createHarnessGraphqlClient({ batch: true, timeoutMs: 10_000 })
 
 type RepositoryCredential = {
   repositoryId: string
@@ -101,6 +102,7 @@ export type Repository = {
 }
 
 export const repositoriesQuery = {
+  refetchInterval: liveReadOptions.refetchInterval,
   queryKey: ["repositories"] as const,
   queryFn: async (): Promise<readonly Repository[]> => {
     // Intentionally omits pullRequestCount: GitHub-authoritative open non-draft

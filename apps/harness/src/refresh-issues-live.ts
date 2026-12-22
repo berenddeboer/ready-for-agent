@@ -1,45 +1,22 @@
 import type { QueryClient } from "@tanstack/react-query"
 import { streamIssuesChanged } from "./issues-live.js"
-import { kanbanStatusQueryKeyPrefix } from "./refresh-work-items-live.js"
-
-export type RepositoryIssuesLiveQueries = {
-  repositories: {
-    queryKey: readonly unknown[]
-    queryFn: () => Promise<unknown>
-  }
-  issues: (repositoryId: string) => {
-    queryKey: readonly unknown[]
-    queryFn: () => Promise<unknown>
-  }
-  workItems: (repositoryId: string) => {
-    queryKey: readonly unknown[]
-    queryFn: () => Promise<unknown>
-  }
-}
+import { kanbanStatusQueryKeyPrefix, refreshLists } from "./refresh-lists.js"
 
 /**
  * Keeps Repository Issues and reconciliation metadata fresh via the
  * Issues-changed invalidation subscription, with reconnect and tab-visibility
  * refetch as fallback for missed ephemeral notifications.
- *
- * The subscription stays open across membership changes; callers supply the
- * current Repository IDs via `getRepositoryIds` so reconnect races cannot drop
- * a just-finished Refresh Job invalidation.
  */
 export const followRepositoryIssuesLive = async ({
-  getRepositoryIds,
   onRepositoryChanged,
   queryClient,
-  queries,
   signal,
   stream = streamIssuesChanged,
   documentRef = typeof document === "undefined" ? undefined : document,
   retryDelayMs = 1_000,
 }: {
-  getRepositoryIds: () => readonly string[]
   onRepositoryChanged?: (repositoryId: string) => void
   queryClient: QueryClient
-  queries: RepositoryIssuesLiveQueries
   signal: AbortSignal
   stream?: typeof streamIssuesChanged
   documentRef?: Pick<
@@ -48,86 +25,21 @@ export const followRepositoryIssuesLive = async ({
   >
   retryDelayMs?: number
 }): Promise<void> => {
-  const fetchFresh = async (query: {
-    queryKey: readonly unknown[]
-    queryFn: () => Promise<unknown>
-  }) => {
-    await queryClient.cancelQueries({ queryKey: query.queryKey, exact: true })
-    return queryClient.fetchQuery({ ...query, staleTime: 0 })
-  }
-
-  const refreshWorkItems = async (repositoryId: string) => {
-    const defaultQuery = queries.workItems(repositoryId)
-    await queryClient.cancelQueries({
-      queryKey: ["work-items", repositoryId],
-    })
-    const cached = queryClient
-      .getQueryCache()
-      .findAll({ queryKey: ["work-items", repositoryId] })
-    if (cached.length === 0) {
-      await fetchFresh(defaultQuery)
-      return
-    }
-    await Promise.all(
-      cached.map(async (query) => {
-        const queryFn = query.options.queryFn
-        if (typeof queryFn !== "function") return
-        await queryClient.fetchQuery({
-          queryKey: query.queryKey,
-          queryFn: queryFn as (context: unknown) => Promise<unknown>,
-          staleTime: 0,
-        })
-      }),
-    )
-  }
-
-  /** Active server Kanban projections stay aligned when Issues drive Work Items. */
-  const refreshKanbanStatus = async () => {
+  const refresh = async (id?: string) => {
     if (signal.aborted) return
-    await queryClient.cancelQueries({ queryKey: kanbanStatusQueryKeyPrefix })
-    const cached = queryClient
-      .getQueryCache()
-      .findAll({ queryKey: kanbanStatusQueryKeyPrefix })
-    const active = cached.filter((query) => query.isActive())
-    await Promise.all(
-      active.map(async (query) => {
-        if (signal.aborted) return
-        const queryFn = query.options.queryFn
-        if (typeof queryFn !== "function") return
-        await queryClient.fetchQuery({
-          queryKey: query.queryKey,
-          queryFn: queryFn as (context: unknown) => Promise<unknown>,
-          staleTime: 0,
-        })
-      }),
-    )
-  }
-
-  const refresh = async (repositoryId: string) => {
-    onRepositoryChanged?.(repositoryId)
+    if (id !== undefined) onRepositoryChanged?.(id)
+    const scope = id === undefined ? [] : [id]
+    void refreshLists(queryClient, kanbanStatusQueryKeyPrefix)
     await Promise.all([
-      fetchFresh(queries.repositories),
-      fetchFresh(queries.issues(repositoryId)),
-      refreshWorkItems(repositoryId),
-      refreshKanbanStatus(),
-    ])
-  }
-
-  const refreshAll = async () => {
-    const repositoryIds = getRepositoryIds()
-    await Promise.all([
-      fetchFresh(queries.repositories),
-      ...repositoryIds.map((repositoryId) =>
-        fetchFresh(queries.issues(repositoryId)),
-      ),
-      ...repositoryIds.map((repositoryId) => refreshWorkItems(repositoryId)),
-      refreshKanbanStatus(),
+      refreshLists(queryClient, ["repositories"]),
+      refreshLists(queryClient, ["issues", ...scope]),
+      refreshLists(queryClient, ["work-items", ...scope]),
     ])
   }
 
   const refreshWhenVisible = () => {
     if (documentRef?.visibilityState === "visible") {
-      void refreshAll().catch(() => undefined)
+      void refresh().catch(() => undefined)
     }
   }
 
@@ -141,8 +53,10 @@ export const followRepositoryIssuesLive = async ({
       try {
         await stream({
           signal: attempt.signal,
-          onConnected: refreshAll,
-          onChange: refresh,
+          onConnected: refresh,
+          onChange: (id) => {
+            void refresh(id)
+          },
         })
       } catch {
         if (signal.aborted) return

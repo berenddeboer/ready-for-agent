@@ -103,9 +103,14 @@ describe("repository header pull request count", () => {
     // Repository membership SSE is owned by the transport-health follower;
     // catch-up fire-and-forgets dedicated counts and never couples warning
     // state to count latency.
-    expect(home).toContain("followRepositoryMembershipLive")
-    expect(home).toContain("liveUpdatesWarningPresentation")
-    expect(home).toContain("onLiveUpdatesUnavailable")
+    expect(home).not.toContain("followRepositoryMembershipLive")
+    const shared = readFileSync(
+      join(import.meta.dir, "../src/repository-live-updates.tsx"),
+      "utf8",
+    )
+    expect(shared).toContain("followRepositoryMembershipLive")
+    expect(shared).toContain("liveUpdatesWarningPresentation")
+    expect(shared).toContain("onLiveUpdatesUnavailable")
 
     const membership = membershipLiveSource()
     expect(membership).toContain("refreshOpenPullRequestCounts")

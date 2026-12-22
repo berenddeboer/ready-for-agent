@@ -9,8 +9,7 @@ import { cx, ui } from "./ui.js"
 export type ParentIssueActionsMenuProps = {
   readonly displayId: string
   readonly menuId: string
-  readonly implementAllPending: boolean
-  readonly implementWithPending: boolean
+  readonly pending: boolean
   readonly errorMessage: string | null
   readonly onImplementAllWithAutoMerge: () => void
   readonly onImplementAllWith: () => void
@@ -24,14 +23,12 @@ export type ParentIssueActionsMenuProps = {
 export function ParentIssueActionsMenu({
   displayId,
   menuId,
-  implementAllPending,
-  implementWithPending,
+  pending,
   errorMessage,
   onImplementAllWithAutoMerge,
   onImplementAllWith,
 }: ParentIssueActionsMenuProps): ReactNode {
   const [menuOpen, setMenuOpen] = useState(false)
-  const pending = implementAllPending || implementWithPending
 
   useEffect(() => {
     if (!menuOpen) return
@@ -90,9 +87,7 @@ export function ParentIssueActionsMenu({
                 onImplementAllWithAutoMerge()
               }}
             >
-              {implementAllPending
-                ? "Starting..."
-                : "Implement all with auto-merge"}
+              Implement all with auto-merge
             </button>
             <button
               type="button"
@@ -105,7 +100,7 @@ export function ParentIssueActionsMenu({
                 onImplementAllWith()
               }}
             >
-              {implementWithPending ? "Starting..." : "Implement all with..."}
+              Implement all with...
             </button>
           </div>
         )}

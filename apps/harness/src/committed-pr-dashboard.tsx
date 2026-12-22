@@ -12,7 +12,7 @@ import {
 import { committedPullRequestsCountQueryKeyPrefix } from "./refresh-work-items-live.js"
 import { ui } from "./ui.js"
 
-const graphql = createHarnessGraphqlClient({ batch: true })
+const graphql = createHarnessGraphqlClient({ batch: true, timeoutMs: 10_000 })
 
 const spandrelSvg = (
   <svg
@@ -112,7 +112,7 @@ function SpandrelCorners() {
   )
 }
 
-const committedPullRequestsCountQuery = (from: string, to: string) => ({
+export const committedPullRequestsCountQuery = (from: string, to: string) => ({
   queryKey: [...committedPullRequestsCountQueryKeyPrefix, from, to] as const,
   queryFn: async (): Promise<number> => {
     const result = await graphql.query({

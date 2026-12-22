@@ -50,9 +50,16 @@ const fetchGraphql = (
 
 export const createHarnessGraphqlClient = (options?: {
   readonly batch?: boolean
+  readonly timeoutMs?: number
 }) =>
   createClient({
     url: GRAPHQL_PATH,
     ...(options?.batch === undefined ? {} : { batch: options.batch }),
-    fetch: fetchGraphql,
+    fetch: (input: RequestInfo | URL, init?: RequestInit) =>
+      fetchGraphql(
+        input,
+        options?.timeoutMs
+          ? { ...init, signal: AbortSignal.timeout(options.timeoutMs) }
+          : init,
+      ),
   })

@@ -1,4 +1,5 @@
 import { type QueryClient, isCancelledError } from "@tanstack/react-query"
+import { kanbanStatusQueryKeyPrefix, refreshLists } from "./refresh-lists.js"
 import { refreshOpenPullRequestCounts } from "./refresh-open-pull-request-count-live.js"
 import {
   REPOSITORY_SSE_STALE_AFTER_MS,
@@ -240,6 +241,7 @@ export const followRepositoryMembershipLive = async ({
   const scheduleCatchUp = (forGeneration: number) => {
     if (signal.aborted) return
     if (forGeneration !== generation) return
+    void refreshLists(queryClient, kanbanStatusQueryKeyPrefix)
     catchUpPending = true
     catchUpGeneration = forGeneration
     if (catchUpInFlight !== undefined) {

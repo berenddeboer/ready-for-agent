@@ -1,4 +1,5 @@
 import { generateSubscriptionOp } from "@ready-for-agent/graphql-client"
+import { readRepositoryChanges } from "./read-repository-changes.js"
 
 export const parseWorkItemsSubscriptionEvent = (
   event: string,
@@ -35,11 +36,13 @@ export const streamWorkItemsChanged = async ({
   signal,
   onConnected,
   onChange,
+
   fetch: fetchRequest = fetch,
 }: {
   signal: AbortSignal
   onConnected: () => void | Promise<void>
   onChange: (repositoryId: string) => void | Promise<void>
+
   fetch?: WorkItemsLiveFetch
 }): Promise<void> => {
   const operation = generateSubscriptionOp({
@@ -62,26 +65,10 @@ export const streamWorkItemsChanged = async ({
 
   await onConnected()
 
-  const reader = response.body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ""
-
-  while (true) {
-    const { done, value } = await reader.read()
-    buffer += decoder.decode(value, { stream: !done })
-
-    let boundary = buffer.search(/\r?\n\r?\n/)
-    while (boundary >= 0) {
-      const separator = buffer.slice(boundary).match(/^\r?\n\r?\n/)?.[0]
-      const event = buffer.slice(0, boundary)
-      buffer = buffer.slice(boundary + (separator?.length ?? 2))
-
-      if (event.startsWith("event: complete")) return
-      const repositoryId = parseWorkItemsSubscriptionEvent(event)
-      if (repositoryId !== null) await onChange(repositoryId)
-      boundary = buffer.search(/\r?\n\r?\n/)
-    }
-
-    if (done) return
-  }
+  return readRepositoryChanges(
+    response.body,
+    signal,
+    parseWorkItemsSubscriptionEvent,
+    onChange,
+  )
 }
