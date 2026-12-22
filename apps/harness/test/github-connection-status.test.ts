@@ -263,14 +263,14 @@ test("an ambient HTTP 403 never raises the sign-in warning", async () => {
 })
 
 test("the throttle warning follows the coordinator's in-memory deadline", async () => {
-  // The coordinator reads wall time independently of Effect's TestClock.
-  const retryAt = Date.now() + 60_000
+  const retryAt = Date.UTC(2026, 0, 1)
   const harness = await startAmbient(() =>
     Effect.fail(new GitHubThrottledError({ retryAt, usedFallback: false })),
   )
   await harness.add(widgets)
+  // The live coordinator reads Date.now() independently of Effect's TestClock.
+  setSystemTime(retryAt - 1)
   try {
-    setSystemTime(retryAt - 1)
     expect(await harness.changesDuring(() => harness.refresh(widgets))).toBe(1)
     expect(await harness.status()).toEqual({
       authenticationError: null,
