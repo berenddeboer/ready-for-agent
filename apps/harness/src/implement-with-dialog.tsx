@@ -54,6 +54,7 @@ export type ImplementWithDialogProps = {
   readonly preferencesLoading?: boolean
   readonly initialMergePolicy: "OFF" | "CLASSIFY" | "ALWAYS"
   readonly submitPending: boolean
+  readonly submitBlockedReason?: string | null
   readonly submitError: string | null
   readonly onSubmit: (input: ImplementWithSubmitInput) => void
   readonly onBackendChange: (backendId: string) => void
@@ -135,6 +136,7 @@ export function ImplementWithDialog({
   preferencesLoading = false,
   initialMergePolicy,
   submitPending,
+  submitBlockedReason = null,
   submitError,
   onSubmit,
   onBackendChange,
@@ -239,7 +241,11 @@ export function ImplementWithDialog({
       modelId: draft.reviewModel,
       requireSelection: true,
     })
-  const implementDisabled = submitPending || buildBlocked || reviewBlocked
+  const implementDisabled =
+    submitPending ||
+    submitBlockedReason !== null ||
+    buildBlocked ||
+    reviewBlocked
   const hasCustomBuildVariant =
     draft.buildThinkingLevel.length > 0 &&
     !buildVariants.includes(draft.buildThinkingLevel)
@@ -648,6 +654,11 @@ export function ImplementWithDialog({
               )}
             </section>
 
+            {!submitPending && submitBlockedReason !== null && (
+              <p role="status" className={ui.dialogFieldHint}>
+                {submitBlockedReason}
+              </p>
+            )}
             {submitError !== null && (
               <Banner
                 className={ui.bannerCompact}

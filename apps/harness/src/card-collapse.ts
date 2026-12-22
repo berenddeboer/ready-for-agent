@@ -65,10 +65,11 @@ export function repositoryCardCollapseId(repositoryId: string): string {
 /** Collapsed preference for a dashboard card, restored from localStorage. */
 export function useCardCollapsed(cardId: string): {
   collapsed: boolean
+  restored: boolean
   setCollapsed: (collapsed: boolean) => void
   toggleCollapsed: () => void
 } {
-  const [collapsed, setCollapsedState] = useState(false)
+  const [collapsed, setCollapsedState] = useState<boolean>()
 
   useEffect(() => {
     setCollapsedState(readCardCollapsed(cardId))
@@ -90,5 +91,10 @@ export function useCardCollapsed(cardId: string): {
     })
   }, [cardId])
 
-  return { collapsed, setCollapsed, toggleCollapsed }
+  return {
+    collapsed: collapsed ?? false,
+    restored: collapsed !== undefined,
+    setCollapsed,
+    toggleCollapsed,
+  }
 }
