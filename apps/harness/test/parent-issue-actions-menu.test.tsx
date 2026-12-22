@@ -19,7 +19,7 @@ describe("isParentImplementAllWithAutoMergeEligible", () => {
       isParentImplementAllWithAutoMergeEligible({
         openChildren: [leaf(2)],
         directChildren: [leaf(2)],
-        workItemsLoading: false,
+        startPending: false,
       }),
     ).toBe(true)
 
@@ -27,7 +27,7 @@ describe("isParentImplementAllWithAutoMergeEligible", () => {
       isParentImplementAllWithAutoMergeEligible({
         openChildren: [leaf(2), leaf(3)],
         directChildren: [leaf(2), leaf(3)],
-        workItemsLoading: false,
+        startPending: false,
       }),
     ).toBe(true)
   })
@@ -37,7 +37,7 @@ describe("isParentImplementAllWithAutoMergeEligible", () => {
       isParentImplementAllWithAutoMergeEligible({
         openChildren: [{ issueNumber: 2, hasChildren: true, blockedBy: [] }],
         directChildren: [{ hasChildren: true }],
-        workItemsLoading: false,
+        startPending: false,
       }),
     ).toBe(false)
 
@@ -46,17 +46,17 @@ describe("isParentImplementAllWithAutoMergeEligible", () => {
       isParentImplementAllWithAutoMergeEligible({
         openChildren: [leaf(3)],
         directChildren: [{ hasChildren: true }, { hasChildren: false }],
-        workItemsLoading: false,
+        startPending: false,
       }),
     ).toBe(false)
   })
 
-  test("hides while work items are loading and when there are no open children", () => {
+  test("hides while a start is pending and when there are no open children", () => {
     expect(
       isParentImplementAllWithAutoMergeEligible({
         openChildren: [leaf(2)],
         directChildren: [leaf(2)],
-        workItemsLoading: true,
+        startPending: true,
       }),
     ).toBe(false)
 
@@ -64,7 +64,7 @@ describe("isParentImplementAllWithAutoMergeEligible", () => {
       isParentImplementAllWithAutoMergeEligible({
         openChildren: [],
         directChildren: [{ hasChildren: false }],
-        workItemsLoading: false,
+        startPending: false,
       }),
     ).toBe(false)
   })

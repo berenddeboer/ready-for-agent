@@ -2,6 +2,7 @@ import {
   QueryClient,
   QueryClientProvider,
   QueryObserver,
+  useQuery,
 } from "@tanstack/react-query"
 import { Window } from "happy-dom"
 import { type ReactNode, act } from "react"
@@ -10,16 +11,17 @@ import { createRoot } from "react-dom/client"
 import { renderToStaticMarkup } from "react-dom/server"
 import {
   ParentIssueGroup,
+  RepositoryIssueCardsView,
   RepositoryIssueRow,
   RepositoryIssuesSkeleton,
-  issuesQuery,
   kanbanStatusQuery,
   repositoriesQuery,
-  workItemsQuery,
+  repositoryIssueCardsQuery,
 } from "../src/home-page-content.js"
 import { IssueActionsMenu } from "../src/issue-actions-menu.js"
 import * as membership from "../src/refresh-repositories-live.js"
 import { RepositoryLiveUpdates } from "../src/repository-live-updates.js"
+import { issueCardFixture } from "./repository-issue-cards-fixture.js"
 import { afterEach, describe, expect, spyOn, test } from "bun:test"
 
 const INSTALLED_GLOBAL_KEYS = [
@@ -80,6 +82,37 @@ const installDom = () => {
   }
 }
 
+function actionsSettled(client: QueryClient) {
+  const settled = Promise.withResolvers<void>()
+  const unsubscribe = client.getMutationCache().subscribe((event) => {
+    if (
+      event.type === "updated" &&
+      event.action.type === "success" &&
+      client.isMutating() === 0
+    ) {
+      unsubscribe()
+      settled.resolve()
+    }
+  })
+  return settled.promise
+}
+
+function ObservedCards({
+  repository,
+  cards,
+}: {
+  repository: Awaited<ReturnType<typeof repositoriesQuery.queryFn>>[number]
+  cards: ReturnType<typeof repositoryIssueCardsQuery>
+}) {
+  return (
+    <RepositoryIssueCardsView
+      repository={repository}
+      cards={useQuery(cards)}
+      onOpenSession={() => undefined}
+    />
+  )
+}
+
 const defaultProps = {
   displayId: "1034",
   issueId: "issue-1034",
@@ -95,7 +128,7 @@ const defaultProps = {
 test("a failed first Issues read replaces loading feedback while retrying", async () => {
   const client = new QueryClient()
   const observer = new QueryObserver(client, {
-    ...issuesQuery("r"),
+    ...repositoryIssueCardsQuery("r"),
     queryFn: async () => {
       throw new Error("offline")
     },
@@ -313,7 +346,7 @@ describe("IssueActionsMenu interaction", () => {
               childIssues={[issue]}
               closedChildren={0}
               workItems={[]}
-              workItemsLoading={hidden}
+              startPending={hidden}
               onOpenSession={() => undefined}
             />
           </QueryClientProvider>,
@@ -354,10 +387,228 @@ describe("IssueActionsMenu interaction", () => {
     }
   })
 
+  for (const action of ["Implement", "Queue", "Implement all"] as const) {
+    test(`${action} stays pending until Repos reads the updated cards`, async () => {
+      const fixture = await issueCardFixture()
+      const client = new QueryClient({
+        defaultOptions: { queries: { staleTime: 30_000 } },
+      })
+      const fetchSpy = spyOn(globalThis, "fetch")
+        .mockResolvedValueOnce(repositoryResponse())
+        .mockImplementation(fixture.fetch)
+      try {
+        const [repository] = await repositoriesQuery.queryFn()
+        if (!repository) throw new Error("Missing repository")
+        const cards = repositoryIssueCardsQuery(fixture.repositoryId)
+        const initial = await client.fetchQuery(cards)
+        const reading = Promise.withResolvers<void>()
+        const resume = Promise.withResolvers<void>()
+        const node = render(
+          <QueryClientProvider client={client}>
+            <ObservedCards
+              repository={{ ...repository, id: fixture.repositoryId }}
+              cards={{
+                ...cards,
+                queryFn: async () => {
+                  reading.resolve()
+                  await resume.promise
+                  return cards.queryFn()
+                },
+              }}
+            />
+          </QueryClientProvider>,
+        )
+        const implement = () =>
+          node.querySelector("[aria-label='Implement issue #1']")
+        const queueMenu = () =>
+          node.querySelector("[aria-label='Actions for issue #2']")
+        const parent = () =>
+          node.querySelector("[aria-label='Actions for parent issue #10']")
+        expect(implement()).not.toBeNull()
+        expect(queueMenu()).not.toBeNull()
+        // #3 displays its latest attempt, while its older Needs Human
+        // attempt still prevents another start. #4 has a retryable failure.
+        expect(node.textContent).toContain("latest-session")
+        expect(node.textContent).not.toContain("session-3")
+        for (const n of [3, 4]) {
+          expect(
+            node.querySelector(`[aria-label='Implement issue #${n}']`),
+          ).toBeNull()
+        }
+        if (action !== "Implement") {
+          act(() => fire(action === "Queue" ? queueMenu() : parent(), "click"))
+        }
+        const target =
+          action === "Implement"
+            ? implement()
+            : node.querySelector("[role='menuitem']")
+        expect(target?.textContent).toContain(action)
+        const settled = actionsSettled(client)
+        await act(async () => {
+          fire(target, "click")
+          await reading.promise
+          await new Promise<void>((resolve) => setTimeout(resolve, 0))
+        })
+        expect(client.isMutating()).toBe(1)
+        expect(client.getQueryData(cards.queryKey)).toEqual(initial)
+        expect(node.textContent).toContain("Starting...")
+        expect(implement()).toBeNull()
+        expect(queueMenu()).toBeNull()
+        expect(parent()).toBeNull()
+        await act(async () => {
+          resume.resolve()
+          await settled
+          await new Promise<void>((resolve) => setTimeout(resolve, 0))
+        })
+        expect(node.textContent).not.toContain("Starting...")
+        if (action !== "Queue") expect(node.textContent).toContain("Queued")
+        if (action !== "Implement") {
+          expect(node.textContent).toContain("Waiting for blockers")
+        }
+        expect(implement() === null).toBe(action !== "Queue")
+        expect(queueMenu() === null).toBe(action !== "Implement")
+        expect(node.textContent).toContain("latest-session")
+      } finally {
+        act(() => root?.render(null))
+        fetchSpy.mockRestore()
+        client.clear()
+        await fixture.runtime.dispose()
+      }
+    })
+  }
+
+  test("a failed follow-up shows stale cards and background retries leave actions available", async () => {
+    const fixture = await issueCardFixture()
+    const { repositoryId } = fixture
+    const client = new QueryClient({
+      defaultOptions: { queries: { staleTime: 30_000 } },
+    })
+    const fetchSpy = spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(repositoryResponse())
+      .mockImplementation(fixture.fetch)
+    try {
+      const [repository] = await repositoriesQuery.queryFn()
+      if (!repository) throw new Error("Missing repository")
+      const cards = repositoryIssueCardsQuery(repositoryId)
+      const initial = await client.fetchQuery(cards)
+      const retry = Promise.withResolvers<typeof initial>()
+      let attempts = 0
+      const node = render(
+        <QueryClientProvider client={client}>
+          <ObservedCards
+            repository={{ ...repository, id: repositoryId }}
+            cards={{
+              ...cards,
+              queryFn: async () => {
+                if (++attempts === 1) throw new Error("offline")
+                return retry.promise
+              },
+            }}
+          />
+        </QueryClientProvider>,
+      )
+      const expectControls = () => {
+        for (const label of [
+          "Implement issue #1",
+          "Actions for issue #2",
+          "Actions for parent issue #10",
+        ]) {
+          expect(node.querySelector(`[aria-label='${label}']`)).not.toBeNull()
+        }
+        expect(
+          node.querySelector("[aria-label='Implement issue #3']"),
+        ).toBeNull()
+        expect(node.textContent).toContain("latest-session")
+      }
+      expectControls()
+      const settled = actionsSettled(client)
+      await act(async () => {
+        fire(node.querySelector("[aria-label='Implement issue #1']"), "click")
+        await settled
+        await new Promise<void>((resolve) => setTimeout(resolve, 0))
+      })
+      expect(node.querySelector("[role='status']")?.textContent).toContain(
+        "Could not refresh issues",
+      )
+      expect(node.textContent).toContain("retrying automatically")
+      expectControls()
+      await act(async () => {
+        void client.refetchQueries({ queryKey: cards.queryKey })
+        await new Promise<void>((resolve) => setTimeout(resolve, 0))
+      })
+      expectControls()
+      await act(async () => {
+        retry.resolve(await cards.queryFn())
+        await new Promise<void>((resolve) => setTimeout(resolve, 0))
+      })
+      expect(node.querySelector("[aria-label='Implement issue #1']")).toBeNull()
+      expect(node.textContent).toContain("Queued")
+      expect(node.textContent).not.toContain("Could not refresh issues")
+    } finally {
+      act(() => root?.render(null))
+      fetchSpy.mockRestore()
+      client.clear()
+      await fixture.runtime.dispose()
+    }
+  })
+
+  test("a successful start with no cached cards shows a retry alert if the read fails", async () => {
+    const client = new QueryClient()
+    const fetchSpy = spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(repositoryResponse())
+      .mockResolvedValueOnce(
+        Response.json({ data: { implementNow: { id: "wi-1" } } }),
+      )
+      .mockRejectedValue(new Error("offline"))
+    try {
+      const [repository] = await repositoriesQuery.queryFn()
+      if (!repository) throw new Error("Missing test repository")
+      // Render the Issue independently so the follow-up has no cached snapshot.
+      const node = render(
+        <QueryClientProvider client={client}>
+          <RepositoryIssueRow
+            issue={issue}
+            repository={repository}
+            workItems={[]}
+            startPending={false}
+            onOpenSession={() => undefined}
+          />
+        </QueryClientProvider>,
+      )
+      const settled = actionsSettled(client)
+      await act(async () => {
+        fire(node.querySelector("[aria-label='Implement issue #1']"), "click")
+        await settled
+      })
+      const cards = repositoryIssueCardsQuery(repositoryId)
+      expect(client.getQueryState(cards.queryKey)?.status).toBe("error")
+      act(() =>
+        root?.render(
+          <QueryClientProvider client={client}>
+            <RepositoryIssueCardsView
+              repository={repository}
+              cards={new QueryObserver(client, cards).getCurrentResult()}
+              onOpenSession={() => undefined}
+            />
+          </QueryClientProvider>,
+        ),
+      )
+      expect(node.querySelector('[role="alert"]')?.textContent).toContain(
+        "Retrying automatically",
+      )
+      expect(node.textContent).not.toContain("Showing saved results")
+      expect(node.querySelector("[aria-label='Implement issue #1']")).toBeNull()
+    } finally {
+      act(() => root?.render(null))
+      fetchSpy.mockRestore()
+      client.clear()
+    }
+  })
+
   for (const succeeds of [true, false]) {
     test(
       succeeds
-        ? "successful Implement refreshes the list and invalidates the inactive board without waiting"
+        ? "successful Implement awaits the cards after leaving Repos and invalidates the board"
         : "Implement pending and error feedback survive navigation",
       async () => {
         const client = new QueryClient({
@@ -378,12 +629,13 @@ describe("IssueActionsMenu interaction", () => {
           const [repository] = await repositoriesQuery.queryFn()
           if (!repository) throw new Error("Missing test repository")
           client.setQueryData(board.queryKey, { repositoryId: null, lanes: [] })
-          const list = Promise.withResolvers<(typeof workItem)[]>()
+          const initialData = { issues: [issue], workItems: [] }
+          const list = Promise.withResolvers<typeof initialData>()
           const reading = Promise.withResolvers<void>()
-          const listKey = workItemsQuery(repositoryId).queryKey
+          const listKey = repositoryIssueCardsQuery(repositoryId).queryKey
           const observer = new QueryObserver(client, {
             queryKey: listKey,
-            initialData: [],
+            initialData,
             queryFn: () => {
               reading.resolve()
               return list.promise
@@ -396,7 +648,7 @@ describe("IssueActionsMenu interaction", () => {
               <RepositoryIssueRow
                 repository={repository}
                 workItems={[]}
-                workItemsLoading={false}
+                startPending={false}
                 onOpenSession={() => undefined}
                 issue={
                   blocked
@@ -439,6 +691,8 @@ describe("IssueActionsMenu interaction", () => {
             await new Promise<void>((resolve) => setTimeout(resolve, 0))
           })
           act(() => root?.render(null))
+          // Leaving Repos also removes the last observer of its cards.
+          stopList()
           if (succeeds) {
             act(() => root?.render(row(true)))
             const button = node.querySelector(
@@ -477,11 +731,13 @@ describe("IssueActionsMenu interaction", () => {
                 : { errors: [{ message: "Rejected" }] },
             ),
           )
-          expect(await settled).toBe(succeeds ? "success" : "error")
           if (succeeds) {
-            await reading.promise
+            await Promise.race([reading.promise, settled])
+            expect(client.isMutating()).toBe(1)
             act(() => root?.render(row(true)))
-            expect(node.querySelector("[role='status']")).toBeNull()
+            expect(node.querySelector("[role='status']")?.textContent).toBe(
+              "Starting...",
+            )
             expect(
               node.querySelector("[aria-label='Implement issue #1']"),
             ).toBeNull()
@@ -490,8 +746,10 @@ describe("IssueActionsMenu interaction", () => {
               true,
             )
             expect(client.getQueryState(listKey)?.fetchStatus).toBe("fetching")
-            list.resolve([workItem])
+            list.resolve(initialData)
+            expect(await settled).toBe("success")
           } else {
+            expect(await settled).toBe("error")
             act(() => root?.render(row()))
             expect(node.querySelector('[role="alert"]')?.textContent).toContain(
               "Rejected",
@@ -513,7 +771,6 @@ describe("IssueActionsMenu interaction", () => {
             expect(node.textContent).not.toContain("Rejected")
             act(() => root?.render(null))
           }
-          stopList()
         } finally {
           fetchSpy.mockRestore()
           client.clear()

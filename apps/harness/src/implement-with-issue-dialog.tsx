@@ -36,6 +36,7 @@ export type ImplementWithIssueDialogProps = {
   readonly repositoryPrefs: ExecutionProfilePrefSource
   readonly initialMergePolicy: "OFF" | "CLASSIFY" | "ALWAYS"
   readonly submitPending: boolean
+  readonly submitBlockedReason: string | null
   readonly submitError: string | null
   readonly onSubmit: (input: ImplementWithSubmitInput) => void
   readonly onCancel: () => void
@@ -54,6 +55,7 @@ export function ImplementWithIssueDialog({
   repositoryPrefs,
   initialMergePolicy,
   submitPending,
+  submitBlockedReason,
   submitError,
   onSubmit,
   onCancel,
@@ -230,6 +232,7 @@ export function ImplementWithIssueDialog({
       preferencesLoading={firstPrefsPending}
       initialMergePolicy={initialMergePolicy}
       submitPending={submitPending}
+      submitBlockedReason={submitBlockedReason}
       submitError={submitError}
       onSubmit={onSubmit}
       onBackendChange={setBackendId}

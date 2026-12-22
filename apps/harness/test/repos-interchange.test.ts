@@ -292,7 +292,7 @@ describe("Interchange phase 4: repos page + blank slate", () => {
       "function RepositoryIssues(",
     )
     expect(card).toContain("const hasNoRelevantIssues =")
-    expect(card).toContain("relevantIssues?.length === 0")
+    expect(card).toContain("cards.data?.issues.length === 0")
     expect(card).toContain("<h3 className={ui.repoIssuesKicker}>")
     expect(card).toContain("{hasNoRelevantIssues")
     expect(card).toContain('? "No relevant issues"')
@@ -483,7 +483,7 @@ describe("Interchange phase 4: repos page + blank slate", () => {
 
     const issuesList = sliceBetweenMarkers(
       homeSource(),
-      "function RepositoryIssues(",
+      "<RepositoryIssueCardsView",
       "function ParentIssueGroup(",
     )
     expect(issuesList).toContain("openSessionTelemetry")

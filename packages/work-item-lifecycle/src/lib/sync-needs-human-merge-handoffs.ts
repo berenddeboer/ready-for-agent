@@ -53,7 +53,10 @@ export const syncNeedsHumanMergeHandoffs = (repositoryId: string) =>
     }
     const observations = yield* forgeObservation(repository)
 
-    const workItems = yield* lifecycle.listWorkItemsForRepository(repositoryId)
+    const workItems = yield* lifecycle.listWorkItemsForRepository(
+      repositoryId,
+      "unfinished",
+    )
     let advanced = 0
 
     for (const workItem of workItems) {

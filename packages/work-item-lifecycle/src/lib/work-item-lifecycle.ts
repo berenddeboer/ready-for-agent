@@ -266,6 +266,7 @@ import {
   MISSING_SUCCESSFUL_CHECKS_REASON_NO_CHECKS,
   type MergeMode,
   type OperationalLifecycleStep,
+  RETRYABLE_FAILED_WORK_ITEM_CODE,
   type RetryOptions,
   STEP_RUN_REASON,
   type StatusCheckHandoffOutcome,
@@ -1181,6 +1182,72 @@ const toWorkItemRecord = (
     }
   })
 
+type RepositoryWorkItemScope =
+  | "unfinished"
+  | {
+      readonly issueCards: readonly Pick<
+        IssueRecord,
+        "issueTracker" | "nativeId"
+      >[]
+    }
+
+// Keep retryable Failed attempts for the same reason as isUnfinishedWorkItem.
+const unfinishedAttempt = `(state NOT IN ('complete', 'failed', 'abandoned')
+  OR (state = 'failed' AND failure_code = ?))`
+
+const repositoryWorkItemFilter = (
+  repositoryId: string,
+  scope?: RepositoryWorkItemScope,
+) => {
+  if (scope === undefined) {
+    return { sql: "repository_id = ?", params: [repositoryId] }
+  }
+  if (scope === "unfinished") {
+    return {
+      sql: `repository_id = ? AND ${unfinishedAttempt}`,
+      params: [repositoryId, RETRYABLE_FAILED_WORK_ITEM_CODE],
+    }
+  }
+
+  // Rank only represented Issues, before loading full records and Step Runs.
+  // Legacy GitHub attempts can have only an Issue number. Use the same
+  // identity for matching and partitioning, including ties in created_at.
+  const identity = `COALESCE(issue_tracker, 'github'),
+    COALESCE(NULLIF(issue_native_id, ''), CAST(issue_number AS TEXT))`
+  const keys = scope.issueCards.map((issue) => [
+    issue.issueTracker ?? "github",
+    issue.nativeId,
+  ])
+  return {
+    // Drive the existing (repository, native ID) index from the requested
+    // keys. IS also matches NULL, one of the legacy native ID placeholders.
+    sql: `rowid IN (
+      WITH requested(tracker, native_id) AS (
+        SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]')
+        FROM json_each(?)
+      ), candidates AS (
+        SELECT native_id FROM requested UNION SELECT NULL UNION SELECT ''
+      )
+      SELECT attempt FROM (
+        SELECT w.rowid AS attempt, state, failure_code,
+               ROW_NUMBER() OVER (
+                 PARTITION BY ${identity} ORDER BY created_at DESC, w.rowid DESC
+               ) AS recency
+        FROM candidates CROSS JOIN work_item w
+        WHERE repository_id = ? AND origin = 'issue'
+          AND issue_native_id IS candidates.native_id
+          AND (${identity}) IN requested
+      )
+      WHERE recency = 1 OR ${unfinishedAttempt}
+    )`,
+    params: [
+      JSON.stringify(keys),
+      repositoryId,
+      RETRYABLE_FAILED_WORK_ITEM_CODE,
+    ],
+  }
+}
+
 // MAX(outcome) is 'red' when any result is red, because 'red' > 'green'.
 const WORK_ITEM_SELECT_COLUMNS = `id, repository_id, origin, ci_repair_default_branch,
                    ci_repair_head_sha, ci_repair_failing_runs, ci_repair_retry,
@@ -1745,6 +1812,7 @@ export interface WorkItemLifecycleShape {
   ) => Effect.Effect<readonly WorkItemRecord[], ListWorkItemsError>
   readonly listWorkItemsForRepository: (
     repositoryId: string,
+    scope?: RepositoryWorkItemScope,
   ) => Effect.Effect<readonly WorkItemRecord[], ListWorkItemsError>
   /**
    * Historical Completed Work Items across all repositories (Complete and
@@ -2715,17 +2783,20 @@ export const makeWorkItemLifecycleLive = (
 
       const listWorkItemsForRepository = Effect.fn(
         "WorkItemLifecycle.listWorkItemsForRepository",
-      )(function* (repositoryId: string) {
+      )(function* (repositoryId: string, scope?: RepositoryWorkItemScope) {
+        if (typeof scope === "object" && scope.issueCards.length === 0)
+          return []
+        const filter = repositoryWorkItemFilter(repositoryId, scope)
         const nowMs = yield* Clock.currentTimeMillis
-        const rows = (yield* sql
-          .unsafe(
+        const rows = yield* sql
+          .unsafe<WorkItemRow>(
             `SELECT ${WORK_ITEM_SELECT_COLUMNS}
            FROM work_item
-           WHERE repository_id = ?
+           WHERE ${filter.sql}
            ORDER BY created_at ASC, rowid ASC`,
-            [repositoryId],
+            filter.params,
           )
-          .pipe(Effect.mapError(toDatabaseError))) as readonly WorkItemRow[]
+          .pipe(Effect.mapError(toDatabaseError))
 
         const stepRunsByWorkItem = yield* loadStepRuns(
           rows.map((row) => row.id),
@@ -4080,7 +4151,10 @@ export const makeWorkItemLifecycleLive = (
       const completeParkedAttentionWhenIssueNoLongerRelevant = Effect.fn(
         "WorkItemLifecycle.completeParkedAttentionWhenIssueNoLongerRelevant",
       )(function* (repositoryId: string) {
-        const workItems = yield* listWorkItemsForRepository(repositoryId)
+        const workItems = yield* listWorkItemsForRepository(
+          repositoryId,
+          "unfinished",
+        )
         const issues = yield* db.listIssues(repositoryId, {
           includeBacklog: true,
         })

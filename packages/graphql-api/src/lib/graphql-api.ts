@@ -1511,6 +1511,32 @@ export const createGraphqlApi = <R>(
               }).pipe(Effect.withSpan("graphql-api.issues")),
               context,
             ),
+          repositoryIssueCards: (
+            _parent: unknown,
+            args: IssuesArgs,
+            context: GraphqlRequestContext,
+          ) =>
+            runGraphql(
+              Effect.gen(function* () {
+                const db = yield* DbService
+                const lifecycle = yield* WorkItemLifecycle
+                const issues = workIssueProjection(
+                  yield* db.listIssues(args.repositoryId, {
+                    includeBacklog: true,
+                  }),
+                )
+                // A parent group displays its children's attempts.
+                const issueCards = issues.filter(
+                  (issue) => !issue.hasChildren || issue.parent !== null,
+                )
+                const workItems = yield* lifecycle.listWorkItemsForRepository(
+                  args.repositoryId,
+                  { issueCards },
+                )
+                return { issues, workItems }
+              }).pipe(Effect.withSpan("graphql-api.repositoryIssueCards")),
+              context,
+            ),
           intakeCandidates: async (
             _parent: unknown,
             args: IssuesArgs & { preflightDefaults: boolean },

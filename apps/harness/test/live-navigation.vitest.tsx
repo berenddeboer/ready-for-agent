@@ -3,10 +3,21 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import {
   RouterProvider,
   createMemoryHistory,
+  createRootRoute,
   createRouter,
 } from "@tanstack/react-router"
 import { createRoot } from "react-dom/client"
+import { renderToStaticMarkup } from "react-dom/server"
 import { expect, test, vi } from "vitest"
+import {
+  repositoryCardCollapseId,
+  writeCardCollapsed,
+} from "../src/card-collapse.js"
+import {
+  RepositoryCards,
+  repositoryIssueCardsQuery,
+} from "../src/home-page-content.js"
+import { refreshLists } from "../src/refresh-lists.js"
 import { routeTree } from "../src/routeTree.gen.js"
 
 test("Repos and Pipeline navigation reuses connected streams", async () => {
@@ -177,3 +188,168 @@ test.each(["/completed", "/statistics"])(
     }
   },
 )
+
+test("collapsed repositories skip card reads until expansion and keep settings available", async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { staleTime: 30_000, retry: false } },
+  })
+  const id = "repo-1"
+  const key = repositoryCardCollapseId(id)
+  writeCardCollapsed(key, true)
+  const cards = repositoryIssueCardsQuery(id)
+  const repository = {
+    id,
+    projectPath: "acme/widgets",
+    localPath: "/repos/widgets",
+    forge: "github",
+    issueTracker: "github",
+    forgeHost: "github.com",
+    effectiveAgentBackend: "opencode",
+    selectedAgentBackend: null,
+    linearProjectId: null,
+    linearWorkflowStatuses: [],
+    selectedCiGateDefinitions: [],
+    mergePolicy: "OFF",
+    savedPullRequestCount: 0,
+    blockingUnfinishedWorkItemCount: 1,
+    credential: { configured: true },
+    issuesReconciledAt: new Date().toISOString(),
+    ciGate: {
+      status: "DISABLED",
+      activeIncident: null,
+      definitions: [],
+      incidentHistory: [],
+      activeRepair: null,
+    },
+  }
+  client.setQueryData(["repositories"], [repository])
+  client.setQueryData(["addRepositoryCommand"], "add")
+  let reads = 0
+  vi.stubGlobal(
+    "fetch",
+    async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(init?.body).includes("repositoryIssueCards")) {
+        reads++
+        return Response.json({
+          data: {
+            repositoryIssueCards: {
+              issues: [
+                {
+                  id: "one",
+                  repositoryId: id,
+                  title: `Revision ${reads}`,
+                  displayId: "1",
+                  issueTracker: "github",
+                  nativeId: "1",
+                  state: "OPEN",
+                  issueAuthor: null,
+                  parent: null,
+                  hasChildren: false,
+                  blockedBy: [],
+                },
+              ],
+              workItems: [],
+            },
+          },
+        })
+      }
+      const payload = {
+        data: {
+          repositories: [
+            {
+              ...repository,
+              blockingUnfinishedWorkItemCount: 2,
+            },
+          ],
+          repositoryCredentials: [{ repositoryId: id, configured: true }],
+          config: {},
+          models: [],
+          agentBackends: [],
+          ciGateCatalog: { definitions: [], error: null },
+        },
+      }
+      const request: unknown = JSON.parse(String(init?.body))
+      return Response.json(
+        Array.isArray(request) ? request.map(() => payload) : payload,
+      )
+    },
+  )
+  const node = document.createElement("div")
+  const root = createRoot(node)
+  const router = createRouter({
+    routeTree: createRootRoute({ component: RepositoryCards }),
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+    isServer: false,
+  })
+  const toggle = () =>
+    node.querySelector<HTMLButtonElement>(
+      "[aria-controls='repository-card-body-repo-1']",
+    )
+  const waitForCollapsed = () =>
+    vi.waitFor(() =>
+      expect(toggle()?.getAttribute("aria-expanded")).toBe("false"),
+    )
+  const invalidate = () => refreshLists(client, ["work-items", id])
+  try {
+    await router.load()
+    const view = (
+      <QueryClientProvider client={client}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>
+    )
+    // Before effects restore the saved preference, there is no card data yet.
+    const initial = renderToStaticMarkup(view)
+    expect(initial).toContain('aria-label="Loading issues"')
+    expect(initial).not.toContain("No relevant issues")
+    root.render(view)
+    await waitForCollapsed()
+    expect(node.querySelector('[title="0 open pull requests"]')).not.toBeNull()
+    await invalidate()
+    expect(reads).toBe(0)
+    expect(client.getQueryData(cards.queryKey)).toBeUndefined()
+    for (const revision of [1, 2, 3]) {
+      toggle()?.click()
+      await vi.waitFor(() =>
+        expect(node.textContent).toContain(`Revision ${revision}`),
+      )
+      toggle()?.click()
+      await waitForCollapsed()
+      // Check re-expansion both with and without a missed notification.
+      if (revision === 1) await invalidate()
+      expect(reads).toBe(revision)
+    }
+    node
+      .querySelector<HTMLButtonElement>(
+        "[aria-label='Actions for acme/widgets']",
+      )
+      ?.click()
+    await vi.waitFor(() =>
+      expect(node.querySelector("[role=menuitem]")?.textContent).toBe(
+        "Settings",
+      ),
+    )
+    node.querySelector<HTMLButtonElement>("[role=menuitem]")?.click()
+    await vi.waitFor(() =>
+      expect(node.querySelector("dialog")?.open).toBe(true),
+    )
+    await vi.waitFor(() => {
+      expect(client.getQueryData(["agentBackends"])).toEqual([])
+      expect(client.isFetching()).toBe(0)
+    })
+    await vi.waitFor(() =>
+      expect(node.querySelector("dialog")?.textContent).toContain(
+        "2 unfinished Work Items",
+      ),
+    )
+    expect(
+      node.querySelector<HTMLSelectElement>("[name=selectedAgentBackend]")
+        ?.disabled,
+    ).toBe(true)
+    expect(reads).toBe(3)
+  } finally {
+    root.unmount()
+    vi.unstubAllGlobals()
+    client.clear()
+    writeCardCollapsed(key, false)
+  }
+})

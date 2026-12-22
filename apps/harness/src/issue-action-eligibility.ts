@@ -5,8 +5,6 @@ import {
   evaluateUnfinishedWorkItem,
 } from "@ready-for-agent/lifecycle-model"
 
-export type GraphqlWorkItemState = Uppercase<WorkItemState>
-
 type IssueActionShape = {
   readonly state: "OPEN" | "CLOSED"
   readonly hasChildren: boolean
@@ -15,7 +13,7 @@ type IssueActionShape = {
 
 type WorkItemActionShape = {
   readonly id: string
-  readonly state: GraphqlWorkItemState
+  readonly state: Uppercase<WorkItemState>
   readonly canRetry: boolean
 }
 
@@ -28,12 +26,12 @@ const toPredicateWorkItem = (workItem: WorkItemActionShape) => ({
 export const issueActionEligibility = (input: {
   readonly issue: IssueActionShape
   readonly workItems: readonly WorkItemActionShape[]
-  readonly workItemsLoading: boolean
+  readonly startPending: boolean
 }): {
   readonly canImplement: boolean
   readonly canQueue: boolean
 } => {
-  if (input.workItemsLoading) {
+  if (input.startPending) {
     return { canImplement: false, canQueue: false }
   }
 

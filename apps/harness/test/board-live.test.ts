@@ -11,7 +11,7 @@ import {
   issuesQuery,
   kanbanStatusQuery,
   configQuery as reposConfig,
-  workItemsQuery,
+  repositoryIssueCardsQuery,
 } from "../src/home-page-content.js"
 import { followRepositoryIssuesLive } from "../src/refresh-issues-live.js"
 import { followRepositoryWorkItemsLive } from "../src/refresh-work-items-live.js"
@@ -31,7 +31,7 @@ test("live reads pass a 10-second deadline to fetch", async () => {
       committedPullRequestsCountQuery("2026-01-01", "2026-01-02"),
       repositoriesQuery,
       issuesQuery("a"),
-      workItemsQuery("a"),
+      repositoryIssueCardsQuery("a"),
       completedWorkItemsHistoryQuery(1),
       kanbanStatusQuery(null),
     ]) {
@@ -99,7 +99,7 @@ test("Issue and Work Item bursts share a follow-up for the board and active list
   const slow = Promise.withResolvers<string>()
   const observers = [
     kanbanStatusQuery(null).queryKey,
-    ["work-items", "a"],
+    repositoryIssueCardsQuery("a").queryKey,
     ["issues", "a"],
     ["repositories"],
   ].map((queryKey) => {

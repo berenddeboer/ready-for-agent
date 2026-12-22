@@ -93,6 +93,10 @@ type Query {
   workItem(workItemId: ID!): WorkItem!
   issues(repositoryId: ID!): [Issue!]!
   """
+  Relevant Issues and their unfinished and latest attempts for Repos.
+  """
+  repositoryIssueCards(repositoryId: ID!): RepositoryIssueCards!
+  """
   Work Items for a repository (or one issue when nativeId is set).
   Omit listKind/limit for the full list (backward-compatible default).
   listKind WORKING: unfinished Work Items (including retryable failed or
@@ -1184,6 +1188,15 @@ type RepositoryCredential {
 enum IssueState {
   OPEN
   CLOSED
+}
+
+type RepositoryIssueCards {
+  issues: [Issue!]!
+  """
+  Unfinished attempts and the latest attempt for each represented Issue row,
+  oldest first. Parent groups use their children's attempts.
+  """
+  workItems: [WorkItem!]!
 }
 
 type Issue {
