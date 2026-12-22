@@ -132,6 +132,28 @@ export function SessionUsageDialog({
     session.isSuccess && session.fetchStatus === "idle" ? session.data : null
   const displaySessionId = currentSession?.id ?? sessionId
   const sessionUrl = currentSession?.openCodeSessionUrl
+  // The bridge can connect after a short turn. Only refresh the live URL;
+  // reading usage again would scan every transcript, including subagents.
+  const claudeId =
+    currentSession?.backend.id === "claude" ? currentSession.id : null
+  const claudeLink = useQuery({
+    queryKey: ["claudeSessionUrl", workItemId, claudeId],
+    enabled: enabled && !!claudeId,
+    queryFn: async () => {
+      if (!workItemId || !claudeId) return null
+      const result = await graphql.query({
+        claudeSessionUrl: { __args: { workItemId, sessionId: claudeId } },
+      })
+      return result.claudeSessionUrl
+    },
+    staleTime: 0,
+    refetchInterval: 5000,
+    retry: false,
+  })
+  const claudeUrl =
+    claudeId && claudeLink.isSuccess && claudeLink.isFetchedAfterMount
+      ? claudeLink.data
+      : null
   const openAction = sessionOpenAction({
     canOpenInOpenCode: sessionUrl != null,
     sessionId: displaySessionId,
@@ -339,9 +361,20 @@ export function SessionUsageDialog({
         className={cx(
           ui.dialogFooter,
           ui.dialogFooterCompact,
-          (showTailAction || showOpenInOpenCode) && "justify-between",
+          (showTailAction || showOpenInOpenCode || claudeUrl) &&
+            "justify-between",
         )}
       >
+        {claudeUrl && (
+          <a
+            href={claudeUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={ui.plateMini}
+          >
+            Open in Claude
+          </a>
+        )}
         {showOpenInOpenCode && sessionUrl && workItemId !== null ? (
           <OpenCodeSessionActions
             sessionUrl={sessionUrl}

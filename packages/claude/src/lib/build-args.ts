@@ -28,10 +28,24 @@ export const shouldUsePromptStdin = (input: {
   readonly command?: string
 }): boolean => exceedsPromptArgvLimit(buildPromptBody(input))
 
+/** Both transports pin the exact Session, model and optional effort on every turn. */
+export const claudeSessionArgs = (input: {
+  readonly model: string
+  readonly thinkingLevel: string | null
+  readonly sessionId: string | undefined
+  readonly resume: boolean
+}): string[] => {
+  const args = ["--dangerously-skip-permissions", "--model", input.model]
+  if (input.thinkingLevel !== null) args.push("--effort", input.thinkingLevel)
+  if (input.sessionId !== undefined)
+    args.push(input.resume ? "--resume" : "--session-id", input.sessionId)
+  return args
+}
+
 /**
  * Build headless Claude Code argv for a new or resumed Agent Turn.
  *
- * Every harness launch uses print mode (`-p`), machine-readable
+ * The headless implementation uses print mode (`-p`), machine-readable
  * `--output-format stream-json` with `--verbose` (required for terminal
  * `result` events), and unattended `--dangerously-skip-permissions`. Model and
  * optional effort are restated on every turn so mid-Session switches work.
@@ -64,20 +78,13 @@ export const buildRunArgs = (input: {
     "stream-json",
     // Terminal `result` events require verbose with stream-json.
     "--verbose",
-    "--dangerously-skip-permissions",
-    "--model",
-    input.model,
+    ...claudeSessionArgs({
+      model: input.model,
+      thinkingLevel: input.thinkingLevel,
+      sessionId: input.resumeSessionId ?? input.sessionId,
+      resume: input.resumeSessionId !== undefined,
+    }),
   ]
-
-  if (input.thinkingLevel !== null) {
-    args.push("--effort", input.thinkingLevel)
-  }
-
-  if (input.resumeSessionId !== undefined) {
-    args.push("--resume", input.resumeSessionId)
-  } else if (input.sessionId !== undefined) {
-    args.push("--session-id", input.sessionId)
-  }
 
   if (!shouldUsePromptStdin(input)) {
     // Isolate the prompt after `--` so bodies that start with `-`/`--` are not

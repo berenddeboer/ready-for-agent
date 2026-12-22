@@ -801,6 +801,7 @@ export const createGraphqlApi = <R>(
     readonly resolveOpenCodeSessionUrl?: (input: {
       readonly sessionId: string
     }) => Promise<string | null>
+    readonly resolveClaudeSessionUrl?: (sessionId: string) => string | null
     /**
      * Click-time handoff. Mints a single-use pairing grant for the same
      * server the agent uses. Must not be called from list or poll resolvers.
@@ -1785,6 +1786,33 @@ export const createGraphqlApi = <R>(
                   openCodeSessionUrl,
                 }
               }).pipe(Effect.withSpan("graphql-api.session")),
+              context,
+            ),
+          claudeSessionUrl: async (
+            _parent: unknown,
+            args: SessionArgs & { sessionId: string },
+            context: GraphqlRequestContext,
+          ) =>
+            runGraphql(
+              Effect.gen(function* () {
+                const lifecycle = yield* WorkItemLifecycle
+                const workItem = yield* lifecycle
+                  .getWorkItem(args.workItemId)
+                  .pipe(
+                    Effect.catchTag("WorkItemNotFoundError", () =>
+                      Effect.succeed(null),
+                    ),
+                  )
+                if (
+                  workItem?.agentBackend !== AGENT_BACKEND_IDS.claude ||
+                  !workItem.sessionId ||
+                  workItem.sessionId !== args.sessionId
+                )
+                  return null
+                return (
+                  options.resolveClaudeSessionUrl?.(workItem.sessionId) ?? null
+                )
+              }).pipe(Effect.withSpan("graphql-api.claudeSessionUrl")),
               context,
             ),
           agentTurnTail: async (

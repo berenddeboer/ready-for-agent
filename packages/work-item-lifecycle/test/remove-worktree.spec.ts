@@ -618,6 +618,58 @@ describe("removeWorktree", () => {
     }
   })
 
+  it("keeps the checkout until its interactive writer is released", async () => {
+    const root = await mkdtemp(join(tmpdir(), "rfa-busy-worktree-"))
+    try {
+      const bare = await initBareRepository(root)
+      await run(
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const repository = yield* db.addRepository({
+            forge: "github",
+            forgeHost: "github.com",
+            projectPath: "acme/widgets",
+            localPath: bare,
+            isBare: true,
+          })
+          const context = baseContext({
+            workItemId: makeWorkItemId(),
+            repositoryId: repository.id,
+          })
+          const created = yield* createWorktree(context)
+          const checkout = { ...context, ...created }
+          const fs = yield* FileSystem.FileSystem
+          const paths: string[] = []
+          const blocking = {
+            ...localCheckoutExecution,
+            beforeRemove: (cwd: string) =>
+              Effect.sync(() => {
+                paths.push(cwd)
+              }).pipe(
+                Effect.andThen(Effect.fail(new Error("Writer still active"))),
+              ),
+          }
+          for (const cleanup of [
+            removeWorktree(checkout),
+            localCleanup(checkout),
+          ]) {
+            const error = yield* cleanup.pipe(
+              Effect.provideService(CheckoutExecution, blocking),
+              Effect.flip,
+            )
+            expect(error._tag).toBe("WorktreeConflictError")
+            expect(yield* fs.exists(created.worktreePath)).toBe(true)
+          }
+          expect(paths).toEqual([created.worktreePath, created.worktreePath])
+          yield* localCleanup(checkout)
+          expect(yield* fs.exists(created.worktreePath)).toBe(false)
+        }),
+      )
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it("reports a missing bare repository and preserves the checkout for retry", async () => {
     const root = await mkdtemp(join(tmpdir(), "rfa-missing-bare-"))
     try {

@@ -1,6 +1,5 @@
 import { Effect, Layer } from "effect"
 import {
-  AGENT_BACKEND_IDS,
   type SessionTelemetry,
   SessionTelemetryProvider,
 } from "@ready-for-agent/agent-backend"
@@ -10,11 +9,7 @@ import {
   ClaudeSessionStoreLive,
   type ClaudeSessionStoreOptions,
 } from "./session-store.js"
-
-const CLAUDE_BACKEND = {
-  id: AGENT_BACKEND_IDS.claude,
-  label: "Claude Code",
-} as const
+import { CLAUDE_BACKEND } from "./types.js"
 
 const toSessionTelemetry = (session: ClaudeSession): SessionTelemetry => ({
   id: session.id,

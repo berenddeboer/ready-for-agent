@@ -24,10 +24,12 @@ export const makeClaudeEnvironment = (
 ): Record<string, string> => {
   const environment =
     options.environment ?? (process.env as Record<string, string | undefined>)
-  return {
-    ...sanitizeInheritedEnvironment(environment, {
-      stripForgeTokens: false,
-    }),
-    DISABLE_AUTOUPDATER: "1",
-  }
+  const child = sanitizeInheritedEnvironment(environment, {
+    stripForgeTokens: false,
+  })
+  // A harness started inside Claude must never publish the parent session
+  // or reuse a different invocation's callback credentials.
+  delete child.CLAUDE_CODE_BRIDGE_SESSION_ID
+  delete child.RFA_CLAUDE_HOOK_TOKEN
+  return { ...child, DISABLE_AUTOUPDATER: "1" }
 }

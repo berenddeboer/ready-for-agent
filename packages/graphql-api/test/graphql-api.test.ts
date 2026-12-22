@@ -14234,6 +14234,53 @@ describe("GraphQL API", () => {
     })
   })
 
+  test("Claude browser links follow only the captured Claude session and disappear on disconnect", async () => {
+    let connected = true
+    const requested: string[] = []
+    let agentBackend: "claude" | "opencode" = "claude"
+    runtime = makeRuntime(
+      {},
+      {},
+      {},
+      {
+        getWorkItem: () =>
+          Effect.succeed({
+            ...workItem,
+            agentBackend,
+            sessionId: "claude-local-id",
+          }),
+      },
+    )
+    const api = createGraphqlApi(runtime, {
+      resolveClaudeSessionUrl: (id) => {
+        requested.push(id)
+        return connected ? "https://claude.ai/code/session_test" : null
+      },
+    })
+    const query = async (sessionId = "claude-local-id") => {
+      const response = await api.fetch(
+        graphqlRequest({
+          query: `query Link($workItemId: ID!, $sessionId: String!) {
+            claudeSessionUrl(workItemId: $workItemId, sessionId: $sessionId)
+          }`,
+          variables: { workItemId: workItem.id, sessionId },
+        }),
+      )
+      return response.json()
+    }
+    const missing = { data: { claudeSessionUrl: null } }
+    expect(await query()).toEqual({
+      data: { claudeSessionUrl: "https://claude.ai/code/session_test" },
+    })
+    expect(await query("obsolete-session")).toEqual(missing)
+    connected = false
+    expect(await query()).toEqual(missing)
+    agentBackend = "opencode"
+    connected = true
+    expect(await query()).toEqual(missing)
+    expect(requested).toEqual(["claude-local-id", "claude-local-id"])
+  })
+
   test("session reports Open in OpenCode only for a resolvable OpenCode session", async () => {
     const requested: string[] = []
     let paired = false

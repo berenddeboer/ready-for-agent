@@ -21,6 +21,8 @@ export interface CheckoutExecutionShape {
   ) => string
   readonly runWithSecrets: typeof runOwnedWithSecrets
   readonly spawn: typeof spawnOwned
+  /** Revoke any interactive writer before Reset or local cleanup removes the checkout. */
+  readonly beforeRemove?: (cwd: string) => Effect.Effect<void, Error>
   /** The checkout runs elsewhere, so its work takes no local capacity. */
   readonly remote?: boolean
 }

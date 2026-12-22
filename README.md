@@ -614,6 +614,34 @@ repository; GitHub still hosts the code and pull requests.
 Yes, since we use Claude Code directly instead of the API, this is
 permissible usage.
 
+To follow a Claude Code session in your browser, sign in with a Claude.ai
+account and enable [Remote Control at startup](https://code.claude.com/docs/en/remote-control)
+in Claude Code (`"remoteControlAtStartup": true` in your user settings).
+Open Claude Code in the checkout first to review any trust or permission
+prompts. In Ready for Agent, open **Session usage** and choose **Open in
+Claude** when the connection is ready. Messages you send there become
+part of the same conversation. The session runs with the same unattended
+tool permissions as automated turns.
+
+Ready for Agent keeps Claude available for 15 minutes of inactivity after
+a reply. Automated turns wait for Claude to finish all Stop hooks. A new
+turn reconnects to the same session, so the link may disappear briefly.
+If a browser prompt is active, finish it before retrying automation. Starting
+a different session in the same checkout closes the idle session. Reset
+and worktree cleanup also disconnect it. If a browser turn never returns
+to idle, the harness disconnects after 30 minutes without hook activity.
+
+The harness uses temporary HTTP hooks on localhost and leaves your hook
+configuration untouched. It checks Claude’s local session status to confirm
+completion and show the current link. If a prompt cannot be confirmed, the
+turn fails without resending it.
+
+Interactive turns require Claude Code 2.1.335 or later on Linux with HTTP
+hooks enabled. If an HTTP hook allowlist excludes the local callback, the
+harness uses headless Claude Code. It also uses headless mode with Remote
+Control off, older versions, API keys, Amazon Bedrock, or prompts over 64 KiB.
+**Show tail** is available in either mode.
+
 4. Can I run Claude Code through Amazon Bedrock?
 
 Yes. See

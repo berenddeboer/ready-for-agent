@@ -1,8 +1,10 @@
 import type { Duration, Effect } from "effect"
 import {
+  AGENT_BACKEND_IDS,
   type AgentModel,
   CLAUDE_BEDROCK_CREDENTIAL_REMEDIATION,
   CLAUDE_FIRST_PARTY_AUTH_REMEDIATION,
+  type ContinueTurnInput,
 } from "@ready-for-agent/agent-backend"
 
 /**
@@ -24,7 +26,21 @@ export type ClaudeDiscoverBedrockModels = (input: {
   readonly timeout?: Duration.Input
 }) => Effect.Effect<ClaudeBedrockDiscoveryResult>
 
+export const CLAUDE_BACKEND = {
+  id: AGENT_BACKEND_IDS.claude,
+  label: "Claude Code",
+} as const
+
+export interface ClaudeTurn extends ContinueTurnInput {
+  readonly resume: boolean
+  readonly timeout: Duration.Input
+  readonly binary: string
+  readonly environment: Record<string, string>
+}
+
 export interface ClaudeLayerOptions {
+  /** Owned by the application, across backend inspections and reloads. */
+  readonly remoteControl?: import("./remote-control.js").ClaudeRemoteControl
   readonly binary?: string
   readonly defaultTimeout?: Duration.Input
   /**

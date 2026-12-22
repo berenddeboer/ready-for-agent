@@ -14,6 +14,8 @@ describe("makeClaudeEnvironment", () => {
         ANTHROPIC_API_KEY: "sk-ant-test",
         SQLITE_DATABASE_PATH: "/tmp/ready-for-agent.db",
         KEEP: "yes",
+        CLAUDE_CODE_BRIDGE_SESSION_ID: "session_parent",
+        RFA_CLAUDE_HOOK_TOKEN: "parent-token",
       },
     })
     expect(env.PATH).toBe("/usr/bin")
@@ -25,6 +27,8 @@ describe("makeClaudeEnvironment", () => {
     expect(env.GITLAB_TOKEN_ACME_WIDGETS).toBe("secret4")
     expect(env.ANTHROPIC_API_KEY).toBe("sk-ant-test")
     expect(env.SQLITE_DATABASE_PATH).toBeUndefined()
+    expect(env.CLAUDE_CODE_BRIDGE_SESSION_ID).toBeUndefined()
+    expect(env.RFA_CLAUDE_HOOK_TOKEN).toBeUndefined()
   })
 
   it("preserves Bedrock enablement and standard AWS credential chain env vars", () => {

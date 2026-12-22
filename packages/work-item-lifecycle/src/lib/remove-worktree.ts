@@ -232,6 +232,18 @@ const removeLocalArtifacts = (
       !needsOwnershipCheck ||
       (yield* branchCheckedOutAt(gitRepository, branchName, worktreePath))
     if (owned) {
+      if (execution.beforeRemove) {
+        yield* execution.beforeRemove(worktreePath).pipe(
+          Effect.mapError(
+            (error) =>
+              new WorktreeConflictError({
+                message: error.message,
+                branchName,
+                worktreePath,
+              }),
+          ),
+        )
+      }
       const listed = yield* worktreeListContains(gitRepository, worktreePath)
       if (listed) {
         const forceRemoveOnce = runGit(gitRepository, [
