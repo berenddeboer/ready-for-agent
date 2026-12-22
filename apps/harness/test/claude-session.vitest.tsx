@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client"
 import { expect, test, vi } from "vitest"
 import { SessionUsageDialog } from "../src/session-usage-dialog.js"
 
-test("Claude offers its live session alongside the tail and drops the link on disconnect", async () => {
+test("Claude replaces the tail with its live session and restores it on disconnect", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -34,6 +34,11 @@ test("Claude offers its live session alongside the tail and drops the link on di
     },
   )
   const link = () => node.querySelector("a")
+  const actions = () =>
+    [
+      ...(node.querySelector("table")?.parentElement?.nextElementSibling
+        ?.children ?? []),
+    ].map((action) => action.textContent)
   try {
     root.render(
       <QueryClientProvider client={client}>
@@ -45,19 +50,20 @@ test("Claude offers its live session alongside the tail and drops the link on di
         />
       </QueryClientProvider>,
     )
-    await vi.waitFor(() => expect(node.textContent).toContain("Show tail"))
+    await vi.waitFor(() => expect(actions()).toEqual(["Show tail", "Close"]))
     expect(link()).toBeNull()
     connected = true
     await vi.advanceTimersByTimeAsync(5000)
-    await vi.waitFor(() => expect(link()?.textContent).toBe("Open in Claude"))
+    await vi.waitFor(() =>
+      expect(actions()).toEqual(["Open in Claude", "Close"]),
+    )
     expect(link()?.href).toBe(url)
     expect(link()?.target).toBe("_blank")
     expect(link()?.rel).toContain("noopener")
-    expect(node.textContent).toContain("Show tail")
     connected = false
     await vi.advanceTimersByTimeAsync(5000)
-    await vi.waitFor(() => expect(link()).toBeNull())
-    expect(node.textContent).toContain("Show tail")
+    await vi.waitFor(() => expect(actions()).toEqual(["Show tail", "Close"]))
+    expect(link()).toBeNull()
     expect(usageReads).toBe(1)
   } finally {
     root.unmount()
