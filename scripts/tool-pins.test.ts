@@ -57,6 +57,13 @@ describe("contributor environment pins", () => {
     expect(miseToml).not.toContain("[bootstrap.packages]")
   })
 
+  it("uses the mise.toml Bun pin in the MicroVM worker image", () => {
+    const bunVersion = quotedAssignment(miseToml, "bun")
+    expect(readWorkspace("scripts/microvm/Dockerfile")).toContain(
+      `github.com/oven-sh/bun/releases/download/bun-v${bunVersion}/`,
+    )
+  })
+
   it("keeps the hk pin aligned with the hk.pkl package URL", () => {
     const hkVersion = quotedAssignment(miseToml, "hk")
     expect(hkVersion).toBeDefined()

@@ -12,9 +12,9 @@
   "workspaces": {
     ".": {
       "entry": [
-        "scripts/tool-pins.test.ts",
-        "scripts/opencode-contract-ci.test.ts",
-        "scripts/opencode-contract-gate.test.ts",
+        "scripts/*.test.ts",
+        "scripts/provision-aws.ts",
+        "scripts/microvm/aws.fixture.ts",
         "scripts/run-opencode-cli-contract.ts"
       ],
       "project": ["scripts/**/*.{ts,mjs}"]

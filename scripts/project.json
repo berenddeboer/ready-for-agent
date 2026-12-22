@@ -9,7 +9,7 @@
       "executor": "nx:run-commands",
       "options": {
         "commands": [
-          "bun test tool-pins.test.ts fix-bun-typescript-for-nx.test.ts commitlint-policy.test.ts opencode-contract-gate.test.ts opencode-contract-ci.test.ts",
+          "bun test tool-pins.test.ts fix-bun-typescript-for-nx.test.ts commitlint-policy.test.ts opencode-contract-gate.test.ts opencode-contract-ci.test.ts provision-aws.test.ts",
           "node --test ../.opencode/tests/*.test.mjs"
         ],
         "cwd": "{projectRoot}"
@@ -23,6 +23,10 @@
         "{workspaceRoot}/.opencode/plugin/**/*.js",
         "{workspaceRoot}/.opencode/tests/**/*.test.mjs",
         "{projectRoot}/tool-pins.test.ts",
+        "{projectRoot}/provision-aws*.ts",
+        "{projectRoot}/microvm/**/*",
+        "{workspaceRoot}/packages/opencode/src/lib/machine-*.ts",
+        "{workspaceRoot}/bun.lock",
         "{projectRoot}/run-pinned-usage.sh",
         "{projectRoot}/fix-bun-typescript-for-nx.mjs",
         "{projectRoot}/fix-bun-typescript-for-nx.test.ts",

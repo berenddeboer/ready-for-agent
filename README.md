@@ -273,6 +273,11 @@ verify before a commit or PR exists.
 
 ## Configuration
 
+### AWS Lambda MicroVM setup
+
+Administrators can [provision and verify the reusable worker image](docs/aws-microvm.md)
+with a dedicated AWS profile. Ordinary jobs can use a less privileged profile.
+
 ### Stop opening a browser window
 
 Disable opening a browser window with:
