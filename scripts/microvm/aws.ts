@@ -78,6 +78,12 @@ export function awsCli(profile: string, region: string) {
       : action === "deploy"
         ? "Check the administrative profile's permissions. For validation failures, use cloudformation list-change-sets, then describe-events --change-set-name <change-set-arn>."
         : "Check AWS CLI v2, profile sign-in, region and the setup instructions."
-    throw new Error(`aws ${service} ${action} failed${detail}. ${hint}`)
+    const events =
+      action === "deploy"
+        ? " If execution started, inspect the CloudFormation stack events."
+        : ""
+    throw new Error(
+      `aws ${service} ${action} failed${detail}. ${hint}${events}`,
+    )
   }
 }

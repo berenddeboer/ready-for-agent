@@ -16,6 +16,7 @@ let dir: string
 const read = (file: string) => readFileSync(join(dir, file), "utf8")
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "rfa-aws-test-"))
+  writeFileSync(join(dir, "calls"), "")
   const fake = join(import.meta.dir, "microvm/aws.fixture.ts")
   writeFileSync(
     join(dir, "aws"),
@@ -60,6 +61,7 @@ function run(env = {}, args: string[] = [], profile = "build admin") {
   const calls = log
     .trim()
     .split("\n")
+    .filter(Boolean)
     .map((line) => {
       const argv: string[] = JSON.parse(line)
       expect(argv).toContain(`--profile=${profile}`)
@@ -179,10 +181,25 @@ test("passes a profile beginning with a hyphen as a single AWS option", () => {
   expect(JSON.parse(result.stdout).profile).toBe("-build-admin")
 })
 
+test.each(["not-a-number", "3072"])(
+  "rejects --memory-mib %s with the supported sizes before calling AWS",
+  (value) => {
+    const result = run({}, ["--memory-mib", value])
+    expect(result.status).toBe(1)
+    expect(result.stdout).toBe("")
+    expect(result.stderr).toContain(
+      "--memory-mib must be one of 512, 1024, 2048, 4096, 8192",
+    )
+    expect(result.calls).toBe("")
+  },
+)
+
 test("refuses the wrong account before provisioning", () => {
   const result = run({}, ["--account", "999999999999"])
   expect(result.status).toBe(1)
   expect(result.stderr).toContain("no changes")
+  expect(result.stderr).not.toContain("stack events")
+  expect(result.calls).toContain("sts get-caller-identity")
   expect(result.calls.trim().split("\n")).toHaveLength(1)
 })
 
@@ -191,6 +208,8 @@ test("reports an upload denial without deploying an image", () => {
   expect(result.status).toBe(1)
   expect(result.stdout).toBe("")
   expect(result.stderr).toContain("put-object failed (AccessDeniedException)")
+  expect(result.stderr).toContain("Uploading worker package")
+  expect(result.stderr).not.toContain("stack events")
   expect(result.stderr).toContain("administrative profile")
   expect(read("changes")).toBe(`${supportName}\n`)
 })
@@ -205,6 +224,7 @@ test.each(["cloudformation:CreateChangeSet", "cloudformation:TagResource"])(
     expect(denied.status).toBe(1)
     expect(denied.stdout).toBe("")
     expect(denied.stderr).toContain("AccessDenied")
+    expect(denied.stderr).toContain(`Deploying support stack ${supportName}`)
     expect(denied.stderr).toContain(permission)
     expect(denied.stderr).not.toContain("arn:aws:")
     expect(denied.calls).not.toContain("put-object")
@@ -248,7 +268,7 @@ test("a failed image create requires cleanup before a successful retry", () => {
   const failed = run({ FAIL_STACK: imageName })
   expect(failed.status).toBe(1)
   expect(failed.stdout).toBe("")
-  expect(failed.stderr).toContain(imageName)
+  expect(failed.stderr).toContain(`Deploying image stack ${imageName}`)
   expect(failed.stderr).toContain("stack events")
   expect(failed.stderr).toContain("/ready-for-agent/microvm-build")
   expect(failed.stderr).toContain("cleanup")

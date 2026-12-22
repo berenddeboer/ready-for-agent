@@ -6,8 +6,9 @@ import { parseArgs } from "node:util"
 import { workerArchive } from "./microvm/archive"
 import { awsCli, rows, text } from "./microvm/aws"
 
+const memorySizes = [512, 1024, 2048, 4096, 8192]
 const usage = `bun scripts/provision-aws.ts --profile NAME --account 123456789012 [--region ap-southeast-2]
-  [--architecture ARM_64|X86_64] [--memory-mib 512|1024|2048|4096|8192]
+  [--architecture ARM_64|X86_64] [--memory-mib ${memorySizes.join("|")}]
 bun scripts/provision-aws.ts --verify-local [--architecture ARM_64|X86_64]`
 
 const supportStack = "ready-for-agent-microvm-build"
@@ -44,7 +45,6 @@ function ownsPendingChanges(aws: Aws, name: string, stackId: string) {
 function deploy(aws: Aws, name: string, template: string, ...args: string[]) {
   const describe = () =>
     aws("cloudformation", "describe-stacks", "--stack-name", name)
-  process.stderr.write(`Deploying CloudFormation stack ${name}\n`)
   const existing = describe()
   if (!existing.missing) {
     const stack = rows(existing.Stacks)[0]
@@ -121,6 +121,7 @@ async function setup(
   memoryMiB: number,
   dir: string,
 ) {
+  process.stderr.write(`Deploying support stack ${supportStack}\n`)
   const support = deploy(
     aws,
     supportStack,
@@ -132,14 +133,16 @@ async function setup(
   const buildRoleArn = support.output("BuildRoleArn")
   const logGroup = support.output("LogGroup")
   const baseImageArn = `arn:aws:lambda:${region}:aws:microvm-image:al2023-1`
+  process.stderr.write(`Selecting a base image for ${architecture}\n`)
   const baseImageVersion = managedVersion(aws, baseImageArn, architecture)
 
+  process.stderr.write("Packaging the Machine worker\n")
   const zip = await (await workerArchive()).bytes()
   const key = `worker/${Bun.SHA256.hash(zip, "hex")}.zip`
   const artifact = `s3://${bucket}/${key}`
   const file = join(dir, "worker.zip")
   await Bun.write(file, zip)
-  process.stderr.write(`Worker package ${artifact}; build logs ${logGroup}\n`)
+  process.stderr.write(`Uploading worker package to ${artifact}\n`)
   aws(
     "s3api",
     "put-object",
@@ -154,6 +157,9 @@ async function setup(
   )
 
   const imageStack = `ready-for-agent-${architecture.toLowerCase().replace("_", "-")}-${memoryMiB}`
+  process.stderr.write(
+    `Deploying image stack ${imageStack}; build logs ${logGroup}\n`,
+  )
   const image = deploy(
     aws,
     imageStack,
@@ -198,11 +204,9 @@ async function main() {
   if (values.help) return process.stdout.write(`${usage}\n`)
   const { account, profile, region, architecture } = values
   const memoryMiB = Number(values["memory-mib"])
-  if (
-    !["ARM_64", "X86_64"].includes(architecture) ||
-    ![512, 1024, 2048, 4096, 8192].includes(memoryMiB)
-  )
-    throw new Error(usage)
+  if (!["ARM_64", "X86_64"].includes(architecture)) throw new Error(usage)
+  if (!memorySizes.includes(memoryMiB))
+    throw new Error(`--memory-mib must be one of ${memorySizes.join(", ")}.`)
   const dir = mkdtempSync(join(tmpdir(), "rfa-worker-"))
   try {
     if (values["verify-local"]) {
@@ -246,7 +250,7 @@ async function main() {
       )
     } catch (error) {
       process.stderr.write(
-        `If deployment started, inspect the CloudFormation stack events and /ready-for-agent/microvm-build log group. See docs/aws-microvm.md for permissions, retries and cleanup.\n`,
+        "See docs/aws-microvm.md for permissions, retries and cleanup.\n",
       )
       throw error
     }

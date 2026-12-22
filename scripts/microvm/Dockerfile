@@ -22,7 +22,7 @@ RUN set -eu; \
 COPY machine-worker.js photon_rs_bg.wasm /opt/ready-for-agent/
 ENV HOME=/root
 WORKDIR /root
-# Check the actual entry point with no invitation before taking the snapshot.
+# The missing-invitation error comes from packages/opencode/src/lib/machine-worker.ts.
 RUN set -eu; git --version; mise --version; bun --version; \
     if output=$(bun /opt/ready-for-agent/machine-worker.js </dev/null 2>&1); then exit 1; fi; \
     echo "$output" | grep -F "error: Unpaired worker home."; \

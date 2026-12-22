@@ -103,7 +103,9 @@ action named in the error. If AWS rejects `CreateChangeSet` before creating
 a change set, there are no CloudFormation events for that attempt. Check the
 change-set and tagging permissions above, then retry setup.
 
-Use the profile, region and **last stack name** printed by setup. For example:
+The last progress line identifies the setup step. If the worker upload
+failed, check `s3:PutObject` on the reported key and the bucket owner.
+For a stack failure, use the profile, region and stack name printed by setup:
 
 ```sh
 stack=ready-for-agent-arm-64-4096
@@ -174,6 +176,23 @@ support resources and artifacts when retrying an image build.
 For an abandoned placeholder or failed initial creation, use the verified
 `StackId` ARN with the deletion commands below. Setup never deletes stacks
 on its own.
+
+### Manage storage costs
+
+The regional support stack shares one log group across image sizes and
+architectures. Reruns reuse it. Build logs do not expire automatically.
+If you need a retention limit, set `RetentionInDays` on `BuildLogs` in the
+support template according to your log policy before deploying. Shortening
+retention also affects existing logs. The administrator needs
+`logs:PutRetentionPolicy` to set the limit and `logs:DeleteRetentionPolicy`
+to remove it.
+
+Each distinct worker ZIP adds one S3 object. To prune old ZIPs, check the
+`ArtifactUri` parameter of **every** image stack in the region and keep
+those objects. Also keep ZIPs needed by pending changes, retries or rollbacks.
+With `s3:ListBucket` and `s3:DeleteObject`, delete only individual objects
+under `worker/` that you have confirmed are unused. Age alone does not
+identify unused packages.
 
 ### Remove resources
 
