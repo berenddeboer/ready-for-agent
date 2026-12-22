@@ -16,13 +16,14 @@ import {
 import { KeymaxxerService } from "@ready-for-agent/keymaxxer-service"
 import { ambientGitLabLayer } from "./ambient-gitlab-layer.js"
 import {
+  type ForgeHelperInvocation,
   SerializedMergePullRequestResult,
   SerializedPrStatusCheckDiagnostics,
   SerializedPullRequestLifecycleStatus,
   encodeArgument,
-  encodedRepositoryArguments,
   makeRequestError,
   parseSerializedIssues,
+  prepareForgeHelper,
 } from "./forge-helper-schemas.js"
 import { keymaxxerCiGateAndPrCheckOperations } from "./keymaxxer-ci-pr-check-operations.js"
 
@@ -89,21 +90,15 @@ const decodePositiveInt = (
   return Effect.succeed(number)
 }
 
-/**
- * Decode a non-negative integer from helper stdout.
- *
- * Intentional forge difference vs GitHub: empty stdout is accepted as `0`
- * (`Number("") === 0`). GitHub's sibling rejects empty body so a blank exit-0
- * count cannot be success-cached as zero. Do not "align" these without a
- * product decision and test updates on both layers.
- */
+/** Only an explicit count can replace the last successful observation. */
 const decodeNonNegativeInt = (
   stdout: string,
   repository: GitLabRepository,
   describe: string,
 ): Effect.Effect<number, GitLabRequestError> => {
-  const count = Number(stdout.trim())
-  if (!Number.isSafeInteger(count) || count < 0) {
+  const trimmed = stdout.trim()
+  const count = Number(trimmed)
+  if (trimmed === "" || !Number.isSafeInteger(count) || count < 0) {
     return Effect.fail(requestError(repository, describe, stdout))
   }
   return Effect.succeed(count)
@@ -235,29 +230,22 @@ export const keymaxxerGitLabLayer = (options: {
           ),
       )
 
-      const runGitLabCommand = Effect.fn("KeymaxxerGitLab.runCommand")(
-        (tokenName: string, command: string) =>
-          keymaxxer.runWithSecrets({
-            // Alias the named vault secret as GITLAB_TOKEN for GitLabServiceLive.
-            command: `GITLAB_TOKEN="$${tokenName}" ${command}`,
-            cwd: options.workspaceRoot,
-            secrets: [tokenName],
-            timeoutMs: 60_000,
-          }),
-      )
-
       const runGitLabBin = Effect.fn("KeymaxxerGitLab.runHelper")(
         (
           tokenName: string,
           operation: GitLabHelperOperation,
-          args: readonly string[],
-        ) =>
-          runGitLabCommand(
-            tokenName,
-            formatGitLabHelperShellCommand(
-              resolveGitLabHelperChildSpawn({ operation, args }),
-            ),
-          ),
+          { args, ...timing }: ForgeHelperInvocation,
+        ) => {
+          const command = formatGitLabHelperShellCommand(
+            resolveGitLabHelperChildSpawn({ operation, args }),
+          )
+          return keymaxxer.runWithSecrets({
+            command: `GITLAB_TOKEN="$${tokenName}" ${command}`,
+            cwd: options.workspaceRoot,
+            secrets: [tokenName],
+            ...timing,
+          })
+        },
       )
 
       /**
@@ -270,6 +258,7 @@ export const keymaxxerGitLabLayer = (options: {
         readonly operation: GitLabHelperOperation
         readonly repository: GitLabRepository
         readonly tokenName: string
+        readonly refreshDeadlineMs?: number
         readonly describe: string
         readonly args?: readonly string[]
         readonly decode: (
@@ -277,15 +266,14 @@ export const keymaxxerGitLabLayer = (options: {
         ) => Effect.Effect<A, GitLabServiceError>
       }): Effect.Effect<A, GitLabServiceError> =>
         Effect.gen(function* () {
-          const [forge, forgeHost, projectPath] = encodedRepositoryArguments(
-            input.repository,
+          const invocation = yield* prepareForgeHelper(input)
+          if (invocation === null)
+            return yield* requestError(input.repository, input.describe)
+          const result = yield* runGitLabBin(
+            input.tokenName,
+            input.operation,
+            invocation,
           )
-          const result = yield* runGitLabBin(input.tokenName, input.operation, [
-            forge,
-            forgeHost,
-            projectPath,
-            ...(input.args ?? []),
-          ])
           if (result.exitCode === 2) {
             return yield* repositoryUnavailable(input.repository)
           }
@@ -560,12 +548,13 @@ export const keymaxxerGitLabLayer = (options: {
         ),
         countOpenNonDraftPullRequests: Effect.fn(
           "KeymaxxerGitLab.countOpenNonDraftPullRequests",
-        )((repository) =>
+        )((repository, options) =>
           withVaultOrAmbient(
             repository,
             (tokenName) =>
               callHelper({
                 operation: "count-open-non-draft-pull-requests",
+                ...options,
                 repository,
                 tokenName,
                 describe: "count open non-draft pull requests",

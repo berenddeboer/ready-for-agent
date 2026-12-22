@@ -91,7 +91,7 @@ const decodePositiveInt = (
 /**
  * Decode a non-negative integer from helper stdout.
  *
- * Matches GitLab: empty stdout is accepted as `0` (`Number("") === 0`).
+ * Empty stdout is accepted as `0` (`Number("") === 0`).
  */
 const decodeNonNegativeInt = (
   stdout: string,

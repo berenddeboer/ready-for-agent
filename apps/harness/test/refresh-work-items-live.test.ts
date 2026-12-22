@@ -1,5 +1,4 @@
 import { QueryClient, QueryObserver } from "@tanstack/react-query"
-import { countQueryKey } from "../src/refresh-open-pull-request-count-live.js"
 import {
   committedPullRequestsCountQueryKeyPrefix,
   completedWorkItemsHistoryQueryKeyPrefix,
@@ -370,103 +369,6 @@ describe("Repository Work Item live-query coordination", () => {
     await live
     stopObserving()
   })
-
-  test.each([
-    ["github", "change"],
-    ["github", "reconnect"],
-    ["github", "visibility"],
-    ["gitlab", "change"],
-    ["gitlab", "reconnect"],
-    ["gitlab", "visibility"],
-  ])(
-    "%s counts share pending reads and catch up after %s",
-    async (forge, trigger) => {
-      const repositoryId = "repo-01JSELECTED000000000000000"
-      const queryClient = new QueryClient({
-        defaultOptions: { queries: { retry: false } },
-      })
-      let openPrCountFetches = 0
-      let workItemsFetches = 0
-      let releaseOpenPrCount: (() => void) | undefined
-      const openPrCountHeld = new Promise<void>((resolve) => {
-        releaseOpenPrCount = resolve
-      })
-      const openPrCountQuery = {
-        queryKey: countQueryKey(forge === "github"),
-        queryFn: async () => {
-          openPrCountFetches += 1
-          if (openPrCountFetches > 1) {
-            await openPrCountHeld
-          }
-          return { [repositoryId]: openPrCountFetches }
-        },
-      }
-      const stopObserving = observeQuery(queryClient, openPrCountQuery)
-      await queryClient.fetchQuery(openPrCountQuery)
-      expect(openPrCountFetches).toBe(1)
-
-      let onChange: ((repositoryId: string) => void | Promise<void>) | undefined
-      const documentRef = Object.assign(new EventTarget(), {
-        visibilityState: "visible" as const,
-      })
-      let reconnect: (() => void | Promise<void>) | undefined
-      let connected: (() => void) | undefined
-      const connectedPromise = new Promise<void>((resolve) => {
-        connected = resolve
-      })
-      const controller = new AbortController()
-      observeQuery(queryClient, {
-        queryKey: ["work-items", repositoryId],
-        queryFn: async () => {
-          workItemsFetches += 1
-          return []
-        },
-      })
-      const live = followRepositoryWorkItemsLive({
-        queryClient,
-        signal: controller.signal,
-        documentRef,
-        stream: async ({ onConnected, onChange: handleChange, signal }) => {
-          reconnect = onConnected
-          onChange = handleChange
-          await onConnected()
-          connected?.()
-          await new Promise<void>((resolve) => {
-            signal.addEventListener("abort", () => resolve(), { once: true })
-          })
-        },
-      })
-
-      await connectedPromise
-      await waitFor(() => openPrCountFetches >= 2)
-      const workItemsAfterConnect = workItemsFetches
-      expect(workItemsAfterConnect).toBeGreaterThan(0)
-
-      // Event path must finish even while open-PR count refresh is held pending.
-      if (trigger === "visibility") {
-        documentRef.dispatchEvent(new Event("visibilitychange"))
-        await waitFor(() => workItemsFetches > workItemsAfterConnect)
-      } else if (trigger === "reconnect") {
-        await reconnect?.()
-      } else {
-        await onChange?.(repositoryId)
-        await onChange?.(repositoryId)
-      }
-      expect(workItemsFetches).toBeGreaterThan(workItemsAfterConnect)
-      expect(openPrCountFetches).toBe(2)
-      releaseOpenPrCount?.()
-      await waitFor(
-        () =>
-          queryClient.getQueryState(openPrCountQuery.queryKey)?.fetchStatus ===
-          "idle",
-      )
-      expect(openPrCountFetches).toBe(forge === "github" ? 2 : 3)
-
-      controller.abort()
-      await live
-      stopObserving()
-    },
-  )
 
   test("an invalidation skips inactive committed pull request counts", async () => {
     const repositoryId = "repo-01JSELECTED000000000000000"

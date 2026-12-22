@@ -21,10 +21,14 @@ export type ToolResult = {
 }
 
 export type KeymaxxerToolClient = {
-  readonly callTool: (input: {
-    readonly arguments: Record<string, unknown>
-    readonly name: string
-  }) => Promise<ToolResult>
+  readonly callTool: (
+    input: {
+      readonly arguments: Record<string, unknown>
+      readonly name: string
+      readonly _meta?: { readonly "ready-for-agent/deadlineMs": number }
+    },
+    signal?: AbortSignal,
+  ) => Promise<ToolResult>
   readonly close: () => Promise<void>
 }
 
@@ -99,10 +103,21 @@ export const makeKeymaxxerClientService = (
     operation: string,
     name: string,
     args: Record<string, unknown>,
+    deadlineMs?: number,
   ) {
     const client = yield* getClient()
     const result = yield* Effect.tryPromise({
-      try: () => client.callTool({ name, arguments: args }),
+      try: (signal) =>
+        deadlineMs === undefined
+          ? client.callTool({ name, arguments: args })
+          : client.callTool(
+              {
+                name,
+                arguments: args,
+                _meta: { "ready-for-agent/deadlineMs": deadlineMs },
+              },
+              signal,
+            ),
       catch: (error) => {
         const detail =
           error instanceof Error
@@ -249,12 +264,17 @@ export const makeKeymaxxerClientService = (
   const runWithSecrets = Effect.fn("KeymaxxerService.runWithSecrets")(
     function* (input: RunWithSecretsInput) {
       const decoded = yield* decodeRunWithSecretsInput(input)
-      const result = yield* callTool("runWithSecrets", "keymaxxer_run", {
-        command: decoded.command,
-        cwd: decoded.cwd,
-        secrets: [...decoded.secrets],
-        timeoutMs: decoded.timeoutMs,
-      })
+      const result = yield* callTool(
+        "runWithSecrets",
+        "keymaxxer_run",
+        {
+          command: decoded.command,
+          cwd: decoded.cwd,
+          secrets: [...decoded.secrets],
+          timeoutMs: decoded.timeoutMs,
+        },
+        decoded.deadlineMs,
+      )
       // Keymaxxer sets isError when exitCode !== 0 while still returning a normal
       // exit_code/stdout/stderr payload. Decode that shape first so non-zero
       // command outcomes are never misclassified as MCP/transport failures.

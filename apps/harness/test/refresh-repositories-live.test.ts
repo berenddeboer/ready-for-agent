@@ -1,6 +1,5 @@
 import { QueryClient, QueryObserver } from "@tanstack/react-query"
 import { githubConnectionQueryKey } from "../src/github-connection-query.js"
-import { openPullRequestCountsQueryKey } from "../src/refresh-open-pull-request-count-live.js"
 import {
   LIVE_UPDATES_UNAVAILABLE_MESSAGE,
   LIVE_UPDATES_WARNING_GRACE_MS,
@@ -46,17 +45,6 @@ describe("followRepositoryMembershipLive", () => {
       releaseCatchUp = resolve
     })
     let repositoryFetches = 0
-    let countInvalidations = 0
-    const originalInvalidate = queryClient.invalidateQueries.bind(queryClient)
-    queryClient.invalidateQueries = (filters, options) => {
-      const key = (filters as { queryKey?: readonly unknown[] } | undefined)
-        ?.queryKey
-      if (Array.isArray(key) && key[0] === openPullRequestCountsQueryKey[0]) {
-        countInvalidations += 1
-      }
-      return originalInvalidate(filters as never, options as never)
-    }
-
     const repositoriesQuery = {
       queryKey: ["repositories"] as const,
       queryFn: async () => {
@@ -128,7 +116,6 @@ describe("followRepositoryMembershipLive", () => {
 
     releaseCatchUp?.()
     await waitFor(() => repositoryFetches >= 2)
-    expect(countInvalidations).toBeGreaterThan(0)
 
     controller.abort()
     await live

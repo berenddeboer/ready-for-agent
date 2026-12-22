@@ -1,4 +1,4 @@
-import { Effect, Layer, ManagedRuntime, Stream } from "effect"
+import { Effect, Fiber, Layer, ManagedRuntime, Stream } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
@@ -234,21 +234,35 @@ test("a failure saved before a restart is rechecked without a Repository refresh
       db.recordGitHubAuthentication("ambient", "failed"),
     ),
   )
-  harness.runtime.runFork(resumeGitHubCredentialRecovery("ambient"))
-  await Bun.sleep(10)
+  // Credential lookup and SQLite use real I/O. Advance virtual time only
+  // once the offline retry or the recovery loop has scheduled its probe.
+  const clock = await harness.runtime.runPromise(
+    TestClock.testClockWith(Effect.succeed),
+  )
+  const probeInterval = 120_000
+  const waitForProbe = () =>
+    expect
+      .poll(() => clock.stateUnsafe().sleeps.map(([at]) => at))
+      .toContain(clock.currentTimeMillisUnsafe() + probeInterval)
+  const startup = harness.runtime.runFork(
+    resumeGitHubCredentialRecovery("ambient"),
+  )
+  await waitForProbe()
   expect(harness.calls()).toBe(1)
   expect((await harness.status()).authenticationError).toBe(CLI_MESSAGE)
 
   // Reaching GitHub again finds the login still broken: the normal loop takes over.
   outcome = unauthorized
-  await harness.runtime.runPromise(TestClock.adjust("2 minutes"))
-  await Bun.sleep(10)
+  await harness.runtime.runPromise(TestClock.adjust(probeInterval))
+  await harness.runtime.runPromise(Fiber.join(startup))
+  await waitForProbe()
   expect((await harness.status()).authenticationError).toBe(CLI_MESSAGE)
 
   outcome = Effect.void
-  await harness.runtime.runPromise(TestClock.adjust("2 minutes"))
-  await Bun.sleep(10)
-  expect((await harness.status()).authenticationError).toBeNull()
+  await harness.runtime.runPromise(TestClock.adjust(probeInterval))
+  await expect
+    .poll(async () => (await harness.status()).authenticationError)
+    .toBeNull()
 })
 
 test("an ambient HTTP 403 never raises the sign-in warning", async () => {

@@ -94,6 +94,7 @@ export type OpenNonDraftPullRequestCountInput = {
   readonly token: string
   readonly owner: string
   readonly name: string
+  readonly refreshDeadlineMs?: number | undefined
   readonly fetchImpl?: OpenNonDraftPullRequestCountFetch
   readonly sleepMs?: (ms: number) => Promise<void>
 }
@@ -245,14 +246,22 @@ const withTimeoutAndRetry = async <A>(
   message: string,
   request: (signal: AbortSignal) => Promise<A>,
   sleepMs: (ms: number) => Promise<void>,
+  refreshDeadlineMs: number | undefined,
 ): Promise<A> => {
   let attempt = 0
   // Explicit loop result type avoids circular inference when A is inferred from
   // a request that closes over mutable pagination state.
   let lastError: (Error & { statusCode?: number }) | undefined
   while (attempt <= MAX_RETRIES) {
+    // Approval, startup, earlier pages and retries all spend the same budget.
+    const timeoutMs =
+      refreshDeadlineMs === undefined
+        ? REQUEST_TIMEOUT_MS
+        : Math.min(REQUEST_TIMEOUT_MS, refreshDeadlineMs - Date.now())
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0)
+      throw new Error(message)
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
     try {
       const value: A = await request(controller.signal)
       return value
@@ -279,7 +288,13 @@ const withTimeoutAndRetry = async <A>(
         error.statusCode = statusCode
       }
       lastError = error
-      if (statusCode === 401 || statusCode === 403 || attempt >= MAX_RETRIES) {
+      if (
+        statusCode === 401 ||
+        statusCode === 403 ||
+        attempt >= MAX_RETRIES ||
+        (refreshDeadlineMs !== undefined &&
+          Date.now() + RETRY_DELAY_MS >= refreshDeadlineMs)
+      ) {
         throw error
       }
       attempt += 1
@@ -331,6 +346,7 @@ export const countOpenNonDraftPullRequestsLite = async (
             signal,
           ),
         sleepMs,
+        input.refreshDeadlineMs,
       )
 
       if (page.data?.repository == null) {
@@ -400,7 +416,7 @@ export type OpenNonDraftPullRequestCountCliResult = {
 
 /**
  * CLI body for the dedicated count helper process.
- * Args are base64url-encoded forge, forgeHost, projectPath (same as other helpers).
+ * Args are base64url-encoded forge, forgeHost, projectPath and optional refresh deadline.
  * Token is read only from `GITHUB_TOKEN` in the process environment.
  */
 export const runOpenNonDraftPullRequestCountCli = async (
@@ -432,6 +448,10 @@ export const runOpenNonDraftPullRequestCountCli = async (
       token,
       owner,
       name,
+      refreshDeadlineMs:
+        args[3] === undefined
+          ? undefined
+          : Number(decodeBase64Url(args[3], "refresh deadline")),
       fetchImpl: options?.fetchImpl,
       sleepMs: options?.sleepMs,
     })

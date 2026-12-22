@@ -1,6 +1,7 @@
-import { Effect } from "effect"
+import { Clock, Effect } from "effect"
 import { GitLabService } from "../lib/gitlab-service.js"
 import {
+  CliArgumentError,
   decodeArgument,
   gitlabRepository,
   runGitLabCli,
@@ -17,8 +18,23 @@ export const countOpenNonDraftPullRequestsProgram = (
       yield* decodeArgument(args[2], "project path"),
     )
     const gitlab = yield* GitLabService
-    const count = yield* gitlab.countOpenNonDraftPullRequests(repository)
-    yield* writeStandardOutput(String(count))
+    const lookup = gitlab.countOpenNonDraftPullRequests(repository)
+    if (args[3] !== undefined) {
+      const deadline = Number(
+        yield* decodeArgument(args[3], "refresh deadline"),
+      )
+      const remaining = deadline - (yield* Clock.currentTimeMillis)
+      if (!Number.isSafeInteger(remaining) || remaining <= 0) {
+        return yield* new CliArgumentError({
+          message: "Expired GitLab count deadline",
+        })
+      }
+      yield* writeStandardOutput(
+        String(yield* lookup.pipe(Effect.timeout(remaining))),
+      )
+      return
+    }
+    yield* writeStandardOutput(String(yield* lookup))
   })
 
 if (import.meta.main)

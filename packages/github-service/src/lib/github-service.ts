@@ -170,14 +170,6 @@ export interface GitHubServiceShape
     repository: GitHubRepository,
     headRefName: string,
   ) => Effect.Effect<number | null, GitHubServiceError>
-  /**
-   * Count currently open, non-draft pull requests for the Repository.
-   * Author, branch, labels, and Work Item ownership are ignored. Merged,
-   * closed-unmerged, and draft PRs are excluded.
-   */
-  readonly countOpenNonDraftPullRequests: (
-    repository: GitHubRepository,
-  ) => Effect.Effect<number, GitHubServiceError>
   /** Credential generation for cached counts. Vault adapters also accept
    * metadata already resolved by the Repository credential listing. */
   readonly pullRequestCountGeneration?: (

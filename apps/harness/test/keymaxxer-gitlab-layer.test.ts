@@ -2,7 +2,7 @@ import * as BunChildProcessSpawner from "@effect/platform-bun/BunChildProcessSpa
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import * as BunPath from "@effect/platform-bun/BunPath"
 import { describe, expect, it } from "@effect/vitest"
-import { Duration, Effect, Layer } from "effect"
+import { Clock, Duration, Effect, Layer } from "effect"
 import {
   GitLabProjectUnavailableError,
   type GitLabRepository,
@@ -60,6 +60,39 @@ const repository = {
 const vaultAccount = "git.drupalcode.org/project/oauth_client"
 
 describe("Keymaxxer-backed GitLab layer", () => {
+  it.effect(
+    "accepts an explicit zero count but rejects empty helper output",
+    () =>
+      Effect.gen(function* () {
+        let stdout = " \n"
+        const credentials = Layer.succeed(KeymaxxerService, {
+          initialize: Effect.void,
+          findSecret: () => Effect.succeed("GITLAB_TOKEN_TEST"),
+          findSecrets: () => Effect.die("not used"),
+          hasSecret: () => Effect.die("not used"),
+          addSecret: () => Effect.die("not used"),
+          runWithSecrets: ({ timeoutMs, deadlineMs, command }) => {
+            expect(timeoutMs).toBe(10_000)
+            expect(deadlineMs).toBe(10_000)
+            expect(command).toContain(encodeArgument(String(deadlineMs)))
+            return Effect.succeed({ exitCode: 0, stdout, stderr: "" })
+          },
+        })
+        const layer = keymaxxerGitLabLayer({
+          workspaceRoot: "/workspace",
+        }).pipe(Layer.provide(credentials), Layer.provide(platformLayer))
+        yield* Effect.gen(function* () {
+          const gitlab = yield* GitLabService
+          const count = gitlab.countOpenNonDraftPullRequests(repository, {
+            refreshDeadlineMs: (yield* Clock.currentTimeMillis) + 10_000,
+          })
+          expect(yield* Effect.flip(count)).toBeInstanceOf(GitLabRequestError)
+          stdout = "0\n"
+          expect(yield* count).toBe(0)
+        }).pipe(Effect.provide(layer))
+      }),
+  )
+
   it.effect(
     "does not prompt Keymaxxer when a repository token is missing and falls back to ambient",
     () =>

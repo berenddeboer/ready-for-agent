@@ -96,13 +96,6 @@ import {
 } from "./provider-recovery-status.js"
 import { liveReadOptions, refreshLists } from "./refresh-lists.js"
 import {
-  type CountObservations,
-  countQueryOptions,
-  githubCountCredentialChanged,
-  openPullRequestCountPresentation,
-  refreshOpenPullRequestCounts,
-} from "./refresh-open-pull-request-count-live.js"
-import {
   completedWorkItemsHistoryQueryKeyPrefix,
   kanbanStatusQueryKeyPrefix,
 } from "./refresh-work-items-live.js"
@@ -114,6 +107,7 @@ import {
   type Forge,
   type Repository,
   decodeForge,
+  openPullRequestCountPresentation,
   repositoriesQuery,
 } from "./repositories-query.js"
 import { RepositoryCiGateCardDetails } from "./repository-ci-gate-card.js"
@@ -213,28 +207,6 @@ const ciGateCatalogQuery = (repositoryId: string) => ({
 
 /** Empty select value means inherit the harness default (null override). */
 const HARNESS_DEFAULT_BACKEND_VALUE = ""
-
-// Independent responses let GitHub observations render while GitLab is pending.
-async function fetchCountObservations(
-  github: boolean,
-): Promise<CountObservations> {
-  const result = await graphqlUnbatched.query({
-    repositories: {
-      id: true,
-      pullRequestCountObservation: {
-        __args: { github },
-        count: true,
-        refreshing: true,
-        refreshAfterMs: true,
-      },
-    },
-  })
-  const counts: CountObservations = {}
-  for (const { id, pullRequestCountObservation } of result.repositories) {
-    if (pullRequestCountObservation) counts[id] = pullRequestCountObservation
-  }
-  return counts
-}
 
 export const issuesQuery = (repositoryId: string) => ({
   ...liveReadOptions,
@@ -683,13 +655,6 @@ export function RepositoryCards() {
   const { data: addRepositoryCommand } = useSuspenseQuery(
     addRepositoryCommandQuery,
   )
-  // TanStack Query pauses intervals in hidden tabs and refetches stale counts on focus.
-  const githubCounts = useQuery(
-    countQueryOptions(repositories, true, fetchCountObservations),
-  )
-  const otherCounts = useQuery(
-    countQueryOptions(repositories, false, fetchCountObservations),
-  )
   const issuesChangeCounts = useIssueChanges()
   // Stale `/repos/<id>/settings` links: in-dialog not-found over Repos (issue #842).
   const routedRepositoryId = parseRepositorySettingsRepositoryId(pathname)
@@ -711,24 +676,13 @@ export function RepositoryCards() {
   return (
     <>
       <section className={ui.repoCards} aria-label="Configured repositories">
-        {repositories.map((repository) => {
-          const counts =
-            repository.forge === "github" ? githubCounts : otherCounts
-          const observation = counts.data?.[repository.id]
-          return (
-            <RepositoryCard
-              countPresentation={openPullRequestCountPresentation({
-                count: observation?.count ?? undefined,
-                isPending: counts.isPending || observation?.refreshing === true,
-                isFetching: counts.isFetching,
-                isError: counts.isError,
-              })}
-              issuesChangeCount={issuesChangeCounts[repository.id] ?? 0}
-              key={repository.id}
-              repository={repository}
-            />
-          )
-        })}
+        {repositories.map((repository) => (
+          <RepositoryCard
+            issuesChangeCount={issuesChangeCounts[repository.id] ?? 0}
+            key={repository.id}
+            repository={repository}
+          />
+        ))}
       </section>
       <div className="mt-10 sm:mt-12">
         <AddRepositoryGuidance command={addRepositoryCommand} />
@@ -847,11 +801,9 @@ function RepoCardRail() {
 }
 
 function RepositoryCard({
-  countPresentation,
   issuesChangeCount,
   repository,
 }: {
-  countPresentation: ReturnType<typeof openPullRequestCountPresentation>
   issuesChangeCount: number
   repository: Repository
 }) {
@@ -1150,6 +1102,7 @@ function RepositoryCard({
             diagnosticMetadata: true,
           },
           issuesReconciledAt: true,
+          savedPullRequestCount: true,
           blockingUnfinishedWorkItemCount: true,
         },
       })
@@ -1872,7 +1825,6 @@ function RepositoryCard({
       await queryClient.invalidateQueries({
         queryKey: repositoriesQuery.queryKey,
       })
-      void refreshOpenPullRequestCounts(queryClient)
       // Dropping a repo may shrink selected-or-in-use Active backends.
       void queryClient.invalidateQueries({
         queryKey: ["agentBackendStatus"],
@@ -1972,7 +1924,6 @@ function RepositoryCard({
               : candidate,
           ),
       )
-      void githubCountCredentialChanged(queryClient, repository.id)
     },
   })
 
@@ -2104,11 +2055,8 @@ function RepositoryCard({
     !pauseFailed && repository.paused && ui.iconBtnPaused,
   )
   const repositoryLabel = `${repository.projectPath}`
-  const {
-    label: pullRequestCountLabel,
-    display: pullRequestCountDisplay,
-    loading: pullRequestCountLoading,
-  } = countPresentation
+  const { label: pullRequestCountLabel, display: pullRequestCountDisplay } =
+    openPullRequestCountPresentation(repository)
   const {
     collapsed: repositoryCollapsed,
     toggleCollapsed: toggleRepositoryCollapsed,
@@ -2127,11 +2075,7 @@ function RepositoryCard({
             >
               {repositoryLabel}
             </a>
-            <span
-              className={ui.repoCardPrCount}
-              title={pullRequestCountLabel}
-              aria-busy={pullRequestCountLoading ? true : undefined}
-            >
+            <span className={ui.repoCardPrCount} title={pullRequestCountLabel}>
               <span className="sr-only">{pullRequestCountLabel}</span>
               <span aria-hidden="true">{pullRequestCountDisplay}</span>
             </span>

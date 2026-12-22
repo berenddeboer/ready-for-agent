@@ -1069,6 +1069,11 @@ type Repository {
   """
   blockingUnfinishedWorkItemCount: Int!
   """
+  Last open non-draft PR count saved by Repository refresh. Null until
+  observed or when unsupported. Reading this field never contacts the Forge.
+  """
+  savedPullRequestCount: Int
+  """
   GitHub-authoritative count of currently open, non-draft pull requests for
   this Repository. Includes PRs with no Work Item. Merged, closed-unmerged,
   and draft PRs are excluded. Does not apply Issue relevance filters.

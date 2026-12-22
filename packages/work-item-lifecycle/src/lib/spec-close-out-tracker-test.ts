@@ -211,6 +211,9 @@ export const specCloseOutTracker = (specUrl: string, approval: Approval) => {
           },
         })
       }
+      if (query.includes("pullRequests(")) {
+        return ok({ repository: { pullRequests: page([]) } })
+      }
       if (query.includes("issues(")) {
         if (
           Object.values(variables).some(

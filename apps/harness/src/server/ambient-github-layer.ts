@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto"
 import { Cache, Duration, Effect, Exit, Fiber, Layer, Option } from "effect"
+import { identity } from "effect/Function"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { DbService } from "@ready-for-agent/db-service"
 import { extractErrorCode } from "@ready-for-agent/forge-contract"
@@ -184,6 +185,7 @@ export const ambientGitHubLayer = (options: {
       const coordinated = <A>(
         origin: GitHubOperationOrigin,
         operation: Effect.Effect<A, GitHubServiceError>,
+        refreshDeadlineMs?: number,
       ) =>
         coordinator.execute({
           origin,
@@ -192,6 +194,9 @@ export const ambientGitHubLayer = (options: {
               Effect.fail(coordinator.reportThrottle(throttle)),
             ),
             recordGitHubAuthentication(db, "ambient"),
+            // A refresh deadline covers everything holding the permit,
+            // including an authentication write waiting on SQLite.
+            refreshDeadlineMs !== undefined ? Effect.interruptible : identity,
           ),
         })
 
@@ -378,7 +383,16 @@ export const ambientGitHubLayer = (options: {
       })
 
       const service = {
-        countOpenNonDraftPullRequests,
+        countOpenNonDraftPullRequests: (repository, options) =>
+          options !== undefined
+            ? coordinated(
+                "background",
+                run(repository, (service) =>
+                  service.countOpenNonDraftPullRequests(repository),
+                ),
+                options.refreshDeadlineMs,
+              )
+            : countOpenNonDraftPullRequests(repository),
         resetPullRequestCount: (repository: GitHubRepository) => {
           pendingCounts.delete(repositoryKey(repository))
         },

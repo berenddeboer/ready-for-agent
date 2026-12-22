@@ -93,6 +93,10 @@ export const repository = snakeCase.table(
      */
     linearWorkflowStatuses: text().notNull().default("[]"),
     issuesReconciledAt: integer({ mode: "number" }),
+    savedPullRequestCount: integer(),
+    pullRequestCountObservedAt: integer(),
+    pullRequestCountAttemptedAt: integer(),
+    pullRequestCountAttemptId: text(),
     createdAt: integer({ mode: "number" })
       .notNull()
       .$defaultFn(() => Date.now()),

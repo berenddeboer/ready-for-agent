@@ -3,6 +3,7 @@ import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import * as BunPath from "@effect/platform-bun/BunPath"
 import { describe, expect, it } from "@effect/vitest"
 import {
+  Clock,
   Context,
   Deferred,
   Effect,
@@ -31,6 +32,8 @@ import {
   KeymaxxerError,
   KeymaxxerService,
   type RunWithSecretsInput,
+  sidecarKeymaxxerLayer,
+  startKeymaxxerFacade,
 } from "@ready-for-agent/keymaxxer-service"
 import { ambientGitHubLayer } from "../src/server/ambient-github-layer.js"
 import { encodeArgument } from "../src/server/forge-helper-schemas.js"
@@ -40,10 +43,7 @@ import {
   GitHubOperationCoordinatorLive,
   makeGitHubOperationCoordinator,
 } from "../src/server/github-operation-coordinator.js"
-import {
-  OPEN_PULL_REQUEST_COUNT_FRESHNESS_MS,
-  keymaxxerGitHubLayer as makeKeymaxxerGitHubLayer,
-} from "../src/server/keymaxxer-github-layer.js"
+import { keymaxxerGitHubLayer as makeKeymaxxerGitHubLayer } from "../src/server/keymaxxer-github-layer.js"
 
 const idleRecoveryLayer = Layer.merge(
   githubCredentialRecoveryLayer(Effect.void),
@@ -1628,12 +1628,6 @@ describe("Keymaxxer-backed GitHub layer", () => {
     }),
   )
 
-  it("freshness window is shorter than the UI open-PR count poll interval", () => {
-    // UI poll is 30_000ms; reuse must expire so automatic refresh can observe changes.
-    expect(OPEN_PULL_REQUEST_COUNT_FRESHNESS_MS).toBeGreaterThan(0)
-    expect(OPEN_PULL_REQUEST_COUNT_FRESHNESS_MS).toBeLessThan(30_000)
-  })
-
   // Real wall-clock coordination: hold the helper open so concurrent callers
   // join one in-flight Cache lookup rather than racing TestClock.
   it.live(
@@ -1880,6 +1874,182 @@ describe("Keymaxxer-backed GitHub layer", () => {
           ["TOKEN_GADGETS"],
           ["TOKEN_WIDGETS"],
         ])
+      }),
+  )
+
+  it.effect(
+    "an expired refresh count never leaves the sidecar approval queue",
+    () =>
+      Effect.gen(function* () {
+        const release = Promise.withResolvers<void>()
+        const started = Promise.withResolvers<void>()
+        const countQueued = Promise.withResolvers<void>()
+        const loginQueued = Promise.withResolvers<void>()
+        const dispatched: string[] = []
+        let waiting = 0
+        // The HTTP sidecar must see the same deadline as the caller, valid
+        // when queued and expired only after the test clock advances.
+        const clock = yield* Clock.Clock
+        const facade = yield* Effect.acquireRelease(
+          Effect.promise(() =>
+            startKeymaxxerFacade({
+              host: "127.0.0.1",
+              port: 0,
+              now: () => clock.currentTimeMillisUnsafe(),
+              onBootstrapUrl: () => {},
+              log: (message) => {
+                if (
+                  message.includes("waiting for dialog lane (keymaxxer_run)")
+                ) {
+                  if (++waiting === 1) countQueued.resolve()
+                  else loginQueued.resolve()
+                }
+              },
+              createUpstream: async () => ({
+                close: async () => {},
+                callTool: async ({ name, arguments: args }) => {
+                  if (name === "keymaxxer_list")
+                    return {
+                      content: [
+                        {
+                          type: "text",
+                          text: JSON.stringify([
+                            {
+                              name: "DEMO",
+                              provider: "github",
+                              account: acmeWidgets.projectPath,
+                            },
+                          ]),
+                        },
+                      ],
+                    }
+                  const command = String(args.command)
+                  dispatched.push(command)
+                  if (command === "holder") {
+                    started.resolve()
+                    await release.promise
+                  }
+                  return {
+                    content: [],
+                    structuredContent: {
+                      exitCode: 0,
+                      stdout: command.includes(
+                        "count-open-non-draft-pull-requests",
+                      )
+                        ? "4"
+                        : "test-user",
+                      stderr: successfulHelperControl,
+                    },
+                  }
+                },
+              }),
+            }),
+          ),
+          (facade) => Effect.promise(() => facade.stop()),
+        )
+        const vault = sidecarKeymaxxerLayer(facade.url)
+        const layer = keymaxxerGitHubLayer({
+          workspaceRoot: "/workspace",
+        }).pipe(Layer.provideMerge(vault))
+        yield* Effect.gen(function* () {
+          const github = yield* GitHubService
+          const keymaxxer = yield* KeymaxxerService
+          const holder = yield* keymaxxer
+            .runWithSecrets({
+              command: "holder",
+              secrets: ["DEMO"],
+              cwd: "/workspace",
+              timeoutMs: 60_000,
+            })
+            .pipe(Effect.forkChild)
+          try {
+            yield* Effect.promise(() => started.promise)
+            const pending = yield* github
+              .countOpenNonDraftPullRequests(acmeWidgets, {
+                refreshDeadlineMs: (yield* Clock.currentTimeMillis) + 10_000,
+              })
+              .pipe(Effect.timeout("10 seconds"), Effect.flip, Effect.forkChild)
+            yield* Effect.promise(() => countQueued.promise)
+            yield* TestClock.adjust("10 seconds")
+            expect((yield* Fiber.join(pending))._tag).toBe("TimeoutError")
+            const login = yield* github
+              .getAuthenticatedUserLogin(acmeWidgets)
+              .pipe(Effect.forkChild)
+            yield* Effect.promise(() => loginQueued.promise)
+            release.resolve()
+            yield* Fiber.join(holder)
+            expect(yield* Fiber.join(login)).toBe("test-user")
+            expect(dispatched).toEqual([
+              "holder",
+              expect.stringContaining("get-authenticated-user-login"),
+            ])
+            // The same sidecar must admit a new count with time remaining.
+            expect(
+              yield* github.countOpenNonDraftPullRequests(acmeWidgets, {
+                refreshDeadlineMs: (yield* Clock.currentTimeMillis) + 10_000,
+              }),
+            ).toBe(4)
+          } finally {
+            release.resolve()
+          }
+        }).pipe(Effect.provide(layer))
+      }),
+  )
+
+  it.effect(
+    "the refresh deadline includes token lookup and releases the GitHub permit",
+    () =>
+      Effect.gen(function* () {
+        const started = yield* Deferred.make<void>()
+        let runs = 0
+        const credentials = Layer.succeed(KeymaxxerService, {
+          initialize: Effect.void,
+          findSecret: () =>
+            Effect.gen(function* () {
+              if (runs === 0) {
+                yield* Deferred.succeed(started, undefined)
+                yield* Effect.sleep("3 seconds")
+              }
+              return "GITHUB_TOKEN_ACME_WIDGETS"
+            }),
+          findSecrets: () => Effect.die("not used"),
+          hasSecret: () => Effect.die("not used"),
+          addSecret: () => Effect.die("not used"),
+          runWithSecrets: ({ timeoutMs, deadlineMs, command }) =>
+            Effect.gen(function* () {
+              expect(timeoutMs).toBe(runs === 0 ? 7_000 : 10_000)
+              expect(deadlineMs).toBe(runs === 0 ? 10_000 : 20_000)
+              expect(command).toContain(encodeArgument(String(deadlineMs)))
+              if (++runs === 1) return yield* Effect.never
+              return {
+                exitCode: 0,
+                stdout: "4",
+                stderr: successfulHelperControl,
+              }
+            }),
+        })
+        const layer = keymaxxerGitHubLayer({
+          workspaceRoot: "/workspace",
+        }).pipe(Layer.provide(credentials))
+        yield* Effect.gen(function* () {
+          const github = yield* GitHubService
+          const count = Effect.gen(function* () {
+            return yield* github.countOpenNonDraftPullRequests(acmeWidgets, {
+              refreshDeadlineMs: (yield* Clock.currentTimeMillis) + 10_000,
+            })
+          })
+          const first = yield* count.pipe(
+            Effect.timeout("10 seconds"),
+            Effect.flip,
+            Effect.forkChild,
+          )
+          yield* Deferred.await(started)
+          yield* TestClock.adjust("3 seconds")
+          expect(runs).toBe(1)
+          yield* TestClock.adjust("7 seconds")
+          expect((yield* Fiber.join(first))._tag).toBe("TimeoutError")
+          expect(yield* count).toBe(4)
+        }).pipe(Effect.provide(layer))
       }),
   )
 
@@ -2349,17 +2519,20 @@ describe("Keymaxxer-backed GitHub layer", () => {
   )
 
   it.effect(
-    "a throttled count cache miss reaches neither GitHub adapter before its retry deadline",
+    "GitHub throttling blocks live and due refresh counts until the provider deadline",
     () =>
       Effect.gen(function* () {
         let keymaxxerSecretLookups = 0
         let keymaxxerHelperRuns = 0
         let ambientTokenResolutions = 0
         let ambientCountOperations = 0
-        const coordinator = makeGitHubOperationCoordinator()
+        const clock = yield* Clock.Clock
+        const now = () => clock.currentTimeMillisUnsafe()
+        const coordinator = makeGitHubOperationCoordinator({ now })
+        const retryAt = now() + 120_000
         coordinator.reportThrottle(
           new GitHubThrottledError({
-            retryAt: Date.now() + 60_000,
+            retryAt,
             usedFallback: false,
           }),
         )
@@ -2452,10 +2625,23 @@ describe("Keymaxxer-backed GitHub layer", () => {
 
         expect(keymaxxerFailure).toBeInstanceOf(GitHubThrottledError)
         expect(ambientFailure).toBeInstanceOf(GitHubThrottledError)
+        // A refresh is due again before the provider allows another request.
+        yield* TestClock.adjust("90 seconds")
+        const refresh = (github: GitHubServiceShape) =>
+          github.countOpenNonDraftPullRequests(acmeWidgets, {
+            refreshDeadlineMs: now() + 10_000,
+          })
+        for (const github of [keymaxxer, ambient]) {
+          const error = yield* Effect.flip(refresh(github))
+          expect(error).toMatchObject({ _tag: "GitHubThrottledError", retryAt })
+        }
         expect(keymaxxerSecretLookups).toBe(0)
         expect(keymaxxerHelperRuns).toBe(0)
         expect(ambientTokenResolutions).toBe(0)
         expect(ambientCountOperations).toBe(0)
+        yield* TestClock.setTime(retryAt)
+        expect(yield* refresh(keymaxxer)).toBe(7)
+        expect(yield* refresh(ambient)).toBe(7)
       }),
   )
 

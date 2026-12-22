@@ -46,6 +46,7 @@ export type FacadeHandle = {
 export type StartFacadeOptions = {
   readonly port?: number
   readonly host?: string
+  readonly now?: () => number
   readonly environment?: Partial<Record<string, string | undefined>>
   readonly keymaxxerCommand?: { command: string; args: string[] }
   readonly createUpstream?: () => Promise<KeymaxxerUpstreamClient>
@@ -325,6 +326,7 @@ export const startKeymaxxerFacade = async (
   options: StartFacadeOptions = {},
 ): Promise<FacadeHandle> => {
   const host = options.host ?? "127.0.0.1"
+  const now = options.now ?? Date.now
   const capability = createCapability()
   const dialogLane = makeDialogLane()
   const transports = new Map<string, WebStandardStreamableHTTPServerTransport>()
@@ -356,8 +358,13 @@ export const startKeymaxxerFacade = async (
   const callUpstream = async (
     name: string,
     args: Record<string, unknown>,
+    deadlineMs?: number,
   ): Promise<UpstreamToolResult> => {
     const client = await ensureUpstream()
+    // Re-check at dispatch: reconnecting or unlocking can spend the budget.
+    if (deadlineMs !== undefined && now() >= deadlineMs) {
+      return cancelledToolResult()
+    }
     try {
       return await client.callTool({ name, arguments: args })
     } catch (error) {
@@ -474,6 +481,7 @@ export const startKeymaxxerFacade = async (
     name: string,
     args: Record<string, unknown>,
     signal?: AbortSignal,
+    deadlineMs?: number,
   ): Promise<UpstreamToolResult> => {
     try {
       if (name === "keymaxxer_list") {
@@ -500,6 +508,11 @@ export const startKeymaxxerFacade = async (
 
       return await dialogLane(
         async () => {
+          // Cancellation travels over HTTP and can race the previous
+          // approval. Never dispatch an expired read in that gap.
+          if (deadlineMs !== undefined && now() >= deadlineMs) {
+            return cancelledToolResult()
+          }
           if (!unlockObserved) {
             log(`[facade] re-probing vault unlock before ${name}`)
             const unlockResult = await unlockProbe()
@@ -511,7 +524,7 @@ export const startKeymaxxerFacade = async (
           // cannot know if Keymaxxer will dialog, and that line spam looks stuck after
           // Allow-session. Unlock waits stay in unlockProbe only.
           try {
-            return await callUpstream(name, args)
+            return await callUpstream(name, args, deadlineMs)
           } catch {
             // callUpstream already logs and converts timeouts; remaining throws
             // are execution/transport failures (client already invalidated).
@@ -567,7 +580,13 @@ export const startKeymaxxerFacade = async (
         },
       },
       async (args, extra) => {
-        const result = await forwardTool("keymaxxer_run", args, extra.signal)
+        const deadlineMs = extra._meta?.["ready-for-agent/deadlineMs"]
+        const result = await forwardTool(
+          "keymaxxer_run",
+          args,
+          extra.signal,
+          typeof deadlineMs === "number" ? deadlineMs : undefined,
+        )
         return result as {
           content: { type: "text"; text: string }[]
           isError?: boolean

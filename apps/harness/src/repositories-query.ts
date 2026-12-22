@@ -97,18 +97,29 @@ export type Repository = {
   linearProjectName: string | null
   linearWorkflowStatuses: readonly LinearTeamWorkflowSelection[]
   issuesReconciledAt: string | null
+  savedPullRequestCount: number | null
   blockingUnfinishedWorkItemCount: number
   credential: RepositoryCredential
+}
+
+export const openPullRequestCountPresentation = ({
+  forge,
+  savedPullRequestCount,
+}: Pick<Repository, "forge" | "savedPullRequestCount">) => {
+  const count = forge === "azure-devops" ? 0 : savedPullRequestCount
+  if (count === null) {
+    return { label: "Open pull requests unavailable", display: "—" }
+  }
+  return {
+    label: count === 1 ? "1 open pull request" : `${count} open pull requests`,
+    display: String(count),
+  }
 }
 
 export const repositoriesQuery = {
   refetchInterval: liveReadOptions.refetchInterval,
   queryKey: ["repositories"] as const,
   queryFn: async (): Promise<readonly Repository[]> => {
-    // Intentionally omits pullRequestCount: GitHub-authoritative open non-draft
-    // PR counting is a dedicated projection (openPullRequestCountsQuery) so
-    // Keymaxxer-backed count latency cannot delay Configured Repositories,
-    // credentials, Issues, Work Items, or controls.
     const result = await graphql.query({
       repositories: {
         id: true,
@@ -220,6 +231,7 @@ export const repositoriesQuery = {
           canStartCiRepair: true,
         },
         issuesReconciledAt: true,
+        savedPullRequestCount: true,
         blockingUnfinishedWorkItemCount: true,
       },
       repositoryCredentials: {

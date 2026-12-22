@@ -1,5 +1,6 @@
 import { Effect, Fiber, Layer, Stream } from "effect"
 import { SqlClient } from "effect/sql"
+import { TestClock } from "effect/testing"
 import { DatabaseTest } from "@ready-for-agent/db/test"
 import {
   DatabaseError,
@@ -2482,6 +2483,116 @@ describe("DbService", () => {
 
           expect(yield* Fiber.join(changes)).toEqual([undefined, undefined])
         }),
+      ))
+  })
+
+  describe("saved PR counts", () => {
+    it("rejects the earlier count after a project round trip in one clock tick", () =>
+      runTest(
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const original = yield* db.addRepository(sampleInput)
+          const first = yield* db.beginPullRequestCount(original)
+          yield* db.updateRepositorySettings(
+            settingsInput(original.id, { projectPath: "acme/other" }),
+          )
+          const restored = yield* db.updateRepositorySettings(
+            settingsInput(original.id, { projectPath: original.projectPath }),
+          )
+          const second = yield* db.beginPullRequestCount(restored)
+          if (!first || !second) throw new Error("Expected two due counts")
+          expect(first.attemptedAt).toBe(second.attemptedAt)
+          yield* db.savePullRequestCount(second, 7)
+          yield* db.savePullRequestCount(first, 123)
+          expect((yield* db.listRepositories)[0]?.savedPullRequestCount).toBe(7)
+        }).pipe(Effect.provide(TestClock.layer())),
+      ))
+
+    it("announces changes only, but advances the observation time on every success", () =>
+      runTest(
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const sql = yield* SqlClient.SqlClient
+          const repository = yield* db.addRepository(sampleInput)
+          let changes = 0
+          yield* db.repositoryChanges.pipe(
+            Stream.runForEach(() =>
+              Effect.sync(() => {
+                changes++
+              }),
+            ),
+            Effect.forkChild,
+          )
+          yield* Effect.yieldNow
+          const stale = yield* db.beginPullRequestCount(repository)
+          if (!stale) throw new Error("Expected an initial attempt")
+          yield* TestClock.adjust(90_000)
+          for (const [count, expected] of [
+            [0, 1],
+            [0, 1],
+            [2, 2],
+          ] as const) {
+            const attempt = yield* db.beginPullRequestCount(repository)
+            if (!attempt) throw new Error("Expected a due count")
+            // A late result between reservation and save must neither
+            // change the displayed value nor publish an extra notification.
+            const before = changes
+            yield* db.savePullRequestCount(stale, 123)
+            yield* Effect.yieldNow
+            expect(changes).toBe(before)
+            expect((yield* db.listRepositories)[0]?.savedPullRequestCount).toBe(
+              attempt.previousCount,
+            )
+            yield* TestClock.adjust(100)
+            yield* db.savePullRequestCount(attempt, count)
+            yield* Effect.yieldNow
+            expect(changes).toBe(expected)
+            expect(
+              yield* sql`SELECT pull_request_count_observed_at FROM repository`,
+            ).toEqual([
+              { pull_request_count_observed_at: attempt.attemptedAt + 100 },
+            ])
+            yield* TestClock.adjust(89_900)
+          }
+        }).pipe(Effect.provide(TestClock.layer())),
+      ))
+
+    it("clears the count and rejects old results when Forge, host or project changes", () =>
+      runTest(
+        Effect.gen(function* () {
+          const db = yield* DbService
+          let repository = yield* db.addRepository(sampleInput)
+          for (const change of [
+            { projectPath: "acme/gadgets" },
+            { forgeHost: "git.example.com" },
+            { forge: "gitlab" as const },
+          ]) {
+            const saved = yield* db.beginPullRequestCount(repository)
+            if (!saved) throw new Error("Expected an immediately due count")
+            yield* db.savePullRequestCount(saved, 8)
+            const edited = yield* db.updateRepositorySettings(
+              settingsInput(repository.id, { includeAllIssueAuthors: true }),
+            )
+            expect(edited.savedPullRequestCount).toBe(8)
+            expect(yield* db.beginPullRequestCount(edited)).toBeNull()
+            yield* TestClock.adjust(90_000)
+            const pending = yield* db.beginPullRequestCount(repository)
+            if (!pending) throw new Error("Expected a due count")
+            repository = yield* db.updateRepositorySettings(
+              settingsInput(repository.id, change),
+            )
+            expect(repository.savedPullRequestCount).toBeNull()
+            yield* db.savePullRequestCount(pending, 5)
+            expect(
+              (yield* db.listRepositories)[0]?.savedPullRequestCount,
+            ).toBeNull()
+          }
+          const removed = yield* db.beginPullRequestCount(repository)
+          if (!removed) throw new Error("Expected a due count")
+          yield* db.removeRepository(repository.id)
+          yield* db.savePullRequestCount(removed, 3)
+          expect(yield* db.listRepositories).toEqual([])
+        }).pipe(Effect.provide(TestClock.layer())),
       ))
   })
 
