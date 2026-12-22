@@ -381,7 +381,7 @@ const repositorySelectColumns = `id, forge, issue_tracker, forge_host, project_p
              include_all_issue_authors, wait_for_ready_for_review_checks,
              automatic_ci_repair,
              linear_project_id, linear_project_name, linear_workflow_statuses,
-             issues_reconciled_at`
+             issues_reconciled_at, saved_pull_request_count`
 
 const issueSelectColumns = `id, repository_id, issue_number, issue_tracker,
                 issue_native_id, issue_display_id, title, body, url, state,
@@ -444,6 +444,7 @@ const toRepositoryRecord = (row: RepositorySqlRow): RepositoryRecord =>
       row.linearWorkflowStatuses,
     ),
     issuesReconciledAt: row.issuesReconciledAt,
+    savedPullRequestCount: row.savedPullRequestCount,
   })
 
 const toIssueRecord = (
@@ -484,6 +485,13 @@ const toIssueRecord = (
   }
 }
 
+type PullRequestCountAttempt = {
+  readonly repository: RepositoryRecord
+  readonly attemptId: string
+  readonly attemptedAt: number
+  readonly previousCount: number | null
+}
+
 export interface DbServiceShape {
   readonly repositoryChanges: Stream.Stream<void>
   readonly issueChanges: Stream.Stream<string>
@@ -497,6 +505,13 @@ export interface DbServiceShape {
   readonly notifyIssuesChanged: (repositoryId: string) => Effect.Effect<void>
   readonly notifyWorkItemsChanged: (repositoryId: string) => Effect.Effect<void>
   readonly notifyRepositoriesChanged: Effect.Effect<void>
+  readonly beginPullRequestCount: (
+    repository: RepositoryRecord,
+  ) => Effect.Effect<PullRequestCountAttempt | null, DatabaseError>
+  readonly savePullRequestCount: (
+    attempt: PullRequestCountAttempt,
+    count: number,
+  ) => Effect.Effect<void, DatabaseError>
   /**
    * Save the outcome of the latest completed operation for one GitHub
    * credential: `ambient`, or a Keymaxxer account's Project Path. Publishes
@@ -1865,6 +1880,14 @@ export const DbServiceLive = Layer.effect(
                  issue_tracker = ?,
                  forge_host = ?,
                  project_path = ?,
+                 ${
+                   identityChanging
+                     ? `saved_pull_request_count = NULL,
+                 pull_request_count_observed_at = NULL,
+                 pull_request_count_attempt_id = NULL,
+                 pull_request_count_attempted_at = NULL,`
+                     : ""
+                 }
                  paused = ?,
                  selected_agent_backend = ?,
                  default_model = ?,
@@ -3114,6 +3137,57 @@ export const DbServiceLive = Layer.effect(
       yield* observeWorkItems(repositoryId)
     })
 
+    // Commit the attempt before contacting the Forge. Even failed attempts
+    // respect the interval, and no database transaction spans the lookup.
+    const beginPullRequestCount = Effect.fn("DbService.beginPullRequestCount")(
+      function* (repository: RepositoryRecord) {
+        const attemptedAt = yield* Clock.currentTimeMillis
+        // The clock controls cadence only. Changing projects and back can
+        // make two different attempts eligible in the same millisecond.
+        const attemptId = ulid()
+        const [row] = yield* sql<{ previousCount: number | null }>`
+          UPDATE repository SET pull_request_count_attempted_at = ${attemptedAt},
+            pull_request_count_attempt_id = ${attemptId}
+          WHERE id = ${repository.id} AND forge = ${repository.forge}
+            AND forge_host = ${repository.forgeHost}
+            AND project_path = ${repository.projectPath} COLLATE NOCASE
+            AND (pull_request_count_attempted_at IS NULL
+              OR pull_request_count_attempted_at <= ${attemptedAt - 90_000})
+          RETURNING saved_pull_request_count AS previousCount`.pipe(
+          Effect.mapError(toDatabaseError),
+        )
+        return row
+          ? {
+              repository,
+              attemptId,
+              attemptedAt,
+              previousCount: row.previousCount,
+            }
+          : null
+      },
+    )
+
+    const savePullRequestCount = Effect.fn("DbService.savePullRequestCount")(
+      function* (
+        { repository, attemptId, previousCount }: PullRequestCountAttempt,
+        count: number,
+      ) {
+        const observedAt = yield* Clock.currentTimeMillis
+        const saved = yield* sql`
+          UPDATE repository SET saved_pull_request_count = ${count},
+            pull_request_count_observed_at = ${observedAt},
+            pull_request_count_attempt_id = NULL
+          WHERE id = ${repository.id} AND forge = ${repository.forge}
+            AND forge_host = ${repository.forgeHost}
+            AND project_path = ${repository.projectPath} COLLATE NOCASE
+            AND pull_request_count_attempt_id = ${attemptId}
+          RETURNING id`.pipe(Effect.mapError(toDatabaseError))
+        if (saved.length > 0 && count !== previousCount) {
+          yield* publishRepositoryChanged()
+        }
+      },
+    )
+
     const recordGitHubAuthentication = Effect.fn(
       "DbService.recordGitHubAuthentication",
     )(function* (credential: string, outcome: "succeeded" | "failed") {
@@ -3162,6 +3236,8 @@ export const DbServiceLive = Layer.effect(
       notifyIssuesChanged,
       notifyWorkItemsChanged,
       notifyRepositoriesChanged: publishRepositoryChanged(),
+      beginPullRequestCount,
+      savePullRequestCount,
       recordGitHubAuthentication,
       listGitHubAuthenticationFailures,
       getConfig,

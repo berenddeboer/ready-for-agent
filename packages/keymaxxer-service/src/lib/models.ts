@@ -44,6 +44,7 @@ export const RunWithSecretsInput = Schema.Struct({
   cwd: Schema.String,
   secrets: Schema.Array(SecretName),
   timeoutMs: Schema.Finite,
+  deadlineMs: Schema.optionalKey(Schema.Int),
 }).pipe(
   Schema.check(
     Schema.makeFilter(
@@ -74,6 +75,8 @@ export type RunWithSecretsInput = {
   readonly cwd: string
   readonly secrets: readonly string[]
   readonly timeoutMs: number
+  /** Absolute deadline for a cancellable read, including time queued for approval. */
+  readonly deadlineMs?: number
 }
 
 export const RunWithSecretsResult = Schema.Struct({

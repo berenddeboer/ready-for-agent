@@ -3,9 +3,11 @@ import {
   buildReasonDetail,
   formatUserFacingError,
 } from "@ready-for-agent/forge-contract"
+import { countOpenNonDraftPullRequestsProgram } from "../src/bin/count-open-non-draft-pull-requests.js"
 import {
   GitLabProjectUnavailableError,
   GitLabRequestError,
+  GitLabService,
   makeGitLabServiceFromToken,
 } from "../src/index.js"
 import { describe, expect, test } from "bun:test"
@@ -503,6 +505,41 @@ describe("GitLab draft MR and Close Issue adapter", () => {
     await expect(
       Effect.runPromise(service.countOpenNonDraftPullRequests(repository)),
     ).resolves.toBe(2)
+  })
+
+  test("a helper approved after the refresh deadline never contacts GitLab", async () => {
+    let calls = 0
+    const service = makeGitLabServiceFromToken("test-token", async () => {
+      calls++
+      return json([])
+    })
+    const args = [
+      repository.forge,
+      repository.forgeHost,
+      repository.projectPath,
+      "1",
+    ].map((arg) => Buffer.from(arg).toString("base64url"))
+    const exit = await Effect.runPromiseExit(
+      countOpenNonDraftPullRequestsProgram(args).pipe(
+        Effect.provideService(GitLabService, service),
+      ),
+    )
+    expect(calls).toBe(0)
+    expect(exit._tag).toBe("Failure")
+  })
+
+  test("invalid merge request count rows fail the lookup", async () => {
+    const service = makeGitLabServiceFromToken(
+      "test-token",
+      fakeFetch({
+        "/api/v4/projects/project%2Foauth_client/merge_requests?state=opened&wip=no&per_page=100&page=1":
+          [{ iid: 1, draft: "unknown" }],
+      }),
+    )
+    const failure = await Effect.runPromise(
+      Effect.flip(service.countOpenNonDraftPullRequests(repository)),
+    )
+    expect(failure).toBeInstanceOf(GitLabRequestError)
   })
 
   test("posts a marked No-Change summary and closes the Issue", async () => {

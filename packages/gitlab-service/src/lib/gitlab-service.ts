@@ -99,13 +99,6 @@ export interface GitLabServiceShape
     input: UpdateDraftPullRequestCopyInput,
   ) => Effect.Effect<number | null, GitLabServiceError>
   /**
-   * Count currently open, non-draft merge requests for the project.
-   * Author, branch, labels, and Work Item ownership are ignored.
-   */
-  readonly countOpenNonDraftPullRequests: (
-    repository: GitLabRepository,
-  ) => Effect.Effect<number, GitLabServiceError>
-  /**
    * Live catalog of the synthesized GitLab Project pipeline as a CI Gate
    * Definition. Empty when project CI is disabled or unavailable.
    */

@@ -854,14 +854,14 @@ export const makeGitLabService = (options: {
     message: string,
   ): Effect.Effect<readonly unknown[], GitLabRequestError> =>
     Effect.tryPromise({
-      try: async () => {
+      try: async (signal) => {
         const values: unknown[] = []
         let page = 1
         while (true) {
           const separator = path.includes("?") ? "&" : "?"
           const response = await fetchImpl(
             `${apiBase(repository)}${path}${separator}per_page=${PAGE_SIZE}&page=${page}`,
-            { headers },
+            { headers, signal },
           )
           if (!response.ok) {
             throw new GitLabHttpError(
@@ -1291,22 +1291,20 @@ export const makeGitLabService = (options: {
           `${projectApiPath(repository)}/merge_requests?state=opened&wip=no`,
           `Failed to count open non-draft merge requests for ${repository.projectPath}`,
         ).pipe(
-          Effect.map((values) => {
-            const decoded = decode(Schema.Array(OpenMergeRequestSchema), values)
+          Effect.flatMap((values) =>
+            decodeEffect(
+              Schema.Array(OpenMergeRequestSchema),
+              values,
+              `GitLab returned invalid merge request count data for ${repository.projectPath}`,
+            ),
+          ),
+          Effect.map((decoded) => {
             // Match create/reconcile: title-prefixed drafts count as drafts even
             // when the boolean is missing or wip=no returns an inconsistent row.
             return decoded.filter(
               (mergeRequest) => !isDraftMergeRequest(mergeRequest),
             ).length
           }),
-          Effect.mapError((error) =>
-            error instanceof GitLabRequestError
-              ? error
-              : requestError(
-                  `GitLab returned invalid merge request count data for ${repository.projectPath}`,
-                  error,
-                ),
-          ),
         ),
       ),
     ),

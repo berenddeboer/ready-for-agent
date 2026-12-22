@@ -1,7 +1,6 @@
 import { type QueryClient, isCancelledError } from "@tanstack/react-query"
 import { githubConnectionQueryKey } from "./github-connection-query.js"
 import { kanbanStatusQueryKeyPrefix, refreshLists } from "./refresh-lists.js"
-import { refreshOpenPullRequestCounts } from "./refresh-open-pull-request-count-live.js"
 import {
   REPOSITORY_SSE_STALE_AFTER_MS,
   type RepositoryLiveStreamDisconnectReason,
@@ -25,7 +24,7 @@ const CATCH_UP_RETRY_MAX_DELAY_MS = 30_000
 
 /**
  * Presentation for the Repository live-updates warning. Transport health only:
- * slow or failed catch-up / Pull Request counts never set `unavailable`.
+ * slow or failed catch-up never sets `unavailable`.
  */
 export const liveUpdatesWarningPresentation = (
   unavailable: boolean,
@@ -89,7 +88,6 @@ const isAbortError = (error: unknown): boolean =>
  * - A successful SSE response establishes transport health immediately.
  * - Catch-up is single-flight, generation-scoped, and cannot terminate a
  *   healthy stream when it is slow, canceled, or fails.
- * - Dedicated open-PR counts are fire-and-forget and never affect the warning.
  * - Missing heartbeat/event activity beyond {@link REPOSITORY_SSE_STALE_AFTER_MS}
  *   marks the connection stale and reconnects once for that generation.
  * - A newer reconnect generation supersedes stale callbacks from older ones.
@@ -231,9 +229,8 @@ export const followRepositoryMembershipLive = async ({
   }
 
   /**
-   * Single-flight authoritative Repository refresh. Fire-and-forget dedicated
-   * open-PR counts so Keymaxxer counting cannot delay or couple to membership
-   * catch-up. Failures retry independently without changing transport health.
+   * Single-flight Repository refresh. Failures retry independently without
+   * changing transport health.
    *
    * Same-generation reschedules are trailing-edge only (set pending, do not
    * cancel). A newer reconnect generation cancels the in-flight membership
@@ -275,10 +272,6 @@ export const followRepositoryMembershipLive = async ({
               ...repositoriesQuery,
               staleTime: 0,
             })
-            // Schedule counts after credential metadata has been observed.
-            void refreshOpenPullRequestCounts(queryClient).catch(
-              () => undefined,
-            )
 
             // Successful catch-up resets failure backoff.
             catchUpRetryDelayMs = retryDelayMs

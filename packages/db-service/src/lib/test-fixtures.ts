@@ -41,6 +41,7 @@ export const makeRepositoryRecord = (
     linearProjectName: null,
     linearWorkflowStatuses: [],
     issuesReconciledAt: null,
+    savedPullRequestCount: null,
     ...rest,
   }
 }
@@ -54,6 +55,8 @@ export const stubDbService = (
   notifyIssuesChanged: () => Effect.void,
   notifyWorkItemsChanged: () => Effect.void,
   notifyRepositoriesChanged: Effect.void,
+  beginPullRequestCount: () => Effect.succeed(null),
+  savePullRequestCount: unused,
   recordGitHubAuthentication: () => Effect.void,
   listGitHubAuthenticationFailures: () => Effect.succeed([]),
   recordConfirmedMerge: () => Effect.void,

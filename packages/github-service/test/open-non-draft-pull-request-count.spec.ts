@@ -301,6 +301,28 @@ describe("runOpenNonDraftPullRequestCountCli", () => {
     })
   })
 
+  test("a helper approved after the refresh deadline never contacts GitHub", async () => {
+    let calls = 0
+    const result = await runOpenNonDraftPullRequestCountCli(
+      [
+        encode("github"),
+        encode("github.com"),
+        encode("acme/widgets"),
+        encode("1"),
+      ],
+      {
+        env: { GITHUB_TOKEN: "test-token" },
+        fetchImpl: async () => {
+          calls++
+          return jsonResponse({ data: { repository: null } })
+        },
+      },
+    )
+    expect(calls).toBe(0)
+    expect(result.exitCode).toBe(1)
+    expect(result.stdout).toBe("")
+  })
+
   test("serializes a throttled count as the versioned non-secret control result", async () => {
     const result = await runOpenNonDraftPullRequestCountCli(
       [encode("github"), encode("github.com"), encode("acme/widgets")],

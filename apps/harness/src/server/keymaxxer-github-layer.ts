@@ -1,5 +1,6 @@
 import {
   Cache,
+  Clock,
   Duration,
   Effect,
   Exit,
@@ -8,6 +9,7 @@ import {
   Option,
   Schema,
 } from "effect"
+import { identity } from "effect/Function"
 import { DbService } from "@ready-for-agent/db-service"
 import {
   PublishedSpecFollowUps,
@@ -62,9 +64,8 @@ import {
 } from "./github-operation-coordinator.js"
 
 /**
- * Successful Keymaxxer-backed open non-draft PR counts may be reused for this
- * long so concurrent tabs, reconnects, and closely spaced invalidations share
- * one helper invocation. The UI observation has its own longer lifetime.
+ * Only live API callers reuse a successful count. Repository refresh always
+ * gets its own lookup with a deadline.
  */
 export const OPEN_PULL_REQUEST_COUNT_FRESHNESS_MS = 5_000
 
@@ -272,27 +273,35 @@ export const keymaxxerGitHubLayer = (options: {
             account: repository.projectPath,
           }),
       )
-      const runGitHubCommand = Effect.fn("KeymaxxerGitHub.runCommand")(
-        (tokenName: string, command: string) =>
-          keymaxxer.runWithSecrets({
-            command: `GITHUB_TOKEN="$${tokenName}" ${command}`,
-            cwd: options.workspaceRoot,
-            secrets: [tokenName],
-            timeoutMs: 60_000,
-          }),
-      )
       const runGitHubBin = Effect.fn("KeymaxxerGitHub.runHelper")(
         (
           tokenName: string,
           operation: GitHubHelperOperation,
           args: readonly string[],
-        ) =>
-          runGitHubCommand(
-            tokenName,
-            formatGitHubHelperShellCommand(
-              resolveGitHubHelperChildSpawn({ operation, args }),
-            ),
-          ),
+          timeoutMs: number,
+          refreshDeadlineMs?: number,
+        ) => {
+          // A vault approval can outlive the queue entry. The child checks
+          // the original deadline before it contacts the Forge.
+          const command = formatGitHubHelperShellCommand(
+            resolveGitHubHelperChildSpawn({
+              operation,
+              args:
+                refreshDeadlineMs === undefined
+                  ? args
+                  : [...args, encodeArgument(String(refreshDeadlineMs))],
+            }),
+          )
+          return keymaxxer.runWithSecrets({
+            command: `GITHUB_TOKEN="$${tokenName}" ${command}`,
+            cwd: options.workspaceRoot,
+            secrets: [tokenName],
+            timeoutMs,
+            ...(refreshDeadlineMs === undefined
+              ? {}
+              : { deadlineMs: refreshDeadlineMs }),
+          })
+        },
       )
 
       let invalidateAuthenticatedUser = (
@@ -317,6 +326,7 @@ export const keymaxxerGitHubLayer = (options: {
         readonly args?: readonly string[]
         readonly origin?: GitHubOperationOrigin
         readonly countLookupKey?: string
+        readonly refreshDeadlineMs?: number
         readonly decode: (
           stdout: string,
         ) => Effect.Effect<A, GitHubRequestError>
@@ -361,12 +371,20 @@ export const keymaxxerGitHubLayer = (options: {
                 encodedRepositoryArguments(input.repository)
               // A late 401 belongs to the credential used for this operation.
               const credentialKey = lookupKey ?? countKey(input.repository)
-              const result = yield* runGitHubBin(tokenName, input.operation, [
-                forge,
-                forgeHost,
-                projectPath,
-                ...(input.args ?? []),
-              ])
+              // Waiting for the permit and credentials consumes the same budget.
+              const timeoutMs =
+                input.refreshDeadlineMs === undefined
+                  ? 60_000
+                  : input.refreshDeadlineMs - (yield* Clock.currentTimeMillis)
+              if (timeoutMs <= 0)
+                return yield* requestError(input.repository, input.describe)
+              const result = yield* runGitHubBin(
+                tokenName,
+                input.operation,
+                [forge, forgeHost, projectPath, ...(input.args ?? [])],
+                timeoutMs,
+                input.refreshDeadlineMs,
+              )
               if (result.exitCode === 2) {
                 return yield* repositoryUnavailable(input.repository)
               }
@@ -475,6 +493,11 @@ export const keymaxxerGitHubLayer = (options: {
                 Effect.fail(requestError(input.repository, input.describe)),
               ),
               recordGitHubAuthentication(db, input.repository.projectPath),
+              // Allow the refresh deadline to stop a private lookup inside
+              // the permit. Shared live API requests retain their own lifetime.
+              input.refreshDeadlineMs !== undefined
+                ? Effect.interruptible
+                : identity,
             ),
           })
           .pipe(
@@ -520,14 +543,16 @@ export const keymaxxerGitHubLayer = (options: {
 
       const fetchOpenNonDraftPullRequestCount = (
         repository: GitHubRepository,
-        countLookupKey: string,
+        lookup:
+          | { readonly countLookupKey: string }
+          | { readonly refreshDeadlineMs: number },
       ): Effect.Effect<number, GitHubServiceError> =>
         callHelper({
           operation: "count-open-non-draft-pull-requests",
           repository,
           describe: "count open non-draft pull requests",
           origin: "background",
-          countLookupKey,
+          ...lookup,
           decode: (stdout) =>
             decodeNonNegativeInt(
               stdout,
@@ -564,10 +589,12 @@ export const keymaxxerGitHubLayer = (options: {
               key.split("\0")
             return fetchOpenNonDraftPullRequestCount(
               { forge, forgeHost, projectPath },
-              key,
+              { countLookupKey: key },
             )
           }
-          return fetchOpenNonDraftPullRequestCount(repository, key)
+          return fetchOpenNonDraftPullRequestCount(repository, {
+            countLookupKey: key,
+          })
         },
         {
           capacity: 256,
@@ -828,7 +855,10 @@ export const keymaxxerGitHubLayer = (options: {
         ),
         pullRequestCountGeneration,
         resetPullRequestCount,
-        countOpenNonDraftPullRequests: countOpenNonDraftPullRequestsCoalesced,
+        countOpenNonDraftPullRequests: (repository, options) =>
+          options !== undefined
+            ? fetchOpenNonDraftPullRequestCount(repository, options)
+            : countOpenNonDraftPullRequestsCoalesced(repository),
         getPullRequestCheckStatus: Effect.fn(
           "KeymaxxerGitHub.getPullRequestCheckStatus",
         )((repository, headRefName, pullRequestNumber) =>

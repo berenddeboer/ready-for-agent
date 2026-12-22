@@ -1,10 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query"
 import { configQueryKey } from "./config-query.js"
 import { kanbanStatusQueryKeyPrefix, refreshLists } from "./refresh-lists.js"
-import {
-  countQueryKey,
-  refreshOpenPullRequestCounts,
-} from "./refresh-open-pull-request-count-live.js"
 import { streamWorkItemsChanged } from "./work-items-live.js"
 
 export const committedPullRequestsCountQueryKeyPrefix = [
@@ -18,14 +14,6 @@ export const completedWorkItemsHistoryQueryKeyPrefix = [
 
 export { kanbanStatusQueryKeyPrefix }
 
-/**
- * Per-repo unfinished gate (`blockingUnfinishedWorkItemCount`) lives here.
- * GitHub-authoritative open non-draft PR count is a dedicated projection
- * (`openPullRequestCountsQuery`).
- * Work Item events may invalidate that projection fire-and-forget for faster
- * harness-owned PR freshness, but never cancel, await, or couple their
- * completion or subscription lifetime to count refresh.
- */
 const repositoriesQueryKey = ["repositories"] as const
 
 /**
@@ -172,24 +160,6 @@ export const followRepositoryWorkItemsLive = async ({
   const refreshCompletedWorkItemsHistory = () =>
     refreshLists(queryClient, completedWorkItemsHistoryQueryKeyPrefix)
 
-  // A live GitLab response can predate a Work Item event. Schedule one
-  // trailing read per pending request, independent of GitHub's cached counts.
-  let catchUpAfter: Promise<unknown> | undefined
-  const catchUpLiveCounts = () => {
-    const filter = { queryKey: countQueryKey(false), type: "active" as const }
-    const query = queryClient.getQueryCache().find(filter)
-    const pending =
-      query?.state.fetchStatus === "fetching" ? query.promise : undefined
-    if (!pending || pending === catchUpAfter) return
-    catchUpAfter = pending
-    const refetch = () => {
-      catchUpAfter = undefined
-      if (!signal.aborted)
-        void queryClient.refetchQueries(filter, { cancelRefetch: false })
-    }
-    void pending.then(refetch, refetch)
-  }
-
   const refresh = async (id: string) => {
     if (signal.aborted) return
     void refreshLists(queryClient, kanbanStatusQueryKeyPrefix)
@@ -197,8 +167,7 @@ export const followRepositoryWorkItemsLive = async ({
     // awaiting aggregates would serialize one full count refresh per event and
     // defeat coalescing under bursty lifecycle notifications.
     scheduleCommittedPullRequestsCounts()
-    catchUpLiveCounts()
-    void refreshOpenPullRequestCounts(queryClient)
+
     // History is fire-and-forget: do not gate the SSE loop on archive latency.
     void refreshCompletedWorkItemsHistory().catch(() => undefined)
     await Promise.all([
@@ -213,9 +182,6 @@ export const followRepositoryWorkItemsLive = async ({
   const refreshAll = async () => {
     if (signal.aborted) return
     void refreshLists(queryClient, kanbanStatusQueryKeyPrefix)
-    // Open PR counts: schedule only — do not await so SSE reconnect catch-up
-    // cannot couple to Keymaxxer-backed GitHub counting.
-    void refreshOpenPullRequestCounts(queryClient)
     await Promise.all([
       refreshLists(queryClient, ["work-items"]),
       // Connect/visibility still await active history so the open archive is current.
@@ -253,7 +219,6 @@ export const followRepositoryWorkItemsLive = async ({
 
   const refreshWhenVisible = () => {
     if (documentRef?.visibilityState === "visible") {
-      catchUpLiveCounts()
       scheduleRefreshAll()
     }
   }
@@ -269,12 +234,9 @@ export const followRepositoryWorkItemsLive = async ({
     void queryClient.cancelQueries({
       queryKey: completedWorkItemsHistoryQueryKeyPrefix,
     })
-
-    // The Repos queries own count polling; this follower only schedules invalidation.
   }
   signal.addEventListener("abort", cancelOwnedQueries, { once: true })
 
-  let connectedOnce = false
   try {
     while (!signal.aborted) {
       const attempt = new AbortController()
@@ -283,11 +245,7 @@ export const followRepositoryWorkItemsLive = async ({
       try {
         await stream({
           signal: attempt.signal,
-          onConnected: () => {
-            if (connectedOnce) catchUpLiveCounts()
-            connectedOnce = true
-            return refreshAll()
-          },
+          onConnected: refreshAll,
           onChange: (id) => {
             void refresh(id)
           },

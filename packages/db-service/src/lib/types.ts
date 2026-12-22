@@ -86,6 +86,7 @@ export const RepositoryRecord = Schema.Struct({
   linearProjectName: Schema.NullOr(Schema.String),
   linearWorkflowStatuses: Schema.Array(LinearTeamWorkflowSelection),
   issuesReconciledAt: Schema.NullOr(Schema.Date),
+  savedPullRequestCount: Schema.NullOr(Schema.Int),
 })
 export type RepositoryRecord = typeof RepositoryRecord.Type
 
@@ -470,6 +471,7 @@ export const RepositorySqlRow = Schema.Struct({
   linearProjectName: Schema.NullOr(Schema.String),
   linearWorkflowStatuses: Schema.String,
   issuesReconciledAt: Schema.NullOr(Schema.DateFromMillis),
+  savedPullRequestCount: Schema.NullOr(Schema.Int),
 }).pipe(
   Schema.encodeKeys({
     forge: "forge",
@@ -493,6 +495,7 @@ export const RepositorySqlRow = Schema.Struct({
     linearProjectName: "linear_project_name",
     linearWorkflowStatuses: "linear_workflow_statuses",
     issuesReconciledAt: "issues_reconciled_at",
+    savedPullRequestCount: "saved_pull_request_count",
   }),
 )
 export type RepositorySqlRow = typeof RepositorySqlRow.Type

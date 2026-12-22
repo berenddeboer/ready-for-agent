@@ -74,11 +74,14 @@ export interface ForgePullRequestObservation<E = unknown> {
     options?: PrStatusCheckDiagnosticsOptions,
   ) => Effect.Effect<readonly PrStatusCheckDiagnostic[], E>
   /**
-   * Count currently open, non-draft pull/merge requests. Azure DevOps is
-   * not implemented and fails with its not-implemented error.
+   * Count all open, non-draft pull/merge requests regardless of author,
+   * branch, labels or Work Item ownership. Unsupported on Azure DevOps.
+   * Repository refresh supplies an absolute deadline (epoch milliseconds)
+   * for a fresh observation independent of live API lookups.
    */
   readonly countOpenNonDraftPullRequests: (
     repository: ForgeRepository,
+    options?: { readonly refreshDeadlineMs: number },
   ) => Effect.Effect<number, E>
 }
 

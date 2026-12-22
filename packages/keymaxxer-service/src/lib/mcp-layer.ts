@@ -50,9 +50,10 @@ const createToolClient = async (
   await client.connect(transport)
 
   return {
-    callTool: (input) =>
+    callTool: (input, signal) =>
       client
         .callTool(input, undefined, {
+          signal,
           timeout: mcpToolCallTimeoutMs(input.name, input.arguments),
         })
         .then((result) => result as never),
