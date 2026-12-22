@@ -75,3 +75,41 @@ export const isDecisiveCiGateObservedRun = (
   const kind = classifyCiGateObservedRun(run)
   return kind === "failure" || kind === "success"
 }
+
+export const ciGateOrderKeyFromIdentity = (
+  runIdentity: string,
+): string | null => {
+  const separator = runIdentity.indexOf(":")
+  const idText =
+    separator === -1 ? runIdentity : runIdentity.slice(0, separator)
+  const attemptText = separator === -1 ? "1" : runIdentity.slice(separator + 1)
+  const runId = Number(idText)
+  const attempt = Number(attemptText)
+  if (!Number.isSafeInteger(runId) || runId <= 0) {
+    return null
+  }
+  const normalizedAttempt =
+    Number.isSafeInteger(attempt) && attempt > 0 ? attempt : 1
+  return ciGateRunOrderKey(runId, normalizedAttempt)
+}
+
+export const ciGateOrderKeyOf = (
+  run: Pick<CiGateObservedRun, "runIdentity" | "orderKey">,
+): string | null => {
+  if (run.orderKey !== undefined && run.orderKey.trim() !== "") {
+    return run.orderKey
+  }
+  return ciGateOrderKeyFromIdentity(run.runIdentity)
+}
+
+export const sortCiGateRunsNewestFirst = (
+  runs: readonly CiGateObservedRun[],
+): readonly CiGateObservedRun[] =>
+  [...runs].sort((left, right) => {
+    const leftKey = ciGateOrderKeyOf(left)
+    const rightKey = ciGateOrderKeyOf(right)
+    if (leftKey === null || rightKey === null) {
+      return 0
+    }
+    return compareCiGateRunOrder(rightKey, leftKey)
+  })

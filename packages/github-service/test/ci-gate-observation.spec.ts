@@ -229,6 +229,7 @@ describe("GitHub CI Gate observation", () => {
       if (!isWorkflowRunsUrl(url)) {
         return new Response("not found", { status: 404 })
       }
+      expect(url.searchParams.has("created")).toBe(false)
       const page = url.searchParams.get("page") ?? "1"
       requestedPages.push(page)
       if (page === "1") {
@@ -252,7 +253,6 @@ describe("GitHub CI Gate observation", () => {
     expect(definition.runs[0]?.runIdentity).toBe("2000:1")
     expect(definition.runs.at(-1)?.runIdentity).toBe("1901:1")
     expect(definition.runs).toHaveLength(100)
-    expect(definition.historyExhausted).toBe(false)
   })
 
   it("returns a qualifying success behind a saved pending bookmark", async () => {
@@ -388,7 +388,6 @@ describe("GitHub CI Gate observation", () => {
     }
     expect(definition.runs[0]?.runIdentity).toBe("2000:1")
     expect(definition.runs).toHaveLength(100)
-    expect(definition.historyExhausted).toBe(false)
   })
 
   it("stops paging at the latest attempt of the last-seen run", async () => {
@@ -722,62 +721,6 @@ describe("GitHub CI Gate observation", () => {
       throw new Error("expected observed definition")
     }
     expect(definition.runs[0]?.runIdentity).toBe("41698504657:1")
-    expect(definition.historyExhausted).toBe(true)
-  })
-
-  it("catch-up fetches one created-bounded page and does not use a shifting offset", async () => {
-    const requested: string[] = []
-    const service = makeGitHubServiceFromToken("token", async (input) => {
-      const url = new URL(String(input))
-      if (isRepoUrl(url)) {
-        return jsonResponse(repoPayload)
-      }
-      if (!isWorkflowRunsUrl(url)) {
-        return new Response("not found", { status: 404 })
-      }
-      requested.push(
-        `${url.searchParams.get("page") ?? "1"}:${url.searchParams.get("created") ?? ""}`,
-      )
-      if (url.searchParams.get("page") !== "1") {
-        throw new Error("catch-up used a shifting page offset")
-      }
-      return jsonResponse({
-        total_count: 50,
-        workflow_runs: [
-          workflowRunPayload({
-            id: 100,
-            event: "push",
-            status: "completed",
-            conclusion: "failure",
-            createdAt: "2025-12-01T00:00:00Z",
-          }),
-        ],
-      })
-    })
-
-    const observation = await Effect.runPromise(
-      service.observeCiGate(repository, {
-        definitionIdentities: ["161335"],
-        lastRunIdentities: {},
-        scope: {
-          kind: "catch_up",
-          definitionIdentity: "161335",
-          notNewerThan: {
-            runIdentity: "200:1",
-            orderKey: "00000000000000000200:000001",
-            createdAt: new Date("2026-01-01T00:00:00Z"),
-          },
-          stopAt: null,
-        },
-      }),
-    )
-    expect(requested).toEqual(["1:<=2026-01-01T00:00:01Z"])
-    const definition = observation.observations[0]
-    expect(definition?.kind).toBe("observed")
-    if (definition?.kind === "observed") {
-      expect(definition.runs[0]?.runIdentity).toBe("100:1")
-      expect(definition.historyExhausted).toBe(true)
-    }
   })
 
   it("inspects the newest pending run when a cancelled run is newer", async () => {
@@ -836,83 +779,6 @@ describe("GitHub CI Gate observation", () => {
     expect(definition.runs[1]?.earlyJobFailure).toBe(true)
     expect(requested).toContain("/repos/acme/widgets/actions/runs/800/jobs")
     expect(requested).not.toContain("/repos/acme/widgets/actions/runs/900/jobs")
-  })
-
-  it("refreshes one pending run above the catch-up page without replacing that page", async () => {
-    const requested: string[] = []
-    const service = makeGitHubServiceFromToken("token", async (input) => {
-      const url = new URL(String(input))
-      requested.push(url.pathname + (url.search ? `?${url.searchParams}` : ""))
-      if (isRepoUrl(url)) {
-        return jsonResponse(repoPayload)
-      }
-      if (url.pathname === "/repos/acme/widgets/actions/runs/450") {
-        return jsonResponse(
-          workflowRunPayload({
-            id: 450,
-            event: "push",
-            status: "completed",
-            conclusion: "failure",
-            createdAt: "2026-02-01T00:00:00Z",
-          }),
-        )
-      }
-      if (!isWorkflowRunsUrl(url)) {
-        return new Response("not found", { status: 404 })
-      }
-      expect(url.searchParams.get("page")).toBe("1")
-      expect(url.searchParams.get("created")).toContain("2026-01-01")
-      return jsonResponse({
-        total_count: 1,
-        workflow_runs: [
-          workflowRunPayload({
-            id: 100,
-            event: "push",
-            status: "completed",
-            conclusion: "success",
-            createdAt: "2025-12-01T00:00:00Z",
-          }),
-        ],
-      })
-    })
-
-    const observation = await Effect.runPromise(
-      service.observeCiGate(repository, {
-        definitionIdentities: ["161335"],
-        lastRunIdentities: {},
-        scope: {
-          kind: "catch_up",
-          definitionIdentity: "161335",
-          notNewerThan: {
-            runIdentity: "200:1",
-            orderKey: "00000000000000000200:000001",
-            createdAt: new Date("2026-01-01T00:00:00Z"),
-          },
-          stopAt: null,
-          revisit: {
-            runIdentity: "450:1",
-            orderKey: "00000000000000000450:000001",
-            createdAt: new Date("2026-02-01T00:00:00Z"),
-          },
-        },
-      }),
-    )
-    const definition = observation.observations[0]
-    expect(definition?.kind).toBe("observed")
-    if (definition?.kind !== "observed") {
-      throw new Error("expected observed definition")
-    }
-    expect(definition.runs.map((run) => run.runIdentity)).toEqual([
-      "100:1",
-      "450:1",
-    ])
-    expect(definition.runs[1]?.rawConclusion).toBe("failure")
-    expect(requested.some((path) => path.includes("/actions/runs/450"))).toBe(
-      true,
-    )
-    expect(
-      requested.some((path) => path.includes("/workflows/161335/runs")),
-    ).toBe(true)
   })
 
   it("reads job details from the completed failure's exact attempt, skipping older pending runs", async () => {

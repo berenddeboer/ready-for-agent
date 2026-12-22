@@ -256,7 +256,8 @@ export const projectRepositoryCiGate = (input: {
         failingRun: toGraphqlFailingRun(observation),
         observedAt: observation.lastObservedAt?.toISOString() ?? null,
         diagnostic: observationDiagnostic(observation),
-        coverageDiagnostic: observation.coverageDiagnostic ?? null,
+        // Older GraphQL clients can still request this nullable field.
+        coverageDiagnostic: null,
       }
     }),
     activeIncident: projectCiFailureIncident(

@@ -247,6 +247,7 @@ describe("GitLab CI Gate observation", () => {
       if (!isPipelinesUrl(url)) {
         return new Response("not found", { status: 404 })
       }
+      expect(url.searchParams.has("created_before")).toBe(false)
       const page = url.searchParams.get("page") ?? "1"
       requestedPages.push(page)
       if (page === "1") {
@@ -270,56 +271,6 @@ describe("GitLab CI Gate observation", () => {
     expect(definition.runs[0]?.runIdentity).toBe("2000:2000")
     expect(definition.runs.at(-1)?.runIdentity).toBe("1901:1901")
     expect(definition.runs).toHaveLength(100)
-    expect(definition.historyExhausted).toBe(false)
-  })
-
-  test("catch-up requests pipelines by creation time, not update time", async () => {
-    let createdBefore: string | null = null
-    let updatedBefore = false
-    const service = makeGitLabServiceFromToken("token", (async (input) => {
-      const url = new URL(String(input))
-      if (isProjectUrl(url)) {
-        return jsonResponse(projectPayload)
-      }
-      if (!isPipelinesUrl(url)) {
-        return new Response("not found", { status: 404 })
-      }
-      createdBefore = url.searchParams.get("created_before")
-      updatedBefore = url.searchParams.has("updated_before")
-      return jsonResponse([
-        pipelinePayload({
-          id: 50,
-          source: "push",
-          status: "failed",
-          createdAt: "2025-12-01T00:00:00.000Z",
-        }),
-      ])
-    }) as typeof fetch)
-
-    const observation = await Effect.runPromise(
-      service.observeCiGate(repository, {
-        definitionIdentities: ["42"],
-        lastRunIdentities: {},
-        scope: {
-          kind: "catch_up",
-          definitionIdentity: "42",
-          notNewerThan: {
-            runIdentity: "100:1",
-            orderKey: "00000000000000000100:000001",
-            createdAt: new Date("2026-01-01T00:00:00.000Z"),
-          },
-          stopAt: null,
-        },
-      }),
-    )
-    const definition = observation.observations[0]
-    expect(createdBefore).toBe("2026-01-01T00:00:01.000Z")
-    expect(updatedBefore).toBe(false)
-    expect(definition?.kind).toBe("observed")
-    if (definition?.kind !== "observed") {
-      throw new Error("expected observed definition")
-    }
-    expect(definition.runs.map((run) => run.runIdentity)).toEqual(["50:50"])
   })
 
   test("returns a qualifying success behind a saved pending bookmark", async () => {
@@ -434,7 +385,6 @@ describe("GitLab CI Gate observation", () => {
     }
     expect(definition.runs[0]?.runIdentity).toBe("2000:2000")
     expect(definition.runs).toHaveLength(100)
-    expect(definition.historyExhausted).toBe(false)
   })
 
   test("marks disabled project CI unavailable without listing pipeline history", async () => {
@@ -567,7 +517,6 @@ describe("GitLab CI Gate observation", () => {
         identity: "42",
         kind: "observed",
         runs: [],
-        historyExhausted: true,
       },
     ])
   })

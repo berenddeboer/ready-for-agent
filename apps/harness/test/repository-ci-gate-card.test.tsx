@@ -1169,35 +1169,35 @@ describe("CI rerun recovery presentation", () => {
     expect(html).toContain("Last checked")
   })
 
-  test("historical coverage notes on an open gate do not report live failure", () => {
-    const ci = latchedWorkflow({
-      identity: "ci.yml",
-      displayLabel: "CI",
-      latestStatus: "completed",
-      latestConclusion: "success",
-    })
-    const html = renderCard(
-      story({
+  test.each(["success", "cancelled", "skipped"])(
+    "ignores legacy coverage messages on an open gate (%s)",
+    (latestConclusion) => {
+      const definition = {
+        ...latchedWorkflow({
+          identity: "ci.yml",
+          displayLabel: "CI",
+          latestStatus: "completed",
+          latestConclusion,
+        }),
+        failureLatched: false,
+        failingRun: null,
+        coverageDiagnostic:
+          "Historical catch-up overlapped an already committed page.",
+      }
+      const open = story({
         status: "OPEN",
         defaultBranch: "trunk",
-        definitions: [
-          {
-            ...ci,
-            failureLatched: false,
-            failingRun: null,
-            coverageDiagnostic:
-              "Historical catch-up stopped: request timed out",
-          },
-        ],
-      }),
-    )
-    expect(html).toContain("Default-branch CI is healthy on trunk.")
-    expect(html).toContain(
-      "CI history coverage · CI: Historical catch-up stopped",
-    )
-    expect(html).not.toContain("CI Gate · Degraded")
-    expect(html).not.toContain("Failing CI")
-  })
+        definitions: [definition],
+      })
+      for (const html of [renderCard(open), renderSettings(open)]) {
+        expect(html).toContain("CI Gate · Open")
+        expect(html).toContain("Default-branch CI is healthy on trunk.")
+        expect(html).not.toContain("CI history coverage")
+        expect(html).not.toContain("Historical catch-up")
+        expect(html).not.toContain("CI Gate · Degraded")
+      }
+    },
+  )
 
   test("a running rerun waits for recovery instead of asking for repair", () => {
     const ciGate = story({

@@ -59,7 +59,6 @@ export type CiGateStoryInput = {
     readonly kind?: string
     readonly failureLatched: boolean
     readonly diagnostic: string | null
-    readonly coverageDiagnostic?: string | null
     readonly latestRun: CiGateStoryRun | null
     readonly failingRun: CiGateStoryFailingRun | null
   }[]
@@ -575,12 +574,6 @@ export const presentCiGateStory = (
       }
     }
 
-    if (hasText(definition.coverageDiagnostic)) {
-      notes.push(
-        `CI history coverage · ${label}: ${definition.coverageDiagnostic}`,
-      )
-    }
-
     if (
       hasText(definition.diagnostic) &&
       !definition.failureLatched &&
@@ -826,14 +819,8 @@ export const presentCiGateStory = (
         (definition) =>
           !definition.failureLatched && hasText(definition.diagnostic),
       )
-      const unresolvedCoverage = input.definitions.some(
-        (definition) =>
-          hasText(definition.coverageDiagnostic) &&
-          (definition.latestRun === null ||
-            classifyLatest(definition.latestRun) !== "success"),
-      )
       explanation =
-        unobserved.length === 0 && !unresolvedCoverage
+        unobserved.length === 0
           ? `Default-branch CI is healthy${where}.`
           : [
               `No failing run has been recorded${where}.`,

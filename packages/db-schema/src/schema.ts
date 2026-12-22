@@ -856,11 +856,7 @@ export const ciGateDefinitionObservation = snakeCase.table(
     observationErrorKind: text({
       enum: ["permission", "not_found", "error"],
     }),
-    /**
-     * Historical Coverage is independent of the latest run. complete, gap,
-     * or truncated. A gap's upper boundary stays fixed while catch-up walks
-     * from progress down to stop.
-     */
+    // Legacy columns retained for existing databases. Gate observations no longer use them.
     coverageState: text({
       enum: ["complete", "gap", "truncated"],
     })
