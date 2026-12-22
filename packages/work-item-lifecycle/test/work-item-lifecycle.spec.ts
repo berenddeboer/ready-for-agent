@@ -13457,6 +13457,9 @@ describe("WorkItemLifecycle", () => {
             }).pipe(Effect.provide(makeRestartTestLayer(steps, dbPath))),
           )
           let blocked: string | undefined
+          // File timestamps can lag Date.now() by a clock tick. Without a gap,
+          // a later change can look older than the completed reply.
+          if (movedBranch || changedAfterCrash) await Bun.sleep(20)
           if (movedBranch) {
             const commit =
               await Bun.$`git -c user.name=Test -c user.email=test@example.org commit-tree HEAD^{tree} -p HEAD -m later`
