@@ -38,15 +38,32 @@ const isGitIgnored = (path: string): boolean =>
 const directories = (path: string): readonly string[] =>
   existsSync(join(root, path)) ? readdirSync(join(root, path)).sort() : []
 
+const captures = (markdown: string, pattern: RegExp): readonly string[] =>
+  [...markdown.matchAll(pattern)].flatMap((match) => match[1] ?? [])
+
 /** Local paths an instruction file sends its reader to, by link or by name. */
-const citedPaths = (markdown: string): readonly string[] => {
-  const links = [...markdown.matchAll(/\]\((?!https?:|#|mailto:)([^)#\s]+)/g)]
-  const named = [
-    ...markdown.matchAll(
-      /`((?:apps|docs|ontology|packages|scripts|\.agents|\.opencode)\/[\w./-]+\.[a-z]{2,5})`/g,
+const citedPaths = (markdown: string) => ({
+  links: captures(markdown, /\]\((?!https?:|#|mailto:)([^)#\s]+)/g),
+  named: captures(
+    markdown,
+    /`((?:apps|docs|ontology|packages|scripts|\.agents|\.opencode)\/[\w./-]+\.[a-z]{2,5})`/g,
+  ),
+})
+
+/** Links resolve from the citing file. Names may also start at the root. */
+const missingPaths = (path: string, markdown: string): readonly string[] => {
+  const { links, named } = citedPaths(markdown)
+  const besideFile = (cited: string) =>
+    existsSync(join(root, dirname(path), cited))
+  return [
+    ...links.filter((cited) => !besideFile(cited)),
+    ...named.filter(
+      (cited) =>
+        !besideFile(cited) &&
+        !existsSync(join(root, cited)) &&
+        !isGitIgnored(cited),
     ),
   ]
-  return [...links, ...named].flatMap((match) => match[1] ?? [])
 }
 
 describe("Nx configuration", () => {
@@ -92,7 +109,13 @@ describe("agent instructions", () => {
       citedPaths(
         "[a](docs/a.md#x) [b](https://b.example) `docs/b.md` `bun test` `docs/<x>.md`",
       ),
-    ).toEqual(["docs/a.md", "docs/b.md"])
+    ).toEqual({ links: ["docs/a.md"], named: ["docs/b.md"] })
+  })
+
+  it("resolves links from the citing file, and names from the root too", () => {
+    expect(
+      missingPaths("docs/adr/x.md", "[a](docs/kanban.md) `docs/kanban.md`"),
+    ).toEqual(["docs/kanban.md"])
   })
 
   it("only sends readers to files that exist", () => {
@@ -100,19 +123,12 @@ describe("agent instructions", () => {
       .filter(
         (path) =>
           /(^|\/)(AGENTS|CLAUDE)\.md$/.test(path) ||
-          /^\.agents\/skills\/[^/]+\/SKILL\.md$/.test(path) ||
+          /^\.agents\/skills\/.+\.md$/.test(path) ||
           /^docs\/(adr\/)?[^/]+\.md$/.test(path) ||
-          /^(CONTRIBUTING|README)\.md$/.test(path),
+          /^(CONTRIBUTING|README|ontology\/README)\.md$/.test(path),
       )
       .flatMap((path) =>
-        citedPaths(read(path))
-          .filter(
-            (cited) =>
-              !existsSync(join(root, dirname(path), cited)) &&
-              !existsSync(join(root, cited)) &&
-              !isGitIgnored(cited),
-          )
-          .map((cited) => `${path} -> ${cited}`),
+        missingPaths(path, read(path)).map((cited) => `${path} -> ${cited}`),
       )
     expect(missing).toEqual([])
   })

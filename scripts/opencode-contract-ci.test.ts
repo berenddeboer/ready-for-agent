@@ -108,9 +108,10 @@ describe("OpenCode contract CI wiring", () => {
       ),
       jump ?? "",
     ]
-    const documented = read("packages/opencode/CLI-CONTRACT.md").replace(
-      /\{[^}]*\}|<[^>]*>/g,
-      "*",
+    const documented = new Set(
+      read("packages/opencode/CLI-CONTRACT.md")
+        .replace(/\{[^}]*\}|<[^>]*>/g, "*")
+        .match(/--[a-z][a-z-]*|\/api(?:\/[\w*-]+)+/g),
     )
     const used = sources.flatMap((source) => {
       const code = source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "")
@@ -124,7 +125,7 @@ describe("OpenCode contract CI wiring", () => {
     expect(used).toContain("--standalone")
     expect(used).toContain("/api/session/*/interrupt")
     expect(
-      [...new Set(used)].filter((token) => !documented.includes(token)),
+      [...new Set(used)].filter((token) => !documented.has(token)),
       "Add the invocation to packages/opencode/CLI-CONTRACT.md with a contract case",
     ).toEqual([])
   })
