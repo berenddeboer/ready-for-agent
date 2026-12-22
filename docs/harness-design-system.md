@@ -703,7 +703,7 @@ A permanent fixture at the **foot of the Queue platform**, always rendered
   so operators recognize the primary action on Repos. Clicking the control
   starts **Implement now** immediately; it does not open a choice menu. The
   same implementable row also keeps a rightmost kebab with **Implement now**,
-  **Implement with...**, and **Implement locally**, in that order. Implement
+  **Implement with...**, and **Build only**, in that order. Implement
   with opens the ephemeral issue-scoped execution-profile dialog described by
   ADR 0052; Queue for blocked issues stays kebab-only and is not illustrated
   here.

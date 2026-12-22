@@ -97,10 +97,10 @@ action.
 
 <img src="docs/repos-implement-button.png" alt="Ready for Agent implement issue button" width="90%" />
 
-   Alternatively you can open the issue's kebab menu and pick **Implement
-   locally** to stop before the PR and inspect the work yourself.
+   Alternatively you can open the issue's kebab menu and pick **Build
+   only** to stop before the PR and inspect the work yourself.
 
-<img src="docs/repos-implement-locally.png" alt="Ready for Agent implement locally menu" width="90%" />
+<img src="docs/repos-implement-locally.png" alt="Ready for Agent Build only menu option" width="90%" />
 
 ## Requirements
 
@@ -212,7 +212,7 @@ select another supported backend in Settings.
   repos, cheaper ones for the rest.
 - Per-repo Merge Policy: Off (human merge), Classify (risk-assessed
   merge), or Always (skip classify; no CI is green only for Always).
-- "Implement locally" to inspect the work before any commit or PR
+- "Build only" to inspect the work before any commit or PR
   exists.
 - Select a parent issue and it implements all child issues.
 - Optionally include `ready-for-agent` issues created by any author,
@@ -267,7 +267,7 @@ PRs merge unattended. Always skips Classify and, after the Check-Start
 Deadline, treats an absence of CI as green. Pending, failed, and
 Expected checks still block.
 
-Pick the "Implement locally" option to implement the issue in the new
+Pick the "Build only" option to implement the issue in the new
 worktree, but without creating a PR yet. This allows you to test and
 verify before a commit or PR exists.
 
@@ -649,7 +649,7 @@ Yes. See
 
 5. Can I implement something locally, and then verify the work myself?
 
-Yes — pick "Implement locally" from the kebab menu; see [Working on
+Yes — pick "Build only" from the kebab menu; see [Working on
 issues](#working-on-issues).
 
 6. Can I use a different model or coding agent per repo?

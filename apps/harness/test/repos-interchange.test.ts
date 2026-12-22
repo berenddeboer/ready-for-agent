@@ -181,7 +181,7 @@ describe("Interchange phase 4: repos page + blank slate", () => {
     expect(implementAction).toContain("onClick={startImplementNow}")
     expect(implementAction).not.toContain('aria-haspopup="menu"')
     expect(implementAction).not.toContain('role="menu"')
-    expect(implementAction).not.toContain("Implement locally")
+    expect(implementAction).not.toContain("Build only")
     const actionHandlers = sliceBetweenMarkers(
       issues,
       "const startImplementNow = () => {",
