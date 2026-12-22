@@ -1,4 +1,11 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  writeFile,
+} from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { BunServices } from "@effect/platform-bun"
@@ -82,6 +89,7 @@ const stubOpencode = (impl: {
   }) => Effect.Effect<{ sessionId: string; assistantText: string }, never>
   readonly continueTurn?: (input: {
     readonly sessionId: string
+    readonly promptFromHistory?: (history: readonly string[]) => string
     readonly prompt: string
     readonly cwd: string
     readonly model: string
@@ -664,6 +672,130 @@ describe("buildReviewingPrompt", () => {
 })
 
 describe("review", () => {
+  it("replays BER-133 through compaction, a final scope decision and explicit acceptance", () =>
+    withTempGit(async (root) => {
+      const context = baseContext(root, { reviewModel: "opencode/reviewer" })
+      const path = scopeHandoffPath(root)
+      const original =
+        "BER-133: Serve cached PR counts without blocking local actions. Keep credential changes isolated."
+      const amended = `${original} Operator: Refresh counts on detectable credential changes.`
+      const accepted = `${amended} Operator accepted undetectable replacements on Resume.`
+      const reason =
+        "Undetectable credential replacements require broader tracking."
+      const request =
+        "Replacements without a signal are invisible. Accept this limitation or expand tracking? I recommend acceptance."
+      await mkdir(join(root, ".ready-for-agent"))
+      await writeFile(path, original)
+      await writeHook(root, "#!/usr/bin/env bash\nexit 0\n")
+      const history: string[] = []
+      const sent: string[] = []
+      const backend = stubOpencode({
+        continueTurn: ({ prompt, promptFromHistory, sessionId, model }) =>
+          Effect.promise(async () => {
+            if (!promptFromHistory) throw new Error("Expected substantive turn")
+            expect(promptFromHistory([])).toBe(prompt)
+            expect(
+              promptFromHistory([prompt.replace(context.workItemId, "other")]),
+            ).toBe(prompt)
+            expect(promptFromHistory([`Quoted:\n${prompt}`])).toBe(prompt)
+            expect(promptFromHistory([`${prompt}\nOther task`])).toBe(prompt)
+            expect(
+              promptFromHistory([
+                prompt.replace("Validate evidence and scope", "obsolete"),
+              ]),
+            ).toBe(prompt)
+            const selected = promptFromHistory(history)
+            history.push(selected)
+            const turn = sent.push(selected)
+            expect(
+              selected.match(/READY_FOR_AGENT_RESULT: DECISION_NEEDED/g),
+            ).toHaveLength(1)
+            const full = [1, 2, 11, 12].includes(turn)
+            expect(selected.includes("Validate evidence and scope")).toBe(full)
+            expect(selected.includes("<scope_handoff>")).toBe(
+              full || turn === 10 || turn === 14,
+            )
+            if (!full) {
+              // At turn ten the backend selected a continuation just before
+              // compaction. Only the submitted prompt and files remain usable.
+              if (turn === 10) history.splice(0, 8)
+              const fallback =
+                /after compaction\), read them from "([^"]+)"/.exec(
+                  selected,
+                )?.[1]
+              if (!fallback) throw new Error("Missing instruction fallback")
+              const guidance = await readFile(fallback, "utf8")
+              expect(guidance).toContain("Validate evidence and scope")
+              expect(guidance).toContain(context.workItemId)
+              expect(prompt.startsWith(guidance)).toBe(true)
+              expect(selected).toContain("complete reconciled handoff")
+              expect(selected).toContain("commit, push or PR")
+              expect(selected).toContain(
+                model === context.reviewModel
+                  ? "entire current product diff"
+                  : "No full review",
+              )
+            }
+            if (turn === 9) await writeFile(path, amended)
+            if (turn === 10) {
+              expect(selected).toContain(amended)
+            }
+            if (turn === 14) {
+              expect(selected).toContain(accepted)
+              return {
+                sessionId,
+                assistantText: "READY_FOR_AGENT_RESULT: REVIEW_CLEAN",
+              }
+            }
+            if (turn === 11 || turn === 13) {
+              expect(selected).toContain(reason)
+              expect(selected).toContain(
+                "Investigate new or materially changed findings",
+              )
+              expect(selected).toContain("neither operator acceptance")
+              expect(selected).toContain("ask for the scope decision now")
+            }
+            if (turn === 13)
+              return {
+                sessionId,
+                assistantText: `${request}\nREADY_FOR_AGENT_RESULT: DECISION_NEEDED`,
+              }
+            if (model === context.reviewModel)
+              return {
+                sessionId,
+                assistantText: `Defect ${turn}${turn >= 9 ? ` and ${reason}` : ""}\nREADY_FOR_AGENT_RESULT: REVIEW_HAS_FINDINGS: medium`,
+              }
+            await writeFile(
+              join(root, "change.txt"),
+              `Fixed defect ${turn - 1}\n`,
+            )
+            return {
+              sessionId,
+              assistantText:
+                turn >= 10
+                  ? `READY_FOR_AGENT_RESULT: REVIEW_FIXED_AND_DEFERRED: medium: ${reason}`
+                  : "READY_FOR_AGENT_RESULT: REVIEW_FIXED",
+            }
+          }),
+      })
+      expect(await run(review(context), backend)).toEqual({
+        _tag: "decision_needed",
+        request,
+      })
+      expect(sent).toHaveLength(13)
+      expect(await readdir(join(root, ".ready-for-agent"))).toEqual([
+        "scope.md",
+      ])
+      // Pre-change full prompts, normalized to /worktree, before and after the edit.
+      const before = 5 * 3405 + 4 * 4594 + 2 * 3464 + 2 * 4653
+      const after = sent.join("").replaceAll(root, "/worktree").length
+      expect(after).toBeLessThan(before)
+      console.log({ before, after })
+      await writeFile(path, accepted)
+      expect(await run(review(context), backend)).toEqual({ _tag: "clean" })
+      expect(sent).toHaveLength(14)
+    }))
+
   it("persists operator scope across review, repair, and Retry without treating handoff edits as product changes", () =>
     withTempGit(async (root) => {
       const sessionId = "ses_scope_handoff"
@@ -1518,7 +1650,7 @@ describe("review", () => {
       expect(continues[2]!.model).toBe("opencode/build-model")
       expect(continues[2]!.thinkingLevel).toBe("high")
       expect(continues[2]!.command).toBeUndefined()
-      expect(continues[2]!.prompt).toBe(buildRerunAssessmentPrompt())
+      expect(continues[2]!.prompt).toContain(buildRerunAssessmentPrompt())
       expect(continues[2]!.prompt).toContain(
         "direct, localized, and semantics-preserving",
       )
@@ -1547,6 +1679,7 @@ describe("review", () => {
               })
             }
             if (isAssessmentTurn(input)) {
+              expect(input.prompt).toContain("leftover import order")
               return Effect.succeed({
                 sessionId: "ses_implement_session",
                 assistantText:
