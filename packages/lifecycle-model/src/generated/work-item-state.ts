@@ -88,6 +88,7 @@ export const STEP_RUN_REASONS = [
   "timeout",
   "transient_provider_error",
   "waiting_for_agent_turn",
+  "waiting_for_local_capacity",
   "waiting_for_spec_hierarchy",
   "worker_restarted",
 ] as const
@@ -170,9 +171,11 @@ export const STEP_RUN_REASON = {
   timeout: "timeout",
   /** The Step Run ended because the Agent Backend classified a temporary provider capacity, rate-limit, or server error. Provider Recovery may schedule another attempt of the same Lifecycle Step; this does not consume Autonomous Retry Budget. */
   transientProviderError: "transient_provider_error",
-  /** Mid-run: the Step Run is Running but blocked on maxConcurrentAgentTurns. */
+  /** Waiting for model capacity because maxConcurrentAgentTurns is reached. A Step Run still waiting for its first capacity stays Queued; a later wait is mid-run. */
   waitingForAgentTurn: "waiting_for_agent_turn",
-  /** Validate Spec did not start an Agent Turn because the original Issue Tracker did not confirm a complete, nonempty, closed hierarchy. Release the Worker Slot and wait for a new all-closed observation. */
+  /** Waiting for local machine capacity because maxConcurrentWorkItems is reached. A Step Run still waiting for its first capacity stays Queued; a later wait is mid-run. */
+  waitingForLocalCapacity: "waiting_for_local_capacity",
+  /** Validate Spec did not start an Agent Turn because the original Issue Tracker did not confirm a complete, nonempty, closed hierarchy. Take no capacity and wait for a new all-closed observation. */
   waitingForSpecHierarchy: "waiting_for_spec_hierarchy",
   /** The prior harness or job-worker process ended while the Step Run was still Running. */
   workerRestarted: "worker_restarted",
@@ -218,8 +221,9 @@ export const STEP_RUN_REASON_DEFINITIONS = {
   thinking_level_not_in_catalog: "An agent-dependent step is blocked because the resolved Thinking Level is not advertised by the governing Agent Model's current catalog entry. Rejected before the backend CLI is spawned.",
   timeout: "The Step Run ended because the Lifecycle Step exceeded its configured timeout budget: an aggregate maximum duration, or for Review a no-progress interval without a completed checkpoint.",
   transient_provider_error: "The Step Run ended because the Agent Backend classified a temporary provider capacity, rate-limit, or server error. Provider Recovery may schedule another attempt of the same Lifecycle Step; this does not consume Autonomous Retry Budget.",
-  waiting_for_agent_turn: "Mid-run: the Step Run is Running but blocked on maxConcurrentAgentTurns.",
-  waiting_for_spec_hierarchy: "Validate Spec did not start an Agent Turn because the original Issue Tracker did not confirm a complete, nonempty, closed hierarchy. Release the Worker Slot and wait for a new all-closed observation.",
+  waiting_for_agent_turn: "Waiting for model capacity because maxConcurrentAgentTurns is reached. A Step Run still waiting for its first capacity stays Queued; a later wait is mid-run.",
+  waiting_for_local_capacity: "Waiting for local machine capacity because maxConcurrentWorkItems is reached. A Step Run still waiting for its first capacity stays Queued; a later wait is mid-run.",
+  waiting_for_spec_hierarchy: "Validate Spec did not start an Agent Turn because the original Issue Tracker did not confirm a complete, nonempty, closed hierarchy. Take no capacity and wait for a new all-closed observation.",
   worker_restarted: "The prior harness or job-worker process ended while the Step Run was still Running.",
 } as const satisfies Record<StepRunReason, string>
 

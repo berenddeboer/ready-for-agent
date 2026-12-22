@@ -14,14 +14,14 @@ import { GitHubService } from "@ready-for-agent/github-service"
 import { GitLabService } from "@ready-for-agent/gitlab-service"
 import { KeymaxxerService } from "@ready-for-agent/keymaxxer-service"
 import { LinearService } from "@ready-for-agent/linear-service"
+import { assessChanges } from "./assess-changes.js"
 import {
   CurrentCapturedAgentBackendId,
   CurrentStepRun,
   CurrentTurnStopTracker,
-  SharedAgentTurnAdmission,
+  SharedCapacityGate,
   limitAgentTurns,
-} from "./agent-turn-limiter.js"
-import { assessChanges } from "./assess-changes.js"
+} from "./capacity-gate.js"
 import {
   CheckoutExecution,
   type CheckoutExecutionShape,
@@ -153,18 +153,14 @@ export const LifecycleStepsLive = Layer.effect(
           return yield* activeAgentBackend.inspectBackend(captured, input)
         }),
     })
-    const admission = yield* SharedAgentTurnAdmission
-    const agentBackend = yield* limitAgentTurns(
-      routedAgentBackend,
-      db,
-      sql,
-      admission,
-    )
+    const gate = yield* SharedCapacityGate
+    const agentBackend = limitAgentTurns(routedAgentBackend, gate)
 
     const services = Layer.mergeAll(
       Layer.succeed(DbService, db),
       Layer.succeed(KeymaxxerService, keymaxxer),
       Layer.succeed(CheckoutExecution, checkout),
+      Layer.succeed(SharedCapacityGate, gate),
       Layer.succeed(FileSystem.FileSystem, fs),
       Layer.succeed(Path.Path, path),
       Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
@@ -182,17 +178,8 @@ export const LifecycleStepsLive = Layer.effect(
 
     return LifecycleSteps.of({
       createWorktree: (context) => withServices(createWorktree(context)),
-      // Recheck after acquiring an Agent Turn permit, not before another
-      // potentially long wait. Use the routed backend without double admission.
       validateSpec: (context, input) =>
-        admission.withPermit(
-          context.repositoryId,
-          withServices(
-            validateSpec(context, input).pipe(
-              Effect.provideService(AgentBackend, routedAgentBackend),
-            ),
-          ),
-        ),
+        withServices(validateSpec(context, input)),
       installDependencies: (context) =>
         withServices(installDependencies(context)),
       implement: (context) => withServices(implement(context)),

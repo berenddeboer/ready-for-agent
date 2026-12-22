@@ -6,7 +6,7 @@ Always skips only Decide PR Merge after the normal pre-merge lifecycle settles. 
 
 ## Consequences
 
-- Child Work Items remain independent under the global Worker Slot limit; siblings may run concurrently.
+- Child Work Items remain independent under the shared concurrency limits (ADR 0087); siblings may run concurrently.
 - Enrollment is atomic: failure creates no partial Work Items or Merge Policy pins.
 - Open children without unfinished Work Items are enrolled together (Implement Now or Queue); existing unfinished child Work Items are adopted in the same atomic request by pinning Always without reset or duplication.
 - A merge-related Needs Human handoff on an adopted Work Item remains stopped; pinning Always does not clear the handoff or enqueue Merge PR.

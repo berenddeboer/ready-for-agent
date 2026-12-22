@@ -6,7 +6,6 @@ import {
   Effect,
   Layer,
   Option,
-  Ref,
   Result,
   Schedule,
   Schema,
@@ -35,6 +34,7 @@ import {
 import { KeymaxxerService } from "@ready-for-agent/keymaxxer-service"
 import { QueueService } from "@ready-for-agent/queue-service"
 import {
+  LIFECYCLE_JOB_VISIBILITY_GRACE,
   WorkItemLifecycle,
   WorkItemProviderRecoveryJob,
   WorkItemStepJob,
@@ -52,7 +52,6 @@ export {
   enqueuePollingAutoHealJob,
 }
 export const JOB_VISIBILITY_TIMEOUT = Duration.minutes(5)
-const LIFECYCLE_JOB_VISIBILITY_GRACE = Duration.minutes(1)
 const JOB_IDLE_POLL_INTERVAL = Duration.millis(1500)
 const ORPHAN_RECOVERY_INTERVAL = Duration.seconds(30)
 const REFRESH_REPOSITORY_TAG = "refresh-repository"
@@ -472,9 +471,8 @@ const claimAndRunRefreshJob = (
 
 /**
  * Claim-and-fork lifecycle Step Runs so multiple Work Items can progress in
- * parallel. Concurrency is bounded from Config: enough fibers that OpenCode
- * can reach max concurrent sessions, plus headroom for non-OpenCode steps.
- * Agent Turn concurrency is capped separately at the Agent Backend boundary.
+ * parallel. Every due job is claimed: the shared capacity gate decides what
+ * runs, and it can only order the requests it can see.
  */
 const runLifecycleClaimLoop = (
   generation: number,
@@ -485,13 +483,8 @@ const runLifecycleClaimLoop = (
   Effect.gen(function* () {
     const queue = yield* QueueService
     const lifecycle = yield* WorkItemLifecycle
-    const db = yield* DbService
-    const activeRuns = yield* Ref.make(0)
     const sleepIdle = yield* Schedule.toStepWithSleep(
       Schedule.spaced(idlePollInterval).pipe(Schedule.jittered),
-    )
-    const sleepBusy = yield* Schedule.toStepWithSleep(
-      Schedule.spaced(Duration.millis(50)),
     )
     let nextOrphanRecoveryAt = 0
     const lifecycleJobVisibilityTimeout = Duration.millis(
@@ -511,21 +504,6 @@ const runLifecycleClaimLoop = (
           ),
         )
         nextOrphanRecoveryAt = now + Duration.toMillis(orphanRecoveryInterval)
-      }
-
-      const maxConcurrentStepRuns = yield* db.getConfig.pipe(
-        Effect.map((config) => {
-          const maxWorkItems = Math.max(1, config.maxConcurrentWorkItems)
-          const maxSessions = Math.max(1, config.maxConcurrentAgentTurns)
-          // Fiber budget so Worker Slot admission and non-OpenCode steps are not undercut.
-          return Math.max(maxWorkItems, maxSessions * 2)
-        }),
-        Effect.orElseSucceed(() => 5),
-      )
-      const active = yield* Ref.get(activeRuns)
-      if (active >= maxConcurrentStepRuns) {
-        yield* sleepBusy(undefined).pipe(Effect.asVoid)
-        continue
       }
 
       const claimed = yield* QueueService.claim(
@@ -649,7 +627,6 @@ const runLifecycleClaimLoop = (
         continue
       }
 
-      yield* Ref.update(activeRuns, (n) => n + 1)
       yield* lifecycle.runStep(payload.stepRunId).pipe(
         Effect.tapError((error) =>
           Effect.logError("Work Item Lifecycle Job failed", {
@@ -659,7 +636,6 @@ const runLifecycleClaimLoop = (
           }),
         ),
         Effect.ignore,
-        Effect.ensuring(Ref.update(activeRuns, (n) => Math.max(0, n - 1))),
         Effect.forkDetach({ startImmediately: true }),
       )
     }

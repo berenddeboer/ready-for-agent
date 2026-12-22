@@ -1,5 +1,12 @@
 import { createHash } from "node:crypto"
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  writeFile,
+} from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Effect } from "effect"
@@ -406,6 +413,7 @@ describe("runMigrations", () => {
           { name: "20261202140000_confirmed_merge_observation" },
           { name: "20261205120000_issue_backlog" },
           { name: "20261222090000_remote_execution" },
+          { name: "20261222120000_drop_worker_slots" },
         ])
       }).pipe(Effect.provide(SqliteTest)),
     )
@@ -1556,6 +1564,54 @@ describe("runMigrations", () => {
             remote_execution: null,
           },
         ])
+      }).pipe(Effect.provide(SqliteTest)),
+    )
+  })
+
+  it("keeps saved concurrency limits and legacy waiters when Worker Slots are dropped", async () => {
+    const dropWorkerSlots = "20261222120000_drop_worker_slots"
+    const names = (
+      await readdir(defaultMigrationsFolder, { withFileTypes: true })
+    )
+      .filter((entry) => entry.isDirectory())
+      .map(({ name }) => name)
+      .sort()
+    const sources = await Promise.all(
+      names.map(async (name) => ({
+        name,
+        sql: await readFile(
+          join(defaultMigrationsFolder, name, "migration.sql"),
+          "utf8",
+        ),
+      })),
+    )
+    const prior = sources.filter(({ name }) => name !== dropWorkerSlots)
+    expect(prior).toHaveLength(sources.length - 1)
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* runMigrationsFromSources(prior)
+        yield* sql.unsafe(
+          "INSERT OR IGNORE INTO config (id, created_at, updated_at) VALUES ('default', 1, 1)",
+        )
+        const limits = sql.unsafe(
+          "SELECT max_concurrent_agent_turns AS model, max_concurrent_work_items AS local FROM config",
+        )
+        yield* sql.unsafe(
+          "UPDATE config SET max_concurrent_agent_turns = 7, max_concurrent_work_items = 3",
+        )
+        const before = yield* limits
+        expect(before).toEqual([{ model: 7, local: 3 }])
+
+        yield* runMigrationsFromSources(sources)
+
+        expect(yield* limits).toEqual(before)
+        const columns = (yield* sql.unsafe(
+          "SELECT name FROM pragma_table_info('work_item')",
+        )) as readonly { readonly name: string }[]
+        const names = columns.map(({ name }) => name)
+        expect(names).not.toContain("holds_worker_slot")
+        expect(names).toContain("waiting_since")
       }).pipe(Effect.provide(SqliteTest)),
     )
   })

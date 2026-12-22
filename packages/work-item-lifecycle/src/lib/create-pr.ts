@@ -43,7 +43,7 @@ import {
   forgeDisplayName,
   resolveAgentTurnForgeAuth,
 } from "./agent-turn-forge-auth.js"
-import { CurrentStepRun } from "./agent-turn-limiter.js"
+import { CurrentStepRun, LOCAL_WORK, withCapacity } from "./capacity-gate.js"
 import { CheckoutExecution, runGitInWorktree } from "./checkout-execution.js"
 import {
   CreatePrCredentialError,
@@ -922,11 +922,10 @@ export const createPr = (context: LifecycleStepContext) =>
       }),
       attemptNative: Effect.gen(function* () {
         const pushTokenName = yield* resolveNativePushTokenName(repository)
-        const push = yield* attemptNativePush(
-          worktreePath,
-          branch,
-          repository,
-          pushTokenName,
+        // Runs the repository's pre-push hook.
+        const push = yield* withCapacity(
+          LOCAL_WORK,
+          attemptNativePush(worktreePath, branch, repository, pushTokenName),
         )
         if (!push.ok) {
           return { ok: false, diagnostics: push.diagnostics } as const

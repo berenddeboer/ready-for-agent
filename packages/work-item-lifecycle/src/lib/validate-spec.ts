@@ -19,6 +19,7 @@ import {
 } from "@ready-for-agent/github-service"
 import { STEP_RUN_REASON } from "@ready-for-agent/lifecycle-model"
 import { LinearService } from "@ready-for-agent/linear-service"
+import { AGENT_WORK, asAgentDecision, withCapacity } from "./capacity-gate.js"
 import { refreshSpecValidationCheckout } from "./create-worktree.js"
 import {
   SpecWaiverOption,
@@ -1042,6 +1043,7 @@ export const validateSpec = (
             ].join("\n\n"),
           })
           .pipe(
+            asAgentDecision,
             Effect.flatMap((result) =>
               Schema.decodeUnknownEffect(DraftsJson)(
                 result.assistantText?.trim(),
@@ -1082,100 +1084,121 @@ export const validateSpec = (
         saved.session_id,
       )
     }
-    let descendants = yield* observeSpecBeforeTurn(
-      context.repositoryId,
-      input.spec,
-    )
-    if (descendants === undefined) return { kind: "waiting" as const }
+    if (
+      (yield* observeSpecBeforeTurn(context.repositoryId, input.spec)) ===
+      undefined
+    ) {
+      return { kind: "waiting" as const }
+    }
     const currentSpec = yield* readCurrentSpec(context.repositoryId, input.spec)
     if (currentSpec === undefined) return { kind: "waiting" as const }
-    const backend = yield* AgentBackend
-    const db = yield* DbService
-    // Read the handoff from the ledger even when Resume supplied an answer.
-    const [handoff] = yield* sql.unsafe<{ reason_message: string | null }>(
-      `SELECT reason_message FROM step_run
-       WHERE work_item_id = ? AND step = 'validate_spec'
-         AND status = 'succeeded' AND reason_code = ?
-       ORDER BY finished_at DESC, rowid DESC LIMIT 1`,
-      [context.workItemId, STEP_RUN_REASON.decisionNeeded],
-    )
-    const priorDecision = handoff?.reason_message ?? null
-    // Descendants can land while the operator is deciding. Keep the same
-    // session and checkout, but re-anchor delivery evidence to integration.
-    startingCommitOid = yield* refreshSpecValidationCheckout(worktreePath).pipe(
-      Effect.mapError((cause) =>
-        failed("Could not refresh the Spec Validation checkout.", cause),
-      ),
-    )
-    // Persist the new anchor before a session can be saved mid-turn.
-    if (startingCommitOid !== context.startingCommitOid) {
-      yield* sql
-        .unsafe("UPDATE work_item SET starting_commit_oid = ? WHERE id = ?", [
-          startingCommitOid,
-          context.workItemId,
-        ])
-        .pipe(
+    // Hold the capacity from here so no wait can separate the evidence below
+    // from the turn that evaluates it.
+    const evaluated = yield* withCapacity(
+      AGENT_WORK,
+      Effect.gen(function* () {
+        const backend = yield* AgentBackend
+        const db = yield* DbService
+        // Read the handoff from the ledger even when Resume supplied an answer.
+        const [handoff] = yield* sql.unsafe<{ reason_message: string | null }>(
+          `SELECT reason_message FROM step_run
+           WHERE work_item_id = ? AND step = 'validate_spec'
+             AND status = 'succeeded' AND reason_code = ?
+           ORDER BY finished_at DESC, rowid DESC LIMIT 1`,
+          [context.workItemId, STEP_RUN_REASON.decisionNeeded],
+        )
+        const priorDecision = handoff?.reason_message ?? null
+        // Descendants can land while the operator is deciding. Keep the same
+        // session and checkout, but re-anchor delivery evidence to integration.
+        startingCommitOid = yield* refreshSpecValidationCheckout(
+          worktreePath,
+        ).pipe(
           Effect.mapError((cause) =>
-            failed(
-              "Could not save the integrated revision for Spec Validation.",
-              cause,
-            ),
+            failed("Could not refresh the Spec Validation checkout.", cause),
           ),
         )
-    }
-    descendants = yield* observeSpecBeforeTurn(context.repositoryId, input.spec)
-    if (descendants === undefined) return { kind: "waiting" as const }
-    const evaluatedCommit = startingCommitOid
-    const conversations = yield* readClosingConversations(
-      context.repositoryId,
-      input.spec,
-      descendants,
-    )
-    const reportContext = {
-      priorFollowUps:
-        input.priorFollowUps ??
-        savedSpecFollowUps(saved?.spec_validation_findings ?? null),
-      conversations,
-      confirmedWaivers: input.confirmedWaivers,
-    }
-    const turn = {
-      prompt: prompt(
-        { ...input, descendants, priorFollowUps: reportContext.priorFollowUps },
-        currentSpec,
-        evaluatedCommit,
-        priorDecision,
-        context.resumeAnswer,
-        context.completionSummary ?? input.previousEvidence ?? null,
-        conversations,
-      ),
-      cwd: worktreePath,
-      model: context.model,
-      thinkingLevel: context.thinkingLevel,
-      timeout:
-        context.maxDuration ?? DEFAULT_LIFECYCLE_MAX_DURATIONS.validate_spec,
-      onSessionId: (sessionId: string) =>
-        persistSessionIdMidRun(
-          context.workItemId,
-          sessionId,
+        // Persist the new anchor before a session can be saved mid-turn.
+        if (startingCommitOid !== context.startingCommitOid) {
+          yield* sql
+            .unsafe(
+              "UPDATE work_item SET starting_commit_oid = ? WHERE id = ?",
+              [startingCommitOid, context.workItemId],
+            )
+            .pipe(
+              Effect.mapError((cause) =>
+                failed(
+                  "Could not save the integrated revision for Spec Validation.",
+                  cause,
+                ),
+              ),
+            )
+        }
+        const descendants = yield* observeSpecBeforeTurn(
           context.repositoryId,
+          input.spec,
+        )
+        if (descendants === undefined) return undefined
+        const evaluatedCommit = startingCommitOid
+        const conversations = yield* readClosingConversations(
+          context.repositoryId,
+          input.spec,
+          descendants,
+        )
+        const reportContext = {
+          priorFollowUps:
+            input.priorFollowUps ??
+            savedSpecFollowUps(saved?.spec_validation_findings ?? null),
+          conversations,
+          confirmedWaivers: input.confirmedWaivers,
+        }
+        const turn = {
+          prompt: prompt(
+            {
+              ...input,
+              descendants,
+              priorFollowUps: reportContext.priorFollowUps,
+            },
+            currentSpec,
+            evaluatedCommit,
+            priorDecision,
+            context.resumeAnswer,
+            context.completionSummary ?? input.previousEvidence ?? null,
+            conversations,
+          ),
+          cwd: worktreePath,
+          model: context.model,
+          thinkingLevel: context.thinkingLevel,
+          timeout:
+            context.maxDuration ??
+            DEFAULT_LIFECYCLE_MAX_DURATIONS.validate_spec,
+          onSessionId: (sessionId: string) =>
+            persistSessionIdMidRun(
+              context.workItemId,
+              sessionId,
+              context.repositoryId,
+            ).pipe(
+              Effect.provideService(DbService, db),
+              Effect.provideService(SqlClient.SqlClient, sql),
+            ),
+        }
+        const result = yield* (
+          context.sessionId
+            ? backend.continueTurn({
+                ...turn,
+                sessionId: context.sessionId,
+                replyToPromptOnly: true,
+              })
+            : backend.startTurn(turn)
         ).pipe(
-          Effect.provideService(DbService, db),
-          Effect.provideService(SqlClient.SqlClient, sql),
-        ),
-    }
-    const result = yield* (
-      context.sessionId
-        ? backend.continueTurn({
-            ...turn,
-            sessionId: context.sessionId,
-            replyToPromptOnly: true,
-          })
-        : backend.startTurn(turn)
-    ).pipe(
-      Effect.mapError((cause) =>
-        failed("Spec Validation agent turn failed.", cause),
-      ),
+          Effect.mapError((cause) =>
+            failed("Spec Validation agent turn failed.", cause),
+          ),
+        )
+        return { descendants, evaluatedCommit, reportContext, result }
+      }),
     )
+    if (evaluated === undefined) return { kind: "waiting" as const }
+    const { descendants, evaluatedCommit, reportContext, result } = evaluated
     if (!result.sessionId.trim()) {
       return yield* failed("Spec Validation agent did not return a session ID.")
     }

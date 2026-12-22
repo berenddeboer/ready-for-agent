@@ -1217,7 +1217,6 @@ it.each([
           expect(parked).toMatchObject({
             state: "validate_spec",
             sessionId: null,
-            holdsWorkerSlot: false,
             completionSummary: null,
           })
           expect(parked.stepRuns.at(-1)?.reasonCode).toBe(
@@ -1225,7 +1224,6 @@ it.each([
           )
           expect(turns).toBe(0)
           yield* lifecycle.considerSpecValidation(saved.repository, reopened)
-          expect(yield* lifecycle.admitWaitingWorkItems).toBe(0)
           expect(
             (yield* lifecycle.getWorkItem(saved.id)).stepRuns,
           ).toHaveLength(2)
@@ -1283,7 +1281,6 @@ it.each([
               state: "needs_human",
               failureCode: "decision_needed",
               sessionId,
-              holdsWorkerSlot: false,
             })
             expect(parked.failureMessage).toContain(question)
             expect(parked.failureMessage).toContain(evidence)
@@ -1325,7 +1322,6 @@ it.each([
             expect(held).toMatchObject({
               state: "validate_spec",
               sessionId,
-              holdsWorkerSlot: false,
             })
             expect(held.stepRuns.at(-1)?.reasonCode).toBe(
               "waiting_for_spec_hierarchy",
@@ -1431,7 +1427,6 @@ it.each([
             state: decision === "authorship" ? "needs_human" : "complete",
             sessionId,
             startingCommitOid: integratedCommit,
-            holdsWorkerSlot: false,
             pullRequestNumber: null,
           })
           if (decision === "authorship") {

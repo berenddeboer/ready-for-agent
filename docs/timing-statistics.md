@@ -14,8 +14,8 @@ adds a step-level breakdown:
 
 Repository, completion window, Agent Backend, Model, view, Overview lane
 and selected step are kept in the URL. Data refreshes every minute and on
-demand. Task dialogs show recorded outcomes, reasons, queueing, Agent Turn
-slot waits, and historical model provenance.
+demand. Task dialogs show recorded outcomes, reasons, queueing, capacity
+waits, and historical model provenance.
 
 Opening Statistics without a valid window selects **This week**. Explicit
 windows, including `window=28` and TanStack's numeric query values, are still
@@ -70,9 +70,9 @@ no matches stays visible. Thinking level is not a filter.
   Watch PR Status Checks polling, postponed attempts and cancellations do not
   consume a repeat ordinal. Recorded repeat time is not an estimate of waste.
 - Step queueing sums available queued → started intervals (or queued → finished
-  for unstarted attempts). Agent Turn slot waits are already included in
-  execution. Neither measure provides a complete accounting of human attention,
-  pauses or all Worker Slot holds.
+  for unstarted attempts). A capacity wait before a step starts counts as
+  queueing; a later one is already included in execution. Neither measure
+  provides a complete accounting of human attention, pauses or all holds.
 
 ## Pre-Commit granularity
 

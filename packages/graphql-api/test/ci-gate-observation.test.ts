@@ -363,7 +363,6 @@ describe("Repository CI Gate observation", () => {
       timingHistory: unused,
       continueAfterHumanPrOutcome: unused,
       stopForCompetingIssueClosingPullRequests: () => Effect.succeed(0),
-      admitWaitingWorkItems: Effect.succeed(0),
       releaseWaitingForBlockers: () => Effect.succeed(0),
       releaseWaitingForCiRepair: (id) => {
         releasedRepositories.push(id)

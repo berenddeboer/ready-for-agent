@@ -98,7 +98,7 @@ const workItemInsert = (input: {
 }): string => `INSERT INTO work_item (
        id, repository_id, issue_number, issue_tracker, issue_native_id,
        issue_display_id, issue_url, issue_title, agent_backend,
-       state, state_ready_at, paused, holds_worker_slot, session_id,
+       state, state_ready_at, paused, session_id,
        created_at, updated_at
      ) VALUES (
        ${sqlLiteral(input.id)},
@@ -113,7 +113,6 @@ const workItemInsert = (input: {
        ${sqlLiteral(input.state)},
        ${input.stateReadyAt},
        ${input.paused},
-       0,
        ${input.sessionId === null ? "NULL" : sqlLiteral(input.sessionId)},
        ${input.createdAt},
        ${input.updatedAt}

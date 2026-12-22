@@ -179,7 +179,6 @@ describe("sessionTelemetryFixturesArePresent", () => {
         state TEXT NOT NULL,
         state_ready_at INTEGER NOT NULL,
         paused INTEGER NOT NULL DEFAULT 0,
-        holds_worker_slot INTEGER NOT NULL DEFAULT 0,
         session_id TEXT,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL

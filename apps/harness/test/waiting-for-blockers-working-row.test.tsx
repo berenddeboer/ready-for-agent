@@ -60,10 +60,9 @@ const runningWorkItem = {
 } satisfies WorkItem
 
 describe("Waiting for blockers Working-row polish", () => {
-  test("badge chrome uses Interchange hold tags for blockers and worker slot", () => {
-    // Spec §5.1: both holds share dashed status-tag--hold; distinction is the label.
+  test("badge chrome uses Interchange hold tags for blockers", () => {
+    // Spec §5.1: holds share dashed status-tag--hold; distinction is the label.
     const chrome = chromeSource()
-    expect(chrome).toContain('status === "WAITING_FOR_WORKER_SLOT"')
     expect(chrome).toContain('status === "WAITING_FOR_BLOCKERS"')
     expect(chrome).toContain("ui.statusTagHold")
     expect(chrome).toContain("ui.statusTagPlain")

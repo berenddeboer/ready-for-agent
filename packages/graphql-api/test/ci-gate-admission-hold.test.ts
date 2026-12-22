@@ -541,22 +541,6 @@ describe("Hold ordinary remote admission during CI failure", () => {
              postponed_until = ? WHERE id = 'srun-ci-repair-poll'`,
           [cooldownUntil],
         )
-        yield* sql.unsafe(
-          "UPDATE work_item SET holds_worker_slot = 0 WHERE id = ?",
-          [workItemId],
-        )
-      }),
-    )
-    expect(await readDashboard()).toEqual(inBuildLane(waiting))
-
-    // A due wake without a free Worker Slot leaves the poll postponed.
-    await runtime.runPromise(
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient
-        yield* sql.unsafe(
-          "UPDATE work_item SET waiting_since = ? WHERE id = ?",
-          [cooldownUntil, workItemId],
-        )
       }),
     )
     expect(await readDashboard()).toEqual(inBuildLane(waiting))
@@ -564,10 +548,6 @@ describe("Hold ordinary remote admission during CI failure", () => {
     await runtime.runPromise(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient
-        yield* sql.unsafe(
-          "UPDATE work_item SET holds_worker_slot = 1, waiting_since = NULL WHERE id = ?",
-          [workItemId],
-        )
         yield* sql.unsafe(
           `INSERT INTO step_run (id, work_item_id, step, status, queued_at, created_at, updated_at)
            VALUES ('srun-ci-repair-wake', ?, 'implement', 'queued', ?, ?, ?)`,
@@ -704,7 +684,6 @@ describe("Hold ordinary remote admission during CI failure", () => {
       }),
     )
     expect(created.waitingForCiRepair).toBe(true)
-    expect(created.holdsWorkerSlot).toBe(false)
     expect(created.stepRuns).toHaveLength(0)
 
     const response = await createGraphqlApi(runtime).fetch(
@@ -779,7 +758,6 @@ describe("Hold ordinary remote admission during CI failure", () => {
       }),
     )
     expect(created?.waitingForCiRepair).toBe(true)
-    expect(created?.holdsWorkerSlot).toBe(false)
     expect(created?.mergeMode).toBe("always")
     expect(created?.executionProfile?.build.model).toBe(
       "opencode/deepseek-v4-flash-free",
@@ -1022,34 +1000,11 @@ describe("Hold ordinary remote admission during CI failure", () => {
     )
     expect(afterWake.paused).toBe(true)
     expect(afterWake.waitingForCiRepair).toBe(false)
-    expect(afterWake.holdsWorkerSlot).toBe(false)
     expect(afterWake.stepRuns).toHaveLength(0)
   })
 
-  test("recovered work joins ordinary Worker Slot admission instead of jumping the queue", async () => {
+  test("recovered work is queued as soon as the gate reopens", async () => {
     const setup = await seedRepository(47)
-    const occupying = await runtime.runPromise(
-      Effect.gen(function* () {
-        const db = yield* DbService
-        const config = yield* db.getConfig
-        yield* db.updateConfig({
-          selectedAgentBackend: config.selectedAgentBackend,
-          defaultModel: config.defaultModel,
-          defaultThinkingLevel: config.defaultThinkingLevel,
-          reviewModel: config.reviewModel,
-          reviewThinkingLevel: config.reviewThinkingLevel,
-          maxConcurrentAgentTurns: config.maxConcurrentAgentTurns,
-          maxConcurrentWorkItems: 1,
-        })
-        const lifecycle = yield* WorkItemLifecycle
-        return yield* lifecycle.implementNow(
-          setup.repository.id,
-          setup.issue.nativeId,
-        )
-      }),
-    )
-    expect(occupying.holdsWorkerSlot).toBe(true)
-
     const secondIssue = await runtime.runPromise(
       Effect.gen(function* () {
         const db = yield* DbService
@@ -1080,7 +1035,6 @@ describe("Hold ordinary remote admission during CI failure", () => {
       }),
     )
     expect(held.waitingForCiRepair).toBe(true)
-    expect(held.holdsWorkerSlot).toBe(false)
 
     observe = () =>
       Effect.succeed({
@@ -1115,15 +1069,6 @@ describe("Hold ordinary remote admission during CI failure", () => {
       }),
     )
     expect(recovered.waitingForCiRepair).toBe(false)
-    expect(recovered.holdsWorkerSlot).toBe(false)
-    expect(recovered.waitingSince).not.toBeNull()
-    expect(recovered.stepRuns).toHaveLength(0)
-    const stillOccupying = await runtime.runPromise(
-      Effect.gen(function* () {
-        const lifecycle = yield* WorkItemLifecycle
-        return yield* lifecycle.getWorkItem(occupying.id)
-      }),
-    )
-    expect(stillOccupying.holdsWorkerSlot).toBe(true)
+    expect(recovered.stepRuns).toHaveLength(1)
   })
 })

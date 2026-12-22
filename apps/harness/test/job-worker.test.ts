@@ -428,7 +428,6 @@ const queueLayer = (
       timingHistory: emptyTimingHistory,
       continueAfterHumanPrOutcome: unused,
       stopForCompetingIssueClosingPullRequests: () => Effect.succeed(0),
-      admitWaitingWorkItems: Effect.succeed(0),
       releaseWaitingForBlockers: () => Effect.succeed(0),
       releaseWaitingForCiRepair: () => Effect.succeed(0),
       completeParkedAttentionWhenIssueNoLongerRelevant: () => Effect.succeed(0),
@@ -2499,7 +2498,6 @@ describe("Job worker", () => {
           timingHistory: emptyTimingHistory,
           continueAfterHumanPrOutcome: unused,
           stopForCompetingIssueClosingPullRequests: () => Effect.succeed(0),
-          admitWaitingWorkItems: Effect.succeed(0),
           releaseWaitingForBlockers: () => Effect.succeed(0),
           releaseWaitingForCiRepair: () => Effect.succeed(0),
           completeParkedAttentionWhenIssueNoLongerRelevant: () =>
@@ -2758,7 +2756,6 @@ describe("Job worker", () => {
           timingHistory: emptyTimingHistory,
           continueAfterHumanPrOutcome: unused,
           stopForCompetingIssueClosingPullRequests: () => Effect.succeed(0),
-          admitWaitingWorkItems: Effect.succeed(0),
           releaseWaitingForBlockers: () => Effect.succeed(0),
           releaseWaitingForCiRepair: () => Effect.succeed(0),
           completeParkedAttentionWhenIssueNoLongerRelevant: () =>
@@ -2853,7 +2850,6 @@ describe("Job worker", () => {
           timingHistory: emptyTimingHistory,
           continueAfterHumanPrOutcome: unused,
           stopForCompetingIssueClosingPullRequests: () => Effect.succeed(0),
-          admitWaitingWorkItems: Effect.succeed(0),
           releaseWaitingForBlockers: () => Effect.succeed(0),
           releaseWaitingForCiRepair: () => Effect.succeed(0),
           completeParkedAttentionWhenIssueNoLongerRelevant: () =>
@@ -3017,7 +3013,6 @@ describe("Job worker", () => {
           timingHistory: emptyTimingHistory,
           continueAfterHumanPrOutcome: unused,
           stopForCompetingIssueClosingPullRequests: () => Effect.succeed(0),
-          admitWaitingWorkItems: Effect.succeed(0),
           releaseWaitingForBlockers: () => Effect.succeed(0),
           releaseWaitingForCiRepair: () => Effect.succeed(0),
           completeParkedAttentionWhenIssueNoLongerRelevant: () =>
@@ -3233,7 +3228,6 @@ describe("Job worker", () => {
           timingHistory: emptyTimingHistory,
           continueAfterHumanPrOutcome: unused,
           stopForCompetingIssueClosingPullRequests: () => Effect.succeed(0),
-          admitWaitingWorkItems: Effect.succeed(0),
           releaseWaitingForBlockers: () => Effect.succeed(0),
           releaseWaitingForCiRepair: () => Effect.succeed(0),
           completeParkedAttentionWhenIssueNoLongerRelevant: () =>
@@ -3375,7 +3369,6 @@ describe("Job worker", () => {
           timingHistory: emptyTimingHistory,
           continueAfterHumanPrOutcome: unused,
           stopForCompetingIssueClosingPullRequests: () => Effect.succeed(0),
-          admitWaitingWorkItems: Effect.succeed(0),
           releaseWaitingForBlockers: () => Effect.succeed(0),
           releaseWaitingForCiRepair: () => Effect.succeed(0),
           completeParkedAttentionWhenIssueNoLongerRelevant: () =>

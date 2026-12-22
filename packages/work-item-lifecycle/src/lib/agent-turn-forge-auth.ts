@@ -22,7 +22,7 @@ import type { Forge } from "@ready-for-agent/lifecycle-model"
 import {
   CurrentCapturedAgentBackendId,
   CurrentStepRun,
-} from "./agent-turn-limiter.js"
+} from "./capacity-gate.js"
 
 /**
  * Effective Agent Forge Access mode: vault-backed only when the Active Agent

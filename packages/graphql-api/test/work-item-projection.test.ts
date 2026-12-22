@@ -62,12 +62,10 @@ const baseWorkItem = {
   state: "review",
   stateReadyAt: new Date("2026-07-14T08:00:00.000Z"),
   paused: false,
-  waitingSince: null,
   waitingForBlockers: false,
   waitingForCiRepair: false,
   mergeMode: "ordinary",
   autoMergeOverride: null,
-  holdsWorkerSlot: true,
   pauseBeforeStep: null,
   worktreePath: null,
   startingCommitOid: null,
@@ -130,7 +128,6 @@ describe("Postponed Step Run projection", () => {
   } satisfies WorkItemRecord["stepRuns"][number]
   const postponed = workItemWith({
     state: "watch_pr_status_checks",
-    holdsWorkerSlot: false,
     stepRuns: [postponedStepRun],
   })
   const postponedWorkItemWith = (
@@ -150,7 +147,6 @@ describe("Postponed Step Run projection", () => {
         workItemWith({
           state: "implement",
           paused: false,
-          waitingSince: null,
           waitingForBlockers: false,
           waitingForCiRepair: false,
           stepRuns: [{ ...baseStepRun, status: "failed" }],
@@ -179,7 +175,6 @@ describe("Postponed Step Run projection", () => {
         workItemWith({
           state: "needs_human",
           paused: true,
-          holdsWorkerSlot: false,
           stepRuns: [{ ...baseStepRun, step: "review", status: "succeeded" }],
         }),
       ),
@@ -189,7 +184,6 @@ describe("Postponed Step Run projection", () => {
         workItemWith({
           state: "needs_human",
           paused: true,
-          holdsWorkerSlot: false,
           stepRuns: [{ ...baseStepRun, step: "review", status: "succeeded" }],
         }),
       ),
@@ -199,7 +193,6 @@ describe("Postponed Step Run projection", () => {
         workItemWith({
           state: "needs_human",
           paused: true,
-          holdsWorkerSlot: true,
           stepRuns: [
             {
               ...baseStepRun,
@@ -216,7 +209,6 @@ describe("Postponed Step Run projection", () => {
         workItemWith({
           state: "needs_human",
           paused: true,
-          holdsWorkerSlot: false,
           stepRuns: [
             { ...baseStepRun, step: "decide_pr_merge", status: "succeeded" },
           ],
@@ -281,11 +273,6 @@ describe("Postponed Step Run projection", () => {
         }),
       ),
     ).toBe("Draining")
-    expect(
-      workItemCanRetry(
-        workItemWith({ waitingSince: new Date("2026-07-14T08:05:00.000Z") }),
-      ),
-    ).toBe(false)
     expect(lifecycleLabels(postponed)).toEqual([
       {
         phase: "GITHUB_STATUS_CHECKS",
@@ -304,15 +291,6 @@ describe("Postponed Step Run projection", () => {
     expect(
       workItemStatus(
         postponedWorkItemWith({
-          paused: true,
-          waitingSince: new Date("2026-08-07T11:30:00.000Z"),
-        }),
-      ),
-    ).toBe("waiting_for_worker_slot")
-    expect(
-      workItemStatus(
-        postponedWorkItemWith({
-          waitingSince: new Date("2026-08-07T11:30:00.000Z"),
           waitingForBlockers: true,
         }),
       ),
@@ -323,10 +301,6 @@ describe("Postponed Step Run projection", () => {
   })
 
   test("does not derive a GitHub hold from contradictory active resources", () => {
-    const workerSlotHeld = postponedWorkItemWith({ holdsWorkerSlot: true })
-    expect(workItemStatus(workerSlotHeld)).toBe("postponed")
-    expect(workItemPostponedUntil(workerSlotHeld)).toBeNull()
-
     const activeHistory = postponedWorkItemWith({
       stepRuns: [
         {
@@ -432,7 +406,6 @@ describe("paused Work Item statusLabel drain", () => {
   test("shows Waiting for CI Repair for merge-approved holds and names failed definitions", () => {
     const held = workItemWith({
       state: "merge_pr",
-      holdsWorkerSlot: false,
       waitingForCiRepair: true,
       stepRuns: [
         {
@@ -463,7 +436,6 @@ describe("paused Work Item statusLabel drain", () => {
   test("shows Waiting for CI Repair for pre-admission holds without Failed or Needs Human", () => {
     const held = workItemWith({
       state: "create_worktree",
-      holdsWorkerSlot: false,
       waitingForCiRepair: true,
       stepRuns: [],
     })
@@ -480,7 +452,6 @@ describe("paused Work Item statusLabel drain", () => {
           state: "merge_pr",
           waitingForCiRepair: true,
           waitingForBlockers: true,
-          holdsWorkerSlot: false,
         }),
       ),
     ).toBe("waiting_for_blockers")
@@ -490,13 +461,12 @@ describe("paused Work Item statusLabel drain", () => {
           state: "merge_pr",
           waitingForCiRepair: true,
           paused: true,
-          holdsWorkerSlot: false,
         }),
       ),
     ).toBe("needs_human_review")
   })
 
-  test("does not relabel waiting-for-blockers or waiting-for-worker-slot over Pause", () => {
+  test("does not relabel waiting-for-blockers over Pause", () => {
     const pausedWaitingForBlockers = workItemWith({
       paused: true,
       waitingForBlockers: true,
@@ -508,17 +478,49 @@ describe("paused Work Item statusLabel drain", () => {
     expect(workItemStatusLabel(pausedWaitingForBlockers)).toBe(
       "Waiting for blockers",
     )
-
-    const pausedWaitingForSlot = workItemWith({
-      paused: true,
-      waitingSince: new Date("2026-07-14T08:05:00.000Z"),
-      stepRuns: [{ ...baseStepRun, status: "running", finishedAt: null }],
-    })
-    expect(workItemStatus(pausedWaitingForSlot)).toBe("waiting_for_worker_slot")
-    expect(workItemStatusLabel(pausedWaitingForSlot)).toBe(
-      "Waiting for worker slot",
-    )
   })
+
+  test.each([
+    { status: "queued", reasonCode: STEP_RUN_REASON.waitingForLocalCapacity },
+    { status: "running", reasonCode: STEP_RUN_REASON.waitingForAgentTurn },
+  ] as const)(
+    "shows a $status Step Run waiting for capacity as Queued with its limit",
+    ({ status, reasonCode }) => {
+      const waiting = workItemWith({
+        stepRuns: [
+          {
+            ...baseStepRun,
+            status,
+            finishedAt: null,
+            reasonCode,
+            reasonMessage: "Waiting for a named limit",
+          },
+        ],
+      })
+      expect(workItemStatus(waiting)).toBe("queued")
+      expect(workItemStatusLabel(waiting)).toBe("Queued")
+      expect(workItemStatusMessage(waiting)).toBe("Waiting for a named limit")
+
+      const recovery = {
+        status: "in_attempt" as const,
+        lifecycleStep: "review",
+        providerId: "openai",
+        providerLabel: "OpenAI",
+        model: "gpt-5.5",
+        providerCode: "server_overloaded",
+        reasonMessage: "Selected model is at capacity.",
+        episodeStartedAt: 0,
+        attemptCount: 1,
+        nextAttemptAt: null,
+        escalated: false,
+        exhaustedAt: null,
+      }
+      expect(workItemStatusLabel(waiting, recovery)).toBe("Queued")
+      expect(
+        workItemStatusMessage(waiting, { providerRecovery: recovery }),
+      ).toBe("Waiting for a named limit")
+    },
+  )
 
   test("keeps terminal Needs human distinct from drain", () => {
     const needsHuman = workItemWith({
@@ -782,7 +784,6 @@ describe("status-checks phase labels", () => {
     const postponedUntil = new Date("2026-08-07T12:00:00.000Z")
     const workItem = workItemWith({
       state: "investigate_pr_status_checks",
-      holdsWorkerSlot: true,
       stepRuns: [
         {
           ...watchRun,
@@ -1266,7 +1267,6 @@ describe("operator Retry eligibility and latest Step Run reason", () => {
       "**Choose:**\n\n1. Grant `write`.\n   - Once only.\n2. Decline."
     const decisionNeeded = workItemWith({
       state: "needs_human",
-      holdsWorkerSlot: false,
       failureCode: "decision_needed",
       failureMessage: request,
       stepRuns: [
@@ -1305,7 +1305,6 @@ describe("operator Retry eligibility and latest Step Run reason", () => {
   test("a persisted Decide PR Merge handoff exposes Resume, not Retry", () => {
     const mergeHandoff = workItemWith({
       state: "needs_human",
-      holdsWorkerSlot: false,
       failureCode: "needs_human",
       failureMessage:
         "Merge would trigger production deployment despite issue #948’s deployment freeze",
@@ -1371,14 +1370,12 @@ describe("operator Retry eligibility and latest Step Run reason", () => {
       workItemCanRetry({
         ...retryableNeedsHuman,
         paused: true,
-        holdsWorkerSlot: false,
       }),
     ).toBe(true)
     expect(
       workItemCanAutonomousRetry({
         ...retryableNeedsHuman,
         paused: true,
-        holdsWorkerSlot: false,
       }),
     ).toBe(false)
     expect(workItemStatus(retryableNeedsHuman)).toBe("needs_human")
@@ -1412,14 +1409,12 @@ describe("operator Retry eligibility and latest Step Run reason", () => {
       workItemCanRetry({
         ...missingChecks,
         paused: true,
-        holdsWorkerSlot: false,
       }),
     ).toBe(true)
     expect(
       workItemCanAutonomousRetry({
         ...missingChecks,
         paused: true,
-        holdsWorkerSlot: false,
       }),
     ).toBe(false)
     expect(workItemLatestStepRunReason(missingChecks)).toEqual({
@@ -1491,7 +1486,6 @@ describe("operator Retry eligibility and latest Step Run reason", () => {
   test("scheduled provider recovery is a waiting hold, not a manual failure", () => {
     const waiting = workItemWith({
       state: "investigate_pr_status_checks",
-      holdsWorkerSlot: false,
       stepRuns: [
         {
           ...baseStepRun,
@@ -1527,7 +1521,6 @@ describe("operator Retry eligibility and latest Step Run reason", () => {
   test("permanent billing failures stay failed without a provider countdown", () => {
     const billing = workItemWith({
       state: "implement",
-      holdsWorkerSlot: false,
       stepRuns: [
         {
           ...baseStepRun,
@@ -1548,7 +1541,6 @@ describe("operator Retry eligibility and latest Step Run reason", () => {
   test("exhausted recovery is an actionable stop, and pause hides the countdown", () => {
     const stopped = workItemWith({
       state: "implement",
-      holdsWorkerSlot: false,
       stepRuns: [
         {
           ...baseStepRun,

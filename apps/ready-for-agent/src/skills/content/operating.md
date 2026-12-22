@@ -73,7 +73,7 @@ Change a pinned build or review model on an existing Work Item with `ready-for-a
 ready-for-agent set-model <repo> --work-item wi-... --review-model provider/model
 ```
 
-`queue` is not a generic “start later.” It is only for a Relevant open leaf Issue that has listed blockers and no unfinished Work Item. It creates a Work Item in Waiting for blockers (no Worker Slot, no Step Run). Actionable Issues use `implementNow` or `intake`, not `queue`.
+`queue` is not a generic “start later.” It is only for a Relevant open leaf Issue that has listed blockers and no unfinished Work Item. It creates a Work Item in Waiting for blockers (no Step Run). Actionable Issues use `implementNow` or `intake`, not `queue`.
 
 ```json
 {"query":"mutation($r:ID!,$n:String!){ queue(repositoryId:$r, nativeId:$n){ id state status } }","variables":{"r":"repo-...","n":"412"}}

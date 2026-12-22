@@ -28,6 +28,11 @@ const awaitCatalogSettled = async (
 const maxConcurrentTurnsInput = (page: Page) =>
   settingsDialog(page).locator('input[name="maxConcurrentAgentTurns"]')
 
+const modelConcurrencyInput = (page: Page) =>
+  settingsDialog(page).getByLabel("Model concurrency")
+const localConcurrencyInput = (page: Page) =>
+  settingsDialog(page).getByLabel("Local machine concurrency")
+
 /** Match `/settings` optionally with search params. */
 const settingsPathPattern = /\/settings\/?(?:\?.*)?$/
 const reposPathPattern = /\/repos\/?(?:\?.*)?$/
@@ -408,3 +413,34 @@ Then("the saved remote execution settings are shown", async ({ page }) => {
   await expect(dialog.getByLabel("Baseline capacity")).toHaveValue("2048")
   await expect(dialog.getByLabel("Maximum lifetime")).toHaveValue("3600")
 })
+
+Then(
+  "Settings explains model and local machine concurrency",
+  async ({ page }) => {
+    const dialog = settingsDialog(page)
+    await expect(modelConcurrencyInput(page)).toBeVisible()
+    await expect(localConcurrencyInput(page)).toBeVisible()
+    await expect(dialog).toContainText(
+      "Maximum simultaneous agent interactions across local and remote workers. Lower this if you're hitting model provider rate limits.",
+    )
+    await expect(dialog).toContainText(
+      "Maximum simultaneous resource-intensive workloads on this machine, including coding, building and testing. Lower this to reduce CPU, memory and disk pressure.",
+    )
+  },
+)
+
+When(
+  "I set model concurrency to {string} and local machine concurrency to {string}",
+  async ({ page }, model: string, local: string) => {
+    await modelConcurrencyInput(page).fill(model)
+    await localConcurrencyInput(page).fill(local)
+  },
+)
+
+Then(
+  "model concurrency is {string} and local machine concurrency is {string}",
+  async ({ page }, model: string, local: string) => {
+    await expect(modelConcurrencyInput(page)).toHaveValue(model)
+    await expect(localConcurrencyInput(page)).toHaveValue(local)
+  },
+)

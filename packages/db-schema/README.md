@@ -74,7 +74,7 @@ type completed job = queue, job id.
 
 type work item = repository, github issue number, issue title,
                  github pull request number, agent backend, state, state ready at,
-                 paused, waiting since, waiting for blockers, holds worker slot,
+                 paused, waiting since, waiting for blockers,
                  pause before step, worktree path, starting commit oid,
                  completion summary, session id, failure code, failure message,
                  check start anchor at, check start anchor head sha,

@@ -203,8 +203,6 @@ describe("Resume a Decide PR Merge handoff", () => {
            SET state = 'needs_human',
                failure_code = 'needs_human',
                failure_message = ?,
-               holds_worker_slot = 0,
-               waiting_since = NULL,
                pull_request_number = 952,
                session_id = 'ses_merge_assessment',
                worktree_path = '/tmp/worktrees/acme-widgets-42'
@@ -309,93 +307,6 @@ describe("Resume a Decide PR Merge handoff", () => {
     )
   })
 
-  it("waits for an ordinary Worker Slot instead of starting a second assessment", async () => {
-    await Effect.runPromise(
-      Effect.gen(function* () {
-        const lifecycle = yield* WorkItemLifecycle
-        const db = yield* DbService
-        const sql = yield* SqlClient.SqlClient
-        const config = yield* db.getConfig
-        yield* db.updateConfig({
-          selectedAgentBackend: "opencode",
-          defaultModel: config.defaultModel ?? "opencode/test",
-          defaultThinkingLevel: config.defaultThinkingLevel ?? "low",
-          reviewModel: config.reviewModel,
-          reviewThinkingLevel: config.reviewThinkingLevel,
-          maxConcurrentAgentTurns: config.maxConcurrentAgentTurns,
-          maxConcurrentWorkItems: 1,
-        })
-        const { repository, issue } = yield* seedIssue(949)
-        const occupant = yield* lifecycle.implementNow(
-          repository.id,
-          issue.nativeId,
-        )
-        expect(occupant.holdsWorkerSlot).toBe(true)
-
-        const blockedIssue = yield* db.storeIssue({
-          repositoryId: repository.id,
-          issueNumber: 950,
-          title: "Also waiting",
-          body: "Second issue",
-          url: "https://github.com/acme/widgets/issues/950",
-          state: "OPEN",
-          githubCreatedAt: new Date("2026-01-15T12:00:00.000Z"),
-          issueAuthor: null,
-          parent: null,
-          parentPosition: null,
-          hasChildren: false,
-          blockedBy: [],
-        })
-        const waiting = yield* lifecycle.implementNow(
-          repository.id,
-          blockedIssue.nativeId,
-        )
-        expect(waiting.holdsWorkerSlot).toBe(false)
-        yield* sql.unsafe(
-          `UPDATE work_item
-           SET state = 'needs_human',
-               failure_code = 'needs_human',
-               failure_message = ?,
-               holds_worker_slot = 0,
-               waiting_since = NULL,
-               session_id = 'ses_waiting',
-               worktree_path = '/tmp/worktrees/waiting',
-               pull_request_number = 953
-           WHERE id = ?`,
-          [HANDOFF_REASON, waiting.id],
-        )
-        yield* sql.unsafe(
-          `INSERT INTO step_run (
-             id, work_item_id, step, status, queue_job_id, queued_at,
-             started_at, finished_at, reason_code, reason_message,
-             created_at, updated_at
-           ) VALUES (?, ?, 'decide_pr_merge', 'succeeded', NULL, ?, ?, ?, NULL, NULL, ?, ?)`,
-          [
-            "srun-merge-handoff",
-            waiting.id,
-            Date.now(),
-            Date.now(),
-            Date.now(),
-            Date.now(),
-            Date.now(),
-          ],
-        )
-
-        const resumed = yield* lifecycle.resume(waiting.id)
-        expect(resumed.state).toBe("decide_pr_merge")
-        expect(resumed.waitingSince).not.toBeNull()
-        expect(resumed.holdsWorkerSlot).toBe(false)
-        expect(
-          resumed.stepRuns.filter(
-            (run) => run.status === "queued" || run.status === "running",
-          ),
-        ).toHaveLength(0)
-        expect(resumed.sessionId).toBe("ses_waiting")
-        expect(resumed.pullRequestNumber).toBe(953)
-      }).pipe(Effect.provide(layer)),
-    )
-  })
-
   it("does not resume a competing pull request stop or an implementation decision as a merge assessment", async () => {
     await Effect.runPromise(
       Effect.gen(function* () {
@@ -455,8 +366,6 @@ describe("Resume a Decide PR Merge handoff", () => {
            SET state = 'decide_pr_merge',
                failure_code = NULL,
                failure_message = NULL,
-               holds_worker_slot = 0,
-               waiting_since = NULL,
                paused = 0,
                session_id = 'ses_merge_assessment',
                worktree_path = '/tmp/worktrees/acme-widgets-42',

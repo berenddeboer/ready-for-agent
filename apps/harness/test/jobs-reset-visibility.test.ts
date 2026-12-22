@@ -62,7 +62,7 @@ const cases = [
     show: true,
   },
   {
-    name: "held WAITING_FOR_WORKER_SLOT (non-terminal)",
+    name: "QUEUED for capacity (non-terminal)",
     args: {
       compact: true,
       isTerminal: false,

@@ -155,32 +155,6 @@ const setMergePolicy = (repositoryId: string, policy: "classify" | "always") =>
     ])
   })
 
-const setMaxWorkItems = (maxConcurrentWorkItems: number) =>
-  Effect.gen(function* () {
-    const db = yield* DbService
-    const config = yield* db.getConfig
-    yield* db.updateConfig({
-      selectedAgentBackend: "opencode",
-      defaultModel: config.defaultModel ?? "opencode/deepseek-v4-flash-free",
-      defaultThinkingLevel: config.defaultThinkingLevel ?? "low",
-      reviewModel: config.reviewModel,
-      reviewThinkingLevel: config.reviewThinkingLevel,
-      maxConcurrentAgentTurns: config.maxConcurrentAgentTurns,
-      maxConcurrentWorkItems,
-    })
-  })
-
-const seedSiblingIssue = (repositoryId: string, issueNumber: number) =>
-  Effect.gen(function* () {
-    const db = yield* DbService
-    return yield* db.storeIssue({
-      repositoryId,
-      issueNumber,
-      ...sampleIssueFields,
-      url: `https://github.com/acme/widgets/issues/${issueNumber}`,
-    })
-  })
-
 const closeCiGate = (repositoryId: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
@@ -248,7 +222,7 @@ const driveThroughCreatePr = (workItemId: string) =>
   })
 
 describe("Waiting for CI Repair merge hold", () => {
-  it("holds a Classify CLANKER_MERGE at Merge PR without a Step Run or Worker Slot", () =>
+  it("holds a Classify CLANKER_MERGE at Merge PR without a Step Run", () =>
     runWithSteps(
       successfulSteps,
       Effect.gen(function* () {
@@ -275,8 +249,6 @@ describe("Waiting for CI Repair merge hold", () => {
         }
         expect(afterDecide.workItem.state).toBe("merge_pr")
         expect(afterDecide.workItem.waitingForCiRepair).toBe(true)
-        expect(afterDecide.workItem.holdsWorkerSlot).toBe(false)
-        expect(afterDecide.workItem.waitingSince).toBeNull()
         expect(afterDecide.workItem.paused).toBe(false)
         expect(
           afterDecide.workItem.stepRuns.some((run) => run.step === "merge_pr"),
@@ -309,7 +281,6 @@ describe("Waiting for CI Repair merge hold", () => {
         }
         expect(afterWatch.workItem.state).toBe("merge_pr")
         expect(afterWatch.workItem.waitingForCiRepair).toBe(true)
-        expect(afterWatch.workItem.holdsWorkerSlot).toBe(false)
         expect(
           afterWatch.workItem.stepRuns.some((run) => run.step === "merge_pr"),
         ).toBe(false)
@@ -340,7 +311,6 @@ describe("Waiting for CI Repair merge hold", () => {
         if (afterDecide._tag === "processed") {
           expect(afterDecide.workItem.state).toBe("merge_pr")
           expect(afterDecide.workItem.waitingForCiRepair).toBe(false)
-          expect(afterDecide.workItem.holdsWorkerSlot).toBe(true)
           expect(
             afterDecide.workItem.stepRuns.some(
               (run) => run.step === "merge_pr",
@@ -393,7 +363,6 @@ describe("Waiting for CI Repair merge hold", () => {
         }
         expect(afterHold.workItem.state).toBe("merge_pr")
         expect(afterHold.workItem.waitingForCiRepair).toBe(true)
-        expect(afterHold.workItem.holdsWorkerSlot).toBe(false)
         expect(mergeCalls).toBe(0)
         expect(
           afterHold.workItem.stepRuns.some(
@@ -486,7 +455,6 @@ describe("Waiting for CI Repair merge hold", () => {
 
         const woken = yield* lifecycle.getWorkItem(created.id)
         expect(woken.waitingForCiRepair).toBe(false)
-        expect(woken.holdsWorkerSlot).toBe(true)
         expect(woken.state).toBe("merge_pr")
         expect(woken.paused).toBe(false)
 
@@ -499,65 +467,6 @@ describe("Waiting for CI Repair merge hold", () => {
       }),
     )
   })
-
-  it("does not take a free Worker Slot ahead of existing waiters when the gate reopens", () =>
-    runWithSteps(
-      successfulSteps,
-      Effect.gen(function* () {
-        const lifecycle = yield* WorkItemLifecycle
-        const { repository, issue } = yield* seedActionableIssue
-        yield* setMergePolicy(repository.id, "classify")
-        const created = yield* lifecycle.implementNow(
-          repository.id,
-          issue.nativeId,
-        )
-        yield* closeCiGate(repository.id)
-        yield* driveThroughCreatePr(created.id)
-        yield* claimAndRunPending
-        const held = yield* claimAndRunPending
-        expect(held._tag).toBe("processed")
-        if (held._tag === "processed") {
-          expect(held.workItem.waitingForCiRepair).toBe(true)
-          expect(held.workItem.holdsWorkerSlot).toBe(false)
-        }
-
-        yield* setMaxWorkItems(1)
-        const occupyingIssue = yield* seedSiblingIssue(repository.id, 43)
-        const occupying = yield* lifecycle.implementLocally(
-          repository.id,
-          occupyingIssue.nativeId,
-        )
-        expect(occupying.holdsWorkerSlot).toBe(true)
-
-        const waiterIssue = yield* seedSiblingIssue(repository.id, 44)
-        const waiter = yield* lifecycle.implementLocally(
-          repository.id,
-          waiterIssue.nativeId,
-        )
-        expect(waiter.holdsWorkerSlot).toBe(false)
-        expect(waiter.waitingSince).not.toBeNull()
-
-        yield* setMaxWorkItems(2)
-        yield* openCiGate(repository.id)
-        expect(yield* lifecycle.releaseWaitingForCiRepair(repository.id)).toBe(
-          1,
-        )
-
-        const admittedWaiter = yield* lifecycle.getWorkItem(waiter.id)
-        const recovered = yield* lifecycle.getWorkItem(created.id)
-        expect(admittedWaiter.holdsWorkerSlot).toBe(true)
-        expect(admittedWaiter.waitingSince).toBeNull()
-        expect(recovered.waitingForCiRepair).toBe(false)
-        expect(recovered.holdsWorkerSlot).toBe(false)
-        expect(recovered.waitingSince).not.toBeNull()
-        expect(recovered.state).toBe("merge_pr")
-        expect(
-          recovered.stepRuns.some(
-            (run) => run.step === "merge_pr" && run.status === "queued",
-          ),
-        ).toBe(false)
-      }),
-    ))
 
   it("does not start a paused Work Item when the gate reopens", () =>
     runWithSteps(
@@ -590,7 +499,6 @@ describe("Waiting for CI Repair merge hold", () => {
         const afterWake = yield* lifecycle.getWorkItem(created.id)
         expect(afterWake.paused).toBe(true)
         expect(afterWake.waitingForCiRepair).toBe(false)
-        expect(afterWake.holdsWorkerSlot).toBe(false)
         expect(afterWake.state).toBe("merge_pr")
         expect(
           afterWake.stepRuns.some(
@@ -722,7 +630,6 @@ describe("Waiting for CI Repair merge hold", () => {
               return yield* Effect.die("expected hold")
             }
             expect(held.workItem.waitingForCiRepair).toBe(true)
-            expect(held.workItem.holdsWorkerSlot).toBe(false)
             return {
               workItemId: held.workItem.id,
               repositoryId: repository.id,
@@ -736,7 +643,6 @@ describe("Waiting for CI Repair merge hold", () => {
             const reloaded = yield* lifecycle.getWorkItem(first.workItemId)
             expect(reloaded.state).toBe("merge_pr")
             expect(reloaded.waitingForCiRepair).toBe(true)
-            expect(reloaded.holdsWorkerSlot).toBe(false)
             expect(
               reloaded.stepRuns.some((run) => run.step === "merge_pr"),
             ).toBe(false)
@@ -747,7 +653,6 @@ describe("Waiting for CI Repair merge hold", () => {
             ).toBe(1)
             const woken = yield* lifecycle.getWorkItem(first.workItemId)
             expect(woken.waitingForCiRepair).toBe(false)
-            expect(woken.holdsWorkerSlot).toBe(true)
             return woken.state
           }).pipe(Effect.provide(makeTestLayer(successfulSteps, filename))),
         )
@@ -783,7 +688,6 @@ describe("Waiting for CI Repair merge hold", () => {
         }
         expect(held.workItem.state).toBe("merge_pr")
         expect(held.workItem.waitingForCiRepair).toBe(true)
-        expect(held.workItem.holdsWorkerSlot).toBe(false)
         expect(held.workItem.pullRequestNumber).toBe(101)
 
         const resumed = yield* lifecycle.continueAfterHumanPrOutcome(
@@ -792,7 +696,6 @@ describe("Waiting for CI Repair merge hold", () => {
         )
         expect(resumed.state).toBe("local_cleanup")
         expect(resumed.waitingForCiRepair).toBe(false)
-        expect(resumed.holdsWorkerSlot).toBe(true)
         expect(resumed.paused).toBe(false)
         expect(resumed.stepRuns.some((run) => run.step === "merge_pr")).toBe(
           false,

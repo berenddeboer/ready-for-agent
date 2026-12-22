@@ -1,5 +1,6 @@
 import { Effect, FileSystem, Path } from "effect"
 import { DbService } from "@ready-for-agent/db-service"
+import { LOCAL_WORK, withCapacity } from "./capacity-gate.js"
 import { CheckoutExecution } from "./checkout-execution.js"
 import {
   CreateWorktreeRepositoryNotFoundError,
@@ -277,15 +278,19 @@ export const createWorktree = (
       gitRepository,
       context.origin === "spec_validation",
     )
-    yield* runGit(gitRepository, [
-      "worktree",
-      "add",
-      "--no-track",
-      "-b",
-      branchName,
-      worktreePath,
-      startPoint,
-    ])
+    // Runs the repository's post-checkout hook.
+    yield* withCapacity(
+      LOCAL_WORK,
+      runGit(gitRepository, [
+        "worktree",
+        "add",
+        "--no-track",
+        "-b",
+        branchName,
+        worktreePath,
+        startPoint,
+      ]),
+    )
 
     const absolutePath = yield* realPath(worktreePath)
     const startingCommitOid = yield* resolveStartingCommitOid(absolutePath)

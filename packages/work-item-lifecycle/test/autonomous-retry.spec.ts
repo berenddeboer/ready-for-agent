@@ -331,51 +331,6 @@ describe("Autonomous Retry Budget", () => {
       }),
     ))
 
-  it("does not consume a permit while only Waiting for Worker Slot", () =>
-    runWithSteps(
-      failingCreateWorktree(),
-      Effect.gen(function* () {
-        const lifecycle = yield* WorkItemLifecycle
-        const db = yield* DbService
-        const created = yield* failInitialCreateWorktree
-
-        const config = yield* db.getConfig
-        yield* db.updateConfig({
-          selectedAgentBackend: config.selectedAgentBackend,
-          defaultModel: config.defaultModel,
-          defaultThinkingLevel: config.defaultThinkingLevel,
-          reviewModel: config.reviewModel,
-          reviewThinkingLevel: config.reviewThinkingLevel,
-          maxConcurrentAgentTurns: config.maxConcurrentAgentTurns,
-          maxConcurrentWorkItems: 1,
-        })
-
-        const holder = yield* seedIssue(101, "acme/holder")
-        const held = yield* lifecycle.implementNow(
-          holder.repository.id,
-          holder.issue.nativeId,
-        )
-        expect(held.holdsWorkerSlot).toBe(true)
-
-        const retried = yield* lifecycle.retry(created.id, {
-          autonomous: { maxRetries: 1 },
-        })
-        expect(retried.waitingSince).not.toBeNull()
-        expect(retried.stepRuns).toHaveLength(1)
-        expect(yield* countPermits(created.id)).toBe(0)
-
-        yield* lifecycle.reset(held.id)
-        const afterReset = yield* lifecycle.getWorkItem(created.id)
-        if (afterReset.waitingSince !== null) {
-          expect(yield* lifecycle.admitWaitingWorkItems).toBeGreaterThan(0)
-        }
-        const afterAdmit = yield* lifecycle.getWorkItem(created.id)
-        expect(afterAdmit.waitingSince).toBeNull()
-        expect(afterAdmit.stepRuns).toHaveLength(2)
-        expect(yield* countPermits(created.id)).toBe(1)
-      }),
-    ))
-
   it("serializes concurrent Autonomous Retries so they cannot exceed the budget", () =>
     runWithSteps(
       failingCreateWorktree(),

@@ -164,7 +164,7 @@ Notes on the modelling:
   disjoint, all lifecycle values are pairwise disjoint, operational
   steps are disjoint from terminal states, and prose-fought distinctions are
   encoded as axioms: Repository `rfa:Paused` vs `rfa:PauseWorkItem`,
-  `rfa:WaitingForBlockers` vs `rfa:AdmittedWorkItem`, and the three Merge
+  `rfa:WaitingForBlockers` vs `rfa:WaitingForCapacity`, and the three Merge
   Policy states (`rfa:MergePolicyOff`, `rfa:MergePolicyClassify`,
   `rfa:MergePolicyAlways`). Merge Mode Always is the same Always as Merge
   Policy `always` (`owl:equivalentClass`); they are not disjoint. A data

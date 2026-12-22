@@ -2,7 +2,7 @@
 @prefix rfa: <https://ready-for-agent.dev/ontology/rfa#> .
 
 example:waiting-and-admitted
-  a rfa:WorkItem, rfa:WaitingForBlockers, rfa:AdmittedWorkItem ;
+  a rfa:WorkItem, rfa:WaitingForBlockers, rfa:WaitingForCapacity ;
   rfa:currentState rfa:Implement, rfa:Complete .
 
 example:paused-repository-action

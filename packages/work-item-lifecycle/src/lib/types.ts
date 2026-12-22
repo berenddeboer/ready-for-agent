@@ -1,4 +1,4 @@
-import { Schema } from "effect"
+import { Duration, Schema } from "effect"
 import { ulid } from "ulidx"
 import {
   DEFAULT_LIFECYCLE_MAX_DURATIONS,
@@ -159,18 +159,14 @@ interface WorkItemRecordBase {
   readonly stateReadyAt: Date
   readonly paused: boolean
   /**
-   * When set, the Work Item is Waiting for Worker Slot (FIFO by this timestamp).
-   */
-  readonly waitingSince: Date | null
-  /**
-   * When true, the Work Item is Waiting for blockers (Queue hold). No Worker
-   * Slot, no Step Run, and Pause/Start are rejected until the hold lifts.
+   * When true, the Work Item is Waiting for blockers (Queue hold). No Step
+   * Run, and Pause/Start are rejected until the hold lifts.
    */
   readonly waitingForBlockers: boolean
   /**
    * When true, the Work Item is Waiting for CI Repair. Ordinary remote work
-   * waits before admission, and merge-approved work stays at Merge PR, without
-   * a Worker Slot until the Repository CI Gate is no longer Closed. Not a
+   * waits before its next Step Run, and merge-approved work stays at Merge PR,
+   * until the Repository CI Gate is no longer Closed. Not a
    * Lifecycle Step.
    */
   readonly waitingForCiRepair: boolean
@@ -186,8 +182,6 @@ interface WorkItemRecordBase {
    * `always` regardless of this field.
    */
   readonly autoMergeOverride: boolean | null
-  /** Whether this Work Item currently occupies a Worker Slot (Admitted). */
-  readonly holdsWorkerSlot: boolean
   /** When set, advancement into this step auto-pauses (no Step Run enqueued). */
   readonly pauseBeforeStep: OperationalLifecycleStep | null
   readonly worktreePath: string | null
@@ -251,10 +245,6 @@ export const isCiRepairWorkItem = (
   workItem: WorkItemRecord,
 ): workItem is CiRepairWorkItemRecord => workItem.origin === "ci_repair"
 
-/** Operator-visible message while Waiting for Worker Slot. */
-export const WAITING_FOR_WORKER_SLOT_MESSAGE =
-  "Waiting for a worker slot to become available"
-
 /**
  * Operator-facing copy for Waiting for blockers.
  * Lists live blocker display identifiers when provided; otherwise a generic hold.
@@ -286,8 +276,12 @@ export const formatWaitingForCiRepairMessage = (
   return `Waiting for CI Repair: ${failedDefinitionLabels.join(", ")}`
 }
 
-/** Operator-visible message while a running Step Run waits for an Agent Turn slot. */
-export const WAITING_FOR_AGENT_TURN_MESSAGE = "Waiting for an Agent Turn slot"
+/** Operator-visible message while model concurrency is the limit in the way. */
+export const WAITING_FOR_AGENT_TURN_MESSAGE = "Waiting for model concurrency"
+
+/** Operator-visible message while local concurrency is the limit in the way. */
+export const WAITING_FOR_LOCAL_CAPACITY_MESSAGE =
+  "Waiting for local machine concurrency"
 
 /** Operator-visible Review phase while the reviewing OpenCode pass runs. */
 export const REVIEW_REVIEWING_MESSAGE = "reviewing"
@@ -312,6 +306,9 @@ export const COMMIT_REPAIR_MESSAGE = "repairing failed commit"
 
 export const WORK_ITEM_LIFECYCLE_QUEUE = "jobs"
 
+/** Added to the longest Lifecycle Step when leasing a lifecycle job. */
+export const LIFECYCLE_JOB_VISIBILITY_GRACE = Duration.minutes(1)
+
 export const WorkItemStepJob = Schema.TaggedStruct("work-item-step", {
   stepRunId: StepRunId,
 })
@@ -330,8 +327,8 @@ export type WorkItemWakeJob = typeof WorkItemWakeJob.Type
 
 /**
  * Durable delayed admission request for one Provider Recovery Episode. It is
- * not a Step Run: Waiting for Provider owns no Worker Slot and no Agent Turn
- * permit until this wake reaches ordinary admission.
+ * not a Step Run: Waiting for Provider holds no capacity until this wake
+ * enqueues one.
  */
 export const WorkItemProviderRecoveryJob = Schema.TaggedStruct(
   "work-item-provider-recovery",

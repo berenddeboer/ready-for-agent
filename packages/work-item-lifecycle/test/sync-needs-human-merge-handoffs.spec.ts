@@ -836,10 +836,6 @@ describe("syncNeedsHumanMergeHandoffs", () => {
             .acknowledge(queuedInvestigate!.queueJobId)
             .pipe(Effect.catch(() => Effect.void))
         }
-        yield* sql.unsafe(
-          `UPDATE work_item SET holds_worker_slot = 0, waiting_since = NULL WHERE id = ?`,
-          [created.id],
-        )
 
         // Issue closed/removed by the merge — must not produce Failed.
         yield* db.deleteIssue(repository.id, 2116)
@@ -940,7 +936,6 @@ describe("syncNeedsHumanMergeHandoffs", () => {
         expect(afterInvestigate._tag).toBe("processed")
         if (afterInvestigate._tag !== "processed") return
         expect(afterInvestigate.workItem.paused).toBe(true)
-        expect(afterInvestigate.workItem.holdsWorkerSlot).toBe(false)
         expect(afterInvestigate.workItem.failureMessage).toContain("still open")
         expect(
           Option.isNone(yield* queue.rawClaim(WORK_ITEM_LIFECYCLE_QUEUE)),
@@ -954,8 +949,6 @@ describe("syncNeedsHumanMergeHandoffs", () => {
         expect(advanced.paused).toBe(false)
         expect(advanced.failureCode).toBeNull()
         expect(advanced.failureMessage).toBeNull()
-        expect(advanced.holdsWorkerSlot).toBe(true)
-        expect(advanced.waitingSince).toBeNull()
 
         yield* makeQueuedJobsAvailable
         yield* claimAndRunPending
@@ -963,7 +956,6 @@ describe("syncNeedsHumanMergeHandoffs", () => {
         expect(completed.state).toBe("complete")
         expect(completed.paused).toBe(false)
         expect(completed.failureMessage).toBeNull()
-        expect(completed.holdsWorkerSlot).toBe(false)
         expect(completed.worktreePath).toBeNull()
       }).pipe(Effect.provide(makeLayerWithStatus(() => prStatus, steps))),
     )
@@ -1041,7 +1033,6 @@ describe("syncNeedsHumanMergeHandoffs", () => {
         expect(advanced.state).toBe("resolve_pr_merge_conflict")
         expect(advanced.failureCode).toBeNull()
         expect(advanced.failureMessage).toBeNull()
-        expect(advanced.holdsWorkerSlot).toBe(true)
         expect(
           advanced.stepRuns.some(
             (run) =>
@@ -1074,7 +1065,6 @@ describe("syncNeedsHumanMergeHandoffs", () => {
         expect(yield* syncNeedsHumanMergeHandoffs(repository.id)).toBe(1)
         const advanced = yield* lifecycle.getWorkItem(created.id)
         expect(advanced.state).toBe("resolve_pr_merge_conflict")
-        expect(advanced.holdsWorkerSlot).toBe(true)
       }).pipe(
         Effect.provide(makeLayer({ _tag: "open" }, steps, "conflicting")),
       ),
@@ -1090,7 +1080,6 @@ describe("syncNeedsHumanMergeHandoffs", () => {
         const advanced = yield* lifecycle.getWorkItem(created.id)
         expect(advanced.state).toBe("watch_pr_status_checks")
         expect(advanced.failureCode).toBeNull()
-        expect(advanced.holdsWorkerSlot).toBe(true)
         expect(
           advanced.stepRuns.some(
             (run) =>
@@ -1293,7 +1282,6 @@ describe("syncNeedsHumanMergeHandoffs", () => {
         expect(still.paused).toBe(true)
         expect(still.failureMessage).toBe(pauseReason)
         expect(still.state).toBe("investigate_pr_status_checks")
-        expect(still.holdsWorkerSlot).toBe(false)
         expect(still.stepRuns).toHaveLength(stepRunCount)
         expect(
           Option.isNone(yield* queue.rawClaim(WORK_ITEM_LIFECYCLE_QUEUE)),

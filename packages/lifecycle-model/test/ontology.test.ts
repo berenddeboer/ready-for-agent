@@ -600,7 +600,7 @@ describe("full vocabulary semantic distinctions", () => {
   })
 
   it("keeps Waiting for blockers distinct from Admitted Work Item", () => {
-    expectDisjoint(term("WaitingForBlockers"), term("AdmittedWorkItem"))
+    expectDisjoint(term("WaitingForBlockers"), term("WaitingForCapacity"))
   })
 
   it("treats Merge Mode Always as Merge Policy always", () => {

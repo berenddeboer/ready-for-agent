@@ -1,13 +1,23 @@
-import { Deferred, Effect, Fiber, Layer, Ref } from "effect"
+import { Deferred, Effect, Fiber, Layer, Ref, type Scope } from "effect"
 import { SqlClient } from "effect/sql"
 import { AgentBackend } from "@ready-for-agent/agent-backend"
 import { DatabaseTest } from "@ready-for-agent/db/test"
 import { DbService, DbServiceLive } from "@ready-for-agent/db-service"
 import {
+  AGENT_DECISION,
+  AGENT_WORK,
+  type CapacityDemand,
   CurrentStepRun,
+  type CurrentStepRunValue,
+  LOCAL_WORK,
+  asAgentDecision,
   limitAgentTurns,
-  pruneIdleRepositoryState,
-} from "../src/lib/agent-turn-limiter.js"
+  makeCapacityGate,
+} from "../src/lib/capacity-gate.js"
+import {
+  CheckoutExecution,
+  localCheckoutExecution,
+} from "../src/lib/checkout-execution.js"
 import {
   COMMIT_HOOKS_MESSAGE,
   REVIEW_PRE_COMMIT_MESSAGE,
@@ -19,8 +29,12 @@ import { describe, expect, it } from "bun:test"
 const TestLayer = DbServiceLive.pipe(Layer.provideMerge(DatabaseTest))
 
 const runTest = <A, E>(
-  effect: Effect.Effect<A, E, Layer.Layer.Success<typeof TestLayer>>,
-) => Effect.runPromise(Effect.provide(effect, TestLayer))
+  effect: Effect.Effect<
+    A,
+    E,
+    Layer.Layer.Success<typeof TestLayer> | Scope.Scope
+  >,
+) => Effect.runPromise(Effect.provide(Effect.scoped(effect), TestLayer))
 
 const startInput = {
   prompt: "implement",
@@ -87,49 +101,6 @@ const seedRepositoryGuarantee = (input: {
   })
 
 describe("limitAgentTurns", () => {
-  it("prunes grant history and guarantees once a Repository becomes idle", () => {
-    const repositoryId = "repo-pruned"
-    const otherRepositoryId = "repo-active"
-    const state = {
-      capacity: 2,
-      active: 1,
-      seq: 4,
-      lastGranted: new Map([
-        [repositoryId, 3],
-        [otherRepositoryId, 4],
-      ]),
-      waiting: new Map<string, number>(),
-      activeByRepository: new Map([[otherRepositoryId, 1]]),
-      guaranteedMins: new Map([
-        [repositoryId, 1],
-        [otherRepositoryId, 1],
-      ]),
-    }
-
-    const pruned = pruneIdleRepositoryState(repositoryId)(state)
-
-    expect(pruned.lastGranted.has(repositoryId)).toBe(false)
-    expect(pruned.guaranteedMins.has(repositoryId)).toBe(false)
-    expect(pruned.lastGranted.get(otherRepositoryId)).toBe(4)
-    expect(pruned.guaranteedMins.get(otherRepositoryId)).toBe(1)
-
-    const waiting = {
-      ...state,
-      waiting: new Map([[repositoryId, 1]]),
-    }
-    expect(pruneIdleRepositoryState(repositoryId)(waiting)).toBe(waiting)
-
-    const active = {
-      ...state,
-      active: 2,
-      activeByRepository: new Map([
-        [repositoryId, 1],
-        [otherRepositoryId, 1],
-      ]),
-    }
-    expect(pruneIdleRepositoryState(repositoryId)(active)).toBe(active)
-  })
-
   it("caps concurrent start/continue to Config max and queues the rest", () =>
     runTest(
       Effect.gen(function* () {
@@ -174,7 +145,7 @@ describe("limitAgentTurns", () => {
               models: [],
             }),
         })
-        const limited = yield* limitAgentTurns(inner, db, sql)
+        const limited = limitAgentTurns(inner, yield* makeCapacityGate(db, sql))
 
         const first = yield* limited
           .startTurn(startInput)
@@ -248,7 +219,7 @@ describe("limitAgentTurns", () => {
               }
             }),
         })
-        const limited = yield* limitAgentTurns(inner, db, sql)
+        const limited = limitAgentTurns(inner, yield* makeCapacityGate(db, sql))
 
         const startFiber = yield* limited
           .startTurn(startInput)
@@ -306,7 +277,7 @@ describe("limitAgentTurns", () => {
               models: [],
             }),
         })
-        const limited = yield* limitAgentTurns(inner, db, sql)
+        const limited = limitAgentTurns(inner, yield* makeCapacityGate(db, sql))
 
         const first = yield* limited
           .startTurn(startInput)
@@ -337,7 +308,7 @@ describe("limitAgentTurns", () => {
       }),
     ))
 
-  it("marks the ambient Step Run waiting while blocked on a session slot", () =>
+  it("marks the ambient Step Run waiting while blocked on model capacity", () =>
     runTest(
       Effect.gen(function* () {
         const db = yield* DbService
@@ -386,7 +357,7 @@ describe("limitAgentTurns", () => {
               models: [],
             }),
         })
-        const limited = yield* limitAgentTurns(inner, db, sql)
+        const limited = limitAgentTurns(inner, yield* makeCapacityGate(db, sql))
 
         const first = yield* limited
           .startTurn(startInput)
@@ -452,7 +423,7 @@ describe("limitAgentTurns", () => {
       }),
     ))
 
-  it("restores a prior Review phase after waiting for a session slot", () =>
+  it("restores a prior Review phase after waiting for model capacity", () =>
     runTest(
       Effect.gen(function* () {
         const db = yield* DbService
@@ -512,7 +483,7 @@ describe("limitAgentTurns", () => {
               models: [],
             }),
         })
-        const limited = yield* limitAgentTurns(inner, db, sql)
+        const limited = limitAgentTurns(inner, yield* makeCapacityGate(db, sql))
 
         const first = yield* limited
           .startTurn(startInput)
@@ -562,7 +533,7 @@ describe("limitAgentTurns", () => {
       }),
     ))
 
-  it("restores a prior Commit phase after waiting for a session slot", () =>
+  it("restores a prior Commit phase after waiting for model capacity", () =>
     runTest(
       Effect.gen(function* () {
         const db = yield* DbService
@@ -622,7 +593,7 @@ describe("limitAgentTurns", () => {
               models: [],
             }),
         })
-        const limited = yield* limitAgentTurns(inner, db, sql)
+        const limited = limitAgentTurns(inner, yield* makeCapacityGate(db, sql))
 
         const first = yield* limited
           .startTurn(startInput)
@@ -722,7 +693,7 @@ describe("limitAgentTurns", () => {
               models: [],
             }),
         })
-        const limited = yield* limitAgentTurns(inner, db, sql)
+        const limited = limitAgentTurns(inner, yield* makeCapacityGate(db, sql))
 
         const startFor = (repositoryId: string, stepRunId: string) =>
           limited.startTurn(startInput).pipe(
@@ -818,7 +789,7 @@ describe("limitAgentTurns", () => {
               models: [],
             }),
         })
-        const limited = yield* limitAgentTurns(inner, db, sql)
+        const limited = limitAgentTurns(inner, yield* makeCapacityGate(db, sql))
 
         const startFor = (repositoryId: string, stepRunId: string) =>
           limited.startTurn(startInput).pipe(
@@ -919,7 +890,7 @@ describe("limitAgentTurns", () => {
               models: [],
             }),
         })
-        const limited = yield* limitAgentTurns(inner, db, sql)
+        const limited = limitAgentTurns(inner, yield* makeCapacityGate(db, sql))
 
         const first = yield* limited
           .startTurn(startInput)
@@ -1017,7 +988,10 @@ describe("limitAgentTurns", () => {
             }
           },
         })
-        const limited = yield* limitAgentTurns(inner, db, stalledSql)
+        const limited = limitAgentTurns(
+          inner,
+          yield* makeCapacityGate(db, stalledSql),
+        )
 
         const first = yield* limited
           .startTurn(startInput)
@@ -1122,7 +1096,7 @@ describe("limitAgentTurns", () => {
               models: [],
             }),
         })
-        const limited = yield* limitAgentTurns(inner, db, sql)
+        const limited = limitAgentTurns(inner, yield* makeCapacityGate(db, sql))
 
         const startFor = (repositoryId: string, stepRunId: string) =>
           limited.startTurn(startInput).pipe(
@@ -1223,7 +1197,7 @@ describe("limitAgentTurns", () => {
               models: [],
             }),
         })
-        const limited = yield* limitAgentTurns(inner, db, sql)
+        const limited = limitAgentTurns(inner, yield* makeCapacityGate(db, sql))
 
         const startFor = (repositoryId: string, stepRunId: string) =>
           limited.startTurn(startInput).pipe(
@@ -1260,6 +1234,319 @@ describe("limitAgentTurns", () => {
         yield* Fiber.join(o1)
         yield* Fiber.join(o2)
         yield* Fiber.join(g1)
+      }),
+    ))
+})
+
+const setLimits = (model: number, local: number) =>
+  Effect.gen(function* () {
+    const db = yield* DbService
+    yield* db.updateConfig({
+      selectedAgentBackend: "opencode",
+      defaultModel: "opencode/deepseek-v4-flash-free",
+      defaultThinkingLevel: "low",
+      reviewModel: null,
+      reviewThinkingLevel: null,
+      maxConcurrentAgentTurns: model,
+      maxConcurrentWorkItems: local,
+    })
+  })
+
+const stepRunIn = (
+  repositoryId: string,
+  options: Partial<NonNullable<CurrentStepRunValue>> = {},
+): CurrentStepRunValue => ({
+  stepRunId: "srun-not-stored",
+  repositoryId,
+  step: "implement",
+  ...options,
+})
+
+/** Long enough for requests to reach the gate and for a pass to grant them. */
+const settle = Effect.sleep("40 millis")
+
+/** Opens named pieces of work on one gate and records the order they start. */
+const makeWorkload = (model: number, local: number) =>
+  Effect.gen(function* () {
+    yield* setLimits(model, local)
+    const gate = yield* makeCapacityGate(
+      yield* DbService,
+      yield* SqlClient.SqlClient,
+    )
+    const started: string[] = []
+    const open = (
+      name: string,
+      demand: CapacityDemand,
+      stepRun: CurrentStepRunValue = null,
+    ) =>
+      Effect.gen(function* () {
+        const done = yield* Deferred.make<void>()
+        const fiber = yield* gate
+          .withCapacity(
+            demand,
+            Effect.sync(() => {
+              started.push(name)
+            }).pipe(Effect.andThen(Deferred.await(done))),
+          )
+          .pipe(
+            Effect.provideService(CurrentStepRun, stepRun),
+            Effect.forkChild,
+          )
+        yield* settle
+        return {
+          fiber,
+          finish: Deferred.succeed(done, undefined).pipe(
+            Effect.andThen(Fiber.join(fiber)),
+            Effect.andThen(settle),
+          ),
+        }
+      })
+    return { gate, open, started }
+  })
+
+describe("shared model and local machine capacity", () => {
+  it("runs four coding turns and two decisions together, and holds a fifth coding turn that asked first", () =>
+    runTest(
+      Effect.gen(function* () {
+        const { open, started } = yield* makeWorkload(6, 4)
+        const coding = yield* open("code-1", AGENT_WORK)
+        for (const name of ["code-2", "code-3", "code-4", "code-5"]) {
+          yield* open(name, AGENT_WORK)
+        }
+        yield* open("decision-1", AGENT_DECISION)
+        yield* open("decision-2", AGENT_DECISION)
+        expect(started).toEqual([
+          "code-1",
+          "code-2",
+          "code-3",
+          "code-4",
+          "decision-1",
+          "decision-2",
+        ])
+
+        yield* coding.finish
+        expect(started.at(-1)).toBe("code-5")
+      }),
+    ))
+
+  it("starts an agent-free install while model capacity is full", () =>
+    runTest(
+      Effect.gen(function* () {
+        const { open, started } = yield* makeWorkload(1, 2)
+        yield* open("code", AGENT_WORK)
+        yield* open("waiting-decision", AGENT_DECISION)
+        yield* open("install", LOCAL_WORK)
+        expect(started).toEqual(["code", "install"])
+      }),
+    ))
+
+  it("starts a short decision while local capacity is full", () =>
+    runTest(
+      Effect.gen(function* () {
+        const { open, started } = yield* makeWorkload(2, 1)
+        yield* open("install", LOCAL_WORK)
+        yield* open("waiting-code", AGENT_WORK)
+        yield* open("decision", AGENT_DECISION)
+        expect(started).toEqual(["install", "decision"])
+      }),
+    ))
+
+  it("charges remote agent work to the model only and remote commands to nothing", () =>
+    runTest(
+      Effect.gen(function* () {
+        const { gate, open, started } = yield* makeWorkload(2, 1)
+        yield* open("install", LOCAL_WORK)
+        const remotely = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+          effect.pipe(
+            Effect.provideService(CheckoutExecution, {
+              ...localCheckoutExecution,
+              remote: true,
+            }),
+            Effect.timeout("2 seconds"),
+          )
+        yield* remotely(gate.withCapacity(AGENT_WORK, Effect.void))
+        yield* remotely(gate.withCapacity(LOCAL_WORK, Effect.void))
+        yield* open("code", AGENT_WORK)
+        expect(started).toEqual(["install"])
+      }),
+    ))
+
+  it("counts work nested inside a coding turn once", () =>
+    runTest(
+      Effect.gen(function* () {
+        const { gate } = yield* makeWorkload(1, 1)
+        const result = yield* gate
+          .withCapacity(
+            AGENT_WORK,
+            gate.withCapacity(LOCAL_WORK, Effect.succeed("ran")),
+          )
+          .pipe(Effect.timeout("2 seconds"))
+        expect(result).toBe("ran")
+      }),
+    ))
+
+  it("grants CI Repair, then pull request, review and build work, regardless of arrival", () =>
+    runTest(
+      Effect.gen(function* () {
+        const { open, started } = yield* makeWorkload(6, 1)
+        const work = new Map<string, { finish: Effect.Effect<unknown> }>()
+        const add = (name: string, stepRun: CurrentStepRunValue) =>
+          open(name, AGENT_WORK, stepRun).pipe(
+            Effect.map((opened) => work.set(name, opened)),
+          )
+        yield* add("holder", stepRunIn("repo-a"))
+        yield* add("build", stepRunIn("repo-b"))
+        yield* add("review", stepRunIn("repo-c", { step: "review" }))
+        yield* add("spec", stepRunIn("repo-c", { step: "validate_spec" }))
+        yield* add("commit", stepRunIn("repo-a", { step: "commit" }))
+        yield* add("repair", stepRunIn("repo-a", { ciRepair: true }))
+
+        const expected = [
+          "holder",
+          "repair",
+          "commit",
+          "review",
+          "spec",
+          "build",
+        ]
+        for (const name of expected.slice(0, -1)) {
+          yield* work.get(name)!.finish
+        }
+        expect(started).toEqual(expected)
+      }),
+    ))
+
+  it("rotates repositories, then prefers the oldest Work Item, then arrival", () =>
+    runTest(
+      Effect.gen(function* () {
+        const { open, started } = yield* makeWorkload(6, 1)
+        const work = new Map<string, { finish: Effect.Effect<unknown> }>()
+        const add = (name: string, repositoryId: string, createdAt: number) =>
+          open(
+            name,
+            AGENT_WORK,
+            stepRunIn(repositoryId, { workItemCreatedAt: createdAt }),
+          ).pipe(Effect.map((opened) => work.set(name, opened)))
+        yield* add("holder", "repo-a", 1)
+        yield* add("a-newest", "repo-a", 9)
+        yield* add("a-old-first", "repo-a", 5)
+        yield* add("a-old-second", "repo-a", 5)
+        yield* add("b", "repo-b", 100)
+
+        const expected = [
+          "holder",
+          "b",
+          "a-old-first",
+          "a-old-second",
+          "a-newest",
+        ]
+        for (const name of expected.slice(0, -1)) {
+          yield* work.get(name)!.finish
+        }
+        expect(started).toEqual(expected)
+      }),
+    ))
+
+  it("applies a guaranteed minimum only between requests in the same stage", () =>
+    runTest(
+      Effect.gen(function* () {
+        const { open, started } = yield* makeWorkload(1, 5)
+        yield* seedRepositoryGuarantee({
+          repositoryId: "repo-guaranteed",
+          guaranteedMin: 1,
+        })
+        // Recent grants would otherwise put this repository last.
+        const warmUp = yield* open(
+          "warm-up",
+          AGENT_WORK,
+          stepRunIn("repo-guaranteed"),
+        )
+        yield* open("other-build", AGENT_WORK, stepRunIn("repo-other"))
+        yield* open(
+          "guaranteed-build",
+          AGENT_WORK,
+          stepRunIn("repo-guaranteed"),
+        )
+        const review = yield* open(
+          "other-review",
+          AGENT_WORK,
+          stepRunIn("repo-other", { step: "review" }),
+        )
+        yield* warmUp.finish
+        yield* review.finish
+        expect(started).toEqual(["warm-up", "other-review", "guaranteed-build"])
+      }),
+    ))
+
+  it("never grants capacity to interrupted work and gives capacity back once after a failure", () =>
+    runTest(
+      Effect.gen(function* () {
+        const { gate, open, started } = yield* makeWorkload(1, 1)
+        const holder = yield* open("holder", AGENT_WORK)
+        const gone = yield* open("gone", AGENT_WORK)
+        yield* Fiber.interrupt(gone.fiber)
+        yield* holder.finish
+
+        yield* gate
+          .withCapacity(AGENT_WORK, Effect.fail("boom"))
+          .pipe(Effect.flip)
+        const running = yield* open("running", AGENT_WORK)
+        yield* Fiber.interrupt(running.fiber)
+
+        // One unit exists. A double release would let both of these run.
+        yield* open("next", AGENT_WORK)
+        yield* open("after-next", AGENT_WORK)
+        expect(started).toEqual(["holder", "running", "next"])
+      }),
+    ))
+
+  it("lets running work finish after a limit is lowered and holds new starts", () =>
+    runTest(
+      Effect.gen(function* () {
+        const { open, started } = yield* makeWorkload(5, 2)
+        const first = yield* open("first", LOCAL_WORK)
+        const second = yield* open("second", LOCAL_WORK)
+        yield* setLimits(5, 1)
+        yield* open("third", LOCAL_WORK)
+        yield* first.finish
+        expect(started).toEqual(["first", "second"])
+        yield* second.finish
+        expect(started).toEqual(["first", "second", "third"])
+      }),
+    ))
+
+  it("frees local capacity when a turn moves from coding to a decision", () =>
+    runTest(
+      Effect.gen(function* () {
+        const { gate, open, started } = yield* makeWorkload(5, 1)
+        const demands: CapacityDemand[] = []
+        const limited = limitAgentTurns(
+          AgentBackend.of({
+            startTurn: () =>
+              Effect.succeed({ sessionId: "ses", assistantText: "" }),
+            continueTurn: () =>
+              Effect.succeed({ sessionId: "ses", assistantText: "" }),
+            inspect: () => Effect.die("unused"),
+          }),
+          {
+            withCapacity: (demand, effect) => {
+              demands.push(demand)
+              return gate.withCapacity(demand, effect)
+            },
+          },
+        )
+        yield* limited.startTurn(startInput)
+        const other = yield* open("other-code", AGENT_WORK)
+        yield* limited
+          .startTurn(startInput)
+          .pipe(asAgentDecision, Effect.timeout("2 seconds"))
+        const back = yield* limited.startTurn(startInput).pipe(Effect.forkChild)
+        yield* settle
+        expect(started).toEqual(["other-code"])
+        expect(back.pollUnsafe()).toBeUndefined()
+        yield* other.finish
+        yield* Fiber.join(back)
+        expect(demands).toEqual([AGENT_WORK, AGENT_DECISION, AGENT_WORK])
       }),
     ))
 })

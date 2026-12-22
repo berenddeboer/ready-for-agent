@@ -8,7 +8,7 @@ import {
   formatAgentBackendStartupTimeoutMessage,
 } from "@ready-for-agent/agent-backend"
 import { DbService } from "@ready-for-agent/db-service"
-import { CurrentStepRun } from "./agent-turn-limiter.js"
+import { CurrentStepRun, asAgentDecision } from "./capacity-gate.js"
 import { runGitInWorktree } from "./checkout-execution.js"
 import {
   DECISION_NEEDED_RESULT_LINE,
@@ -1045,6 +1045,7 @@ export const review = (context: LifecycleStepContext) =>
             timeout,
           })
           .pipe(
+            asAgentDecision,
             Effect.mapError(
               (cause) =>
                 new ReviewOpenCodeError({
@@ -1133,6 +1134,7 @@ export const review = (context: LifecycleStepContext) =>
             timeout,
           })
           .pipe(
+            asAgentDecision,
             Effect.mapError(
               (cause) =>
                 new ReviewOpenCodeError({
@@ -1224,6 +1226,7 @@ export const review = (context: LifecycleStepContext) =>
             timeout,
           })
           .pipe(
+            asAgentDecision,
             Effect.mapError(
               (cause) =>
                 new ReviewOpenCodeError({
@@ -1367,6 +1370,7 @@ export const review = (context: LifecycleStepContext) =>
           role: "assessment",
           deferred,
         }).pipe(
+          asAgentDecision,
           Effect.mapError(
             (cause) =>
               new ReviewOpenCodeError({

@@ -346,20 +346,20 @@ export const workItem = snakeCase.table(
     stateReadyAt: integer({ mode: "number" }).notNull(),
     paused: integer({ mode: "boolean" }).notNull().default(false),
     /**
-     * When set, the Work Item is Waiting for Worker Slot (FIFO by this timestamp).
-     * Null when not waiting.
+     * Set only by earlier versions, for a Work Item waiting for a Worker Slot.
+     * Startup gives those Work Items their Step Run and clears it.
      */
     waitingSince: integer({ mode: "number" }),
     /**
      * Whether this Work Item is Waiting for blockers (Queue hold). Distinct from
-     * Waiting for Worker Slot (`waitingSince`) and from Step Run Queued.
+     * Step Run Queued.
      */
     waitingForBlockers: integer({ mode: "boolean" }).notNull().default(false),
     /**
      * Durable Waiting for CI Repair hold while the Repository CI Gate is Closed.
-     * Ordinary remote work waits before admission; merge-approved work stays at
-     * Merge PR without a Worker Slot. Distinct from Waiting for blockers and
-     * Waiting for Worker Slot. Not a Lifecycle Step.
+     * Ordinary remote work waits before its next Step Run; merge-approved work
+     * stays at Merge PR. Distinct from Waiting for blockers. Not a Lifecycle
+     * Step.
      */
     waitingForCiRepair: integer({ mode: "boolean" }).notNull().default(false),
     /**
@@ -377,16 +377,12 @@ export const workItem = snakeCase.table(
      */
     autoMergeOverride: integer({ mode: "boolean" }),
     /**
-     * Set when an Autonomous Retry was accepted but only entered Waiting for
-     * Worker Slot. The next durably created Step Run consumes a budget permit.
+     * Set when an Autonomous Retry was accepted but no Step Run could be
+     * created yet. The next durably created Step Run consumes a budget permit.
      */
     pendingAutonomousRetry: integer({ mode: "boolean" })
       .notNull()
       .default(false),
-    /**
-     * Whether this Work Item currently occupies a Worker Slot (Admitted).
-     */
-    holdsWorkerSlot: integer({ mode: "boolean" }).notNull().default(false),
     /**
      * When set, successful advancement into this Lifecycle Step pauses the Work
      * Item (no Step Run enqueued) so the operator can inspect local work.
@@ -682,7 +678,7 @@ export const autonomousRetry = snakeCase.table(
 
 /**
  * Shared Provider Recovery Cooldown for one constrained provider scope.
- * Waiting Work Items hold no Worker Slot. Probe ownership is the single
+ * Waiting Work Items have no Step Run. Probe ownership is the single
  * in-flight recovery attempt for that scope.
  * See xplain: type provider recovery cooldown "prcd"
  */

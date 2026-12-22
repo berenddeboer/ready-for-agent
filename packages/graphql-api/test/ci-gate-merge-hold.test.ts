@@ -441,7 +441,6 @@ describe("Hold approved merges during CI failure", () => {
         if (afterDecide._tag === "processed") {
           expect(afterDecide.workItem.state).toBe("merge_pr")
           expect(afterDecide.workItem.waitingForCiRepair).toBe(true)
-          expect(afterDecide.workItem.holdsWorkerSlot).toBe(false)
         }
         return created.id
       }),
@@ -538,7 +537,6 @@ describe("Hold approved merges during CI failure", () => {
         const sql = yield* SqlClient.SqlClient
         const woken = yield* lifecycle.getWorkItem(workItemId)
         expect(woken.waitingForCiRepair).toBe(false)
-        expect(woken.holdsWorkerSlot).toBe(true)
         yield* sql.unsafe(`UPDATE job_queue SET available_at = 0`)
         const claimed = yield* queue.rawClaim(WORK_ITEM_LIFECYCLE_QUEUE)
         expect(Option.isSome(claimed)).toBe(true)

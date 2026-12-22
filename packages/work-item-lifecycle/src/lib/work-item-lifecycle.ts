@@ -90,7 +90,11 @@ import {
   CurrentCapturedAgentBackendId,
   CurrentStepRun,
   CurrentTurnStopTracker,
-} from "./agent-turn-limiter.js"
+  type LimitingResource,
+  capacityWaitReason,
+  isCapacityWaitReason,
+  makeStepRunAdmission,
+} from "./capacity-gate.js"
 import { captureEffectiveAgentBackend } from "./capture-effective-agent-backend.js"
 import {
   ciRepairBaselineEvent,
@@ -255,6 +259,7 @@ import {
   COMPLETED_WORK_ITEMS_DEFAULT_PAGE_SIZE,
   COMPLETED_WORK_ITEMS_MAX_PAGE_SIZE,
   DEFAULT_LIFECYCLE_MAX_DURATIONS,
+  LIFECYCLE_JOB_VISIBILITY_GRACE,
   type LifecycleMaxDurations,
   MISSING_SUCCESSFUL_CHECKS_REASON,
   MISSING_SUCCESSFUL_CHECKS_REASON_EXPECTED,
@@ -299,7 +304,6 @@ import {
 import { workItemBranchName } from "./worktree-names.js"
 
 export type { ExecutionProfileUpdatePatch } from "./execution-profile.js"
-export { WAITING_FOR_WORKER_SLOT_MESSAGE } from "./types.js"
 
 const currentIssuePredicateInput = <Issue extends object>(
   issue: Issue | undefined,
@@ -608,13 +612,11 @@ type WorkItemRow = {
   readonly state: WorkItemState
   readonly state_ready_at: number
   readonly paused: boolean | number
-  readonly waiting_since: number | null
   readonly waiting_for_blockers: boolean | number
   readonly waiting_for_ci_repair: boolean | number
   readonly merge_mode: string | null
   readonly auto_merge_override: boolean | number | null
   readonly pending_autonomous_retry?: boolean | number | null
-  readonly holds_worker_slot: boolean | number
   readonly pause_before_step: OperationalLifecycleStep | null
   readonly worktree_path: string | null
   readonly starting_commit_oid: string | null
@@ -1135,17 +1137,12 @@ const toWorkItemRecord = (
       state: row.state,
       stateReadyAt: new Date(row.state_ready_at),
       paused: Boolean(row.paused),
-      waitingSince:
-        row.waiting_since === null || row.waiting_since === undefined
-          ? null
-          : new Date(row.waiting_since),
       waitingForBlockers: Boolean(row.waiting_for_blockers),
       waitingForCiRepair: Boolean(row.waiting_for_ci_repair),
       mergeMode: decodeMergeMode(row.merge_mode),
       autoMergeOverride: decodeWorkItemAutoMergeOverride(
         row.auto_merge_override,
       ),
-      holdsWorkerSlot: Boolean(row.holds_worker_slot),
       pauseBeforeStep: row.pause_before_step,
       worktreePath: row.worktree_path,
       startingCommitOid: row.starting_commit_oid,
@@ -1195,11 +1192,10 @@ const WORK_ITEM_SELECT_COLUMNS = `id, repository_id, origin, ci_repair_default_b
                    execution_profile_review_same_as_build,
                    execution_profile_review_model,
                    execution_profile_review_thinking_level,
-                   state, state_ready_at, paused, waiting_since, waiting_for_blockers,
+                   state, state_ready_at, paused, waiting_for_blockers,
                    waiting_for_ci_repair, merge_mode,
                    auto_merge_override,
                    pending_autonomous_retry,
-                   holds_worker_slot,
                    pause_before_step, worktree_path, starting_commit_oid, completion_summary,
                     publication_title, publication_body, session_id, pending_implement_stop,
                     pull_request_number, failure_code, resume_answer,
@@ -1599,7 +1595,7 @@ export interface WorkItemLifecycleShape {
   ) => Effect.Effect<WorkItemRecord, ImplementNowError>
   /**
    * Create a Work Item authorized as CI Repair for the active Closed
-   * CI Failure Incident. Competes for ordinary Worker Slots.
+   * CI Failure Incident.
    */
   readonly implementCiRepair: (
     repositoryId: string,
@@ -1684,7 +1680,7 @@ export interface WorkItemLifecycleShape {
   ) => Effect.Effect<readonly WorkItemRecord[], ImplementAllWithAutoMergeError>
   /**
    * Queue a Relevant open leaf Issue that has listed blockers: creates a Work
-   * Item in Waiting for blockers (no Worker Slot, no Step Run).
+   * Item in Waiting for blockers (no Step Run).
    */
   readonly queue: (
     repositoryId: string,
@@ -1789,12 +1785,11 @@ export interface WorkItemLifecycleShape {
    * `merged` supersedes any unfinished step (including Needs Human and Work
    * Items paused for closed Issue + open/indeterminate PR) that owns a Work
    * Item PR: interrupt/cancel active Step Runs, clear pause and operator
-   * reason, re-acquire a Worker Slot (or wait if none free), then local
+   * reason, then local
    * cleanup toward Complete. `closed_unmerged` Abandons Decide/Merge/Resolve
    * Needs Human handoffs. `merge_conflict` advances Decide/Merge Needs Human
    * to Resolve PR Merge Conflict; `merge_conflict_cleared` advances Resolve
-   * Needs Human to Watch PR Status Checks. Both re-acquire a Worker Slot
-   * (or wait if none free) like other Needs Human exits.
+   * Needs Human to Watch PR Status Checks.
    */
   readonly continueAfterHumanPrOutcome: (
     workItemId: string,
@@ -1816,18 +1811,10 @@ export interface WorkItemLifecycleShape {
     | DatabaseError
     | RepositoryNotFoundError
   >
-  /** Admit FIFO waiters up to the current maxConcurrentWorkItems bound. */
-  readonly admitWaitingWorkItems: Effect.Effect<
-    number,
-    | WorkItemLifecycleDatabaseError
-    | EnqueueError
-    | InvalidQueueNameError
-    | DatabaseError
-  >
   /**
    * After Issue reconciliation for a Repository: revalidate Work Items Waiting
-   * for blockers. Implementable Issues leave the hold and seek Worker Slot
-   * admission (FIFO by creation time with other waiters). Still-blocked valid
+   * for blockers. Implementable Issues leave the hold and get their next Step
+   * Run. Still-blocked valid
    * open leaves stay held. Invalid candidates fail terminally. Repository
    * Paused does not block lift; path is full remote (no pause-before-step).
    */
@@ -1844,7 +1831,7 @@ export interface WorkItemLifecycleShape {
   /**
    * After the Repository CI Gate is no longer Closed: lift Waiting for CI
    * Repair holds. Non-paused pre-admission and merge-approved Work Items
-   * rejoin ordinary FIFO Worker Slot admission. Paused Work Items keep Pause
+   * get their next Step Run. Paused Work Items keep Pause
    * and are not started.
    */
   readonly releaseWaitingForCiRepair: (
@@ -1907,7 +1894,6 @@ export const isParkedAttentionWithoutOwnedPr = (input: {
   readonly paused: boolean
   readonly waitingForBlockers: boolean
   readonly waitingForCiRepair: boolean
-  readonly waitingSince: Date | number | null
   readonly pullRequestNumber: number | null
   readonly failureCode: string | null
   readonly latestStatus: string | undefined
@@ -1925,9 +1911,6 @@ export const isParkedAttentionWithoutOwnedPr = (input: {
     return false
   }
   if (input.waitingForCiRepair) {
-    return false
-  }
-  if (input.waitingSince !== null) {
     return false
   }
   if (input.pullRequestNumber !== null) {
@@ -1969,7 +1952,6 @@ export const shouldCompleteParkedAttentionWhenIssueNoLongerRelevant = (input: {
   readonly paused: boolean
   readonly waitingForBlockers: boolean
   readonly waitingForCiRepair: boolean
-  readonly waitingSince: Date | number | null
   readonly pullRequestNumber: number | null
   readonly failureCode: string | null
   readonly latestStatus: string | undefined
@@ -2059,6 +2041,10 @@ export const makeWorkItemLifecycleLive = (
         ...DEFAULT_LIFECYCLE_MAX_DURATIONS,
         ...config.maxDurations,
       }
+      /** Long enough for any Lifecycle Step, plus the job worker's grace. */
+      const stepJobLeaseMs =
+        Math.max(...Object.values(maxDurations).map(Duration.toMillis)) +
+        Duration.toMillis(LIFECYCLE_JOB_VISIBILITY_GRACE)
       const inspectInput = {
         cwd: config.inspectCwd ?? process.cwd(),
         timeout: "30 seconds" as const,
@@ -2070,8 +2056,24 @@ export const makeWorkItemLifecycleLive = (
           readonly cancel: Deferred.Deferred<void>
           readonly finished: Deferred.Deferred<void>
           reasonCode: StepRunReasonCode
+          /** Still Queued: no capacity yet, so nothing has started. */
+          waitingForCapacity: boolean
         }
       >()
+      /**
+       * Stop waiting for capacity on behalf of a Work Item whose queued Step
+       * Run was just cancelled. Running Step Runs are left alone.
+       */
+      const withdrawCapacityWaits = (workItemId: string) =>
+        Effect.forEach(
+          [...activeStepExecutions.values()].filter(
+            (execution) =>
+              execution.workItemId === workItemId &&
+              execution.waitingForCapacity,
+          ),
+          ({ cancel }) => Deferred.succeed(cancel, undefined),
+          { discard: true },
+        )
       const resettingWorkItems = new Set<string>()
       const replaceImplementStop = (
         workItemId: string,
@@ -2534,8 +2536,13 @@ export const makeWorkItemLifecycleLive = (
           if (executions.length === 0) {
             return
           }
+          // Waiting Step Runs first: stopping running work frees capacity, and
+          // a Step Run that has not started must stay Queued for the restart.
           yield* Effect.forEach(
-            executions,
+            [
+              ...executions.filter((item) => item.waitingForCapacity),
+              ...executions.filter((item) => !item.waitingForCapacity),
+            ],
             ({ cancel }) => Deferred.succeed(cancel, undefined),
             { discard: true },
           )
@@ -2995,31 +3002,6 @@ export const makeWorkItemLifecycleLive = (
           didApply,
         )
 
-      const countOccupiedWorkerSlots = (): Effect.Effect<
-        number,
-        WorkItemLifecycleDatabaseError
-      > =>
-        Effect.gen(function* () {
-          const rows = (yield* sql
-            .unsafe(
-              `SELECT COUNT(*) AS occupied
-               FROM work_item
-               WHERE holds_worker_slot = 1`,
-            )
-            .pipe(Effect.mapError(toDatabaseError))) as readonly {
-            readonly occupied: number
-          }[]
-          return Number(rows[0]?.occupied ?? 0)
-        })
-
-      const maxWorkerSlots = (): Effect.Effect<
-        number,
-        WorkItemLifecycleDatabaseError | DatabaseError
-      > =>
-        db.getConfig.pipe(
-          Effect.map((config) => Math.max(1, config.maxConcurrentWorkItems)),
-        )
-
       const encodeStepJob = (stepRunId: string) =>
         Schema.decodeUnknownEffect(WorkItemStepJob)({
           _tag: "work-item-step",
@@ -3178,10 +3160,11 @@ export const makeWorkItemLifecycleLive = (
       }
 
       /**
-       * Try to claim a free Worker Slot for this Work Item (must run in a txn).
-       * Returns true if admitted (or already holding), false if marked waiting.
+       * Whether this Work Item may have its next Step Run enqueued now (must
+       * run in a txn). A Closed Repository CI Gate holds ordinary remote work
+       * instead. Capacity is taken later, by the work inside the Step Run.
        */
-      const tryAcquireWorkerSlot = (
+      const mayEnqueueStep = (
         workItemId: string,
         now: number,
       ): Effect.Effect<
@@ -3190,22 +3173,8 @@ export const makeWorkItemLifecycleLive = (
       > =>
         Effect.gen(function* () {
           const current = yield* loadWorkItemRow(workItemId)
-          if (!current) {
+          if (!current || current.waiting_for_ci_repair) {
             return false
-          }
-          if (current.waiting_for_ci_repair) {
-            return false
-          }
-          if (current.holds_worker_slot) {
-            yield* sql
-              .unsafe(
-                `UPDATE work_item
-               SET waiting_since = NULL, updated_at = ?
-               WHERE id = ?`,
-                [now, workItemId],
-              )
-              .pipe(Effect.mapError(toDatabaseError))
-            return true
           }
           if (
             yield* shouldHoldOrdinaryRemoteWorkForCiRepair({
@@ -3218,162 +3187,67 @@ export const makeWorkItemLifecycleLive = (
             yield* applyCiRepairMergeHold(workItemId, now)
             return false
           }
-          const limit = yield* maxWorkerSlots()
-          const occupied = yield* countOccupiedWorkerSlots()
-          if (occupied < limit) {
-            yield* sql
-              .unsafe(
-                `UPDATE work_item
-               SET holds_worker_slot = 1,
-                   waiting_since = NULL,
-                   updated_at = ?
-               WHERE id = ?`,
-                [now, workItemId],
-              )
-              .pipe(Effect.mapError(toDatabaseError))
-            return true
-          }
-          yield* sql
-            .unsafe(
-              `UPDATE work_item
-             SET holds_worker_slot = 0,
-                 waiting_since = COALESCE(waiting_since, ?),
-                 updated_at = ?
-             WHERE id = ?`,
-              [now, now, workItemId],
-            )
-            .pipe(Effect.mapError(toDatabaseError))
-          return false
+          return true
         })
 
-      const admitWaitingWorkItems = Effect.gen(function* () {
-        let admitted = 0
-        // Loop: re-read config and occupancy each admission.
-        for (;;) {
-          const limit = yield* maxWorkerSlots()
-          const occupied = yield* countOccupiedWorkerSlots()
-          if (occupied >= limit) {
-            break
-          }
-          const free = limit - occupied
-          const waiters = (yield* sql
-            .unsafe(
-              `SELECT id, state FROM work_item
-               WHERE waiting_since IS NOT NULL
-                 AND holds_worker_slot = 0
-                 AND paused = 0
-                 AND waiting_for_ci_repair = 0
-                 AND state NOT IN ('complete', 'failed', 'abandoned')
-               ORDER BY CASE WHEN origin = 'ci_repair' THEN 0 ELSE 1 END,
-                        waiting_since ASC, created_at ASC, rowid ASC
-               LIMIT ?`,
-              [free],
+      /**
+       * Upgrade path: Work Items left waiting for a Worker Slot by an earlier
+       * version have no Step Run. Give each one its Step Run. New Work Items
+       * never set `waiting_since`.
+       */
+      const resumeWorkerSlotWaiters = Effect.gen(function* () {
+        const waiters = (yield* sql
+          .unsafe(
+            `SELECT id, state, paused FROM work_item
+             WHERE waiting_since IS NOT NULL
+             ORDER BY waiting_since ASC, created_at ASC, rowid ASC`,
+          )
+          .pipe(Effect.mapError(toDatabaseError))) as readonly {
+          readonly id: string
+          readonly state: WorkItemState
+          readonly paused: boolean | number
+        }[]
+        const now = yield* Clock.currentTimeMillis
+        for (const waiter of waiters) {
+          yield* sql
+            .withTransaction(
+              Effect.gen(function* () {
+                yield* sql.unsafe(
+                  `UPDATE work_item SET waiting_since = NULL, updated_at = ?
+                   WHERE id = ?`,
+                  [now, waiter.id],
+                )
+                if (
+                  waiter.paused ||
+                  isTerminalWorkItemState(waiter.state) ||
+                  !(yield* mayEnqueueStep(waiter.id, now))
+                ) {
+                  return
+                }
+                const activeRows = (yield* sql.unsafe(
+                  `SELECT id FROM step_run
+                   WHERE work_item_id = ?
+                     AND status IN ('queued', 'running')
+                   LIMIT 1`,
+                  [waiter.id],
+                )) as readonly { readonly id: string }[]
+                if (activeRows[0]) {
+                  return
+                }
+                const step = waiter.state as OperationalLifecycleStep
+                yield* enqueueStepRunForWorkItem(waiter.id, step, now)
+                yield* consumeAutonomousRetryIfPending(waiter.id, step, now)
+              }),
             )
-            .pipe(Effect.mapError(toDatabaseError))) as readonly {
-            readonly id: string
-            readonly state: WorkItemState
-          }[]
-          if (waiters.length === 0) {
-            break
-          }
-
-          const now = yield* Clock.currentTimeMillis
-          let admittedThisRound = 0
-          let convertedThisRound = 0
-          for (const waiter of waiters) {
-            const stillFree =
-              (yield* countOccupiedWorkerSlots()) < (yield* maxWorkerSlots())
-            if (!stillFree) {
-              break
-            }
-            if (
-              isTerminalWorkItemState(waiter.state) &&
-              waiter.state !== "needs_human"
-            ) {
-              continue
-            }
-
-            // Needs Human waiters re-acquire for abandon cleanup via abandon()
-            // / Refresh; only operational waiters get a Step Run here.
-            if (waiter.state === "needs_human") {
-              continue
-            }
-
-            const pendingStep = waiter.state as OperationalLifecycleStep
-            const didAdmit = yield* sql
-              .withTransaction(
-                Effect.gen(function* () {
-                  const acquired = yield* tryAcquireWorkerSlot(waiter.id, now)
-                  if (!acquired) {
-                    return false
-                  }
-                  const activeRows = (yield* sql.unsafe(
-                    `SELECT id FROM step_run
-                     WHERE work_item_id = ?
-                       AND status IN ('queued', 'running')
-                     LIMIT 1`,
-                    [waiter.id],
-                  )) as readonly { readonly id: string }[]
-                  if (activeRows[0]) {
-                    return true
-                  }
-                  yield* enqueueStepRunForWorkItem(waiter.id, pendingStep, now)
-                  yield* consumeAutonomousRetryIfPending(
-                    waiter.id,
-                    pendingStep,
-                    now,
-                  )
-                  return true
+            .pipe(
+              Effect.catch((error) =>
+                Effect.logError("Could not resume a Worker Slot waiter", {
+                  workItemId: waiter.id,
+                  error: String(error),
                 }),
-              )
-              .pipe(
-                Effect.catch((error) => {
-                  if (
-                    error instanceof WorkItemLifecycleDatabaseError ||
-                    error instanceof EnqueueError ||
-                    error instanceof InvalidQueueNameError
-                  ) {
-                    return Effect.fail(error)
-                  }
-                  if (
-                    typeof error === "object" &&
-                    error !== null &&
-                    "_tag" in error &&
-                    (error as { _tag: string })._tag === "SqlError"
-                  ) {
-                    return Effect.fail(toDatabaseError(error as SqlError))
-                  }
-                  return Effect.fail(
-                    new WorkItemLifecycleDatabaseError({
-                      message: `Failed admitting waiter: ${String(error)}`,
-                      cause: error,
-                    }),
-                  )
-                }),
-              )
-            if (didAdmit) {
-              admitted += 1
-              admittedThisRound += 1
-              const row = yield* loadWorkItemRow(waiter.id)
-              if (row) {
-                yield* notifyWorkItemsChanged(row.repository_id)
-              }
-            } else {
-              const row = yield* loadWorkItemRow(waiter.id)
-              if (row?.waiting_for_ci_repair) {
-                convertedThisRound += 1
-                yield* notifyWorkItemsChanged(row.repository_id)
-              }
-            }
-          }
-          if (waiters.length < free) {
-            break
-          }
-          if (admittedThisRound === 0 && convertedThisRound === 0) {
-            break
-          }
+              ),
+            )
         }
-        return admitted
       })
 
       /**
@@ -3490,8 +3364,6 @@ export const makeWorkItemLifecycleLive = (
                        state_ready_at = ?,
                        failure_code = ?,
                        failure_message = ?,
-                       holds_worker_slot = 0,
-                       waiting_since = NULL,
                        waiting_for_blockers = 0, waiting_for_ci_repair = 0,
                        updated_at = ?
                    WHERE id = ?
@@ -3521,7 +3393,7 @@ export const makeWorkItemLifecycleLive = (
             }
 
             // Implementable: leave Waiting for blockers. A Closed Repository
-            // CI Gate holds ordinary remote admission before Worker Slots.
+            // CI Gate holds ordinary remote work.
             return yield* sql
               .withTransaction(
                 Effect.gen(function* () {
@@ -3541,33 +3413,24 @@ export const makeWorkItemLifecycleLive = (
                       state: current.state,
                     })
 
-                  // Leave Waiting for blockers before admission so the row is
-                  // eligible for Worker Slot wait / Step Run enqueue. RETURNING
+                  // Leave Waiting for blockers first so the row is
+                  // eligible for Step Run enqueue. RETURNING
                   // gates concurrent abandon/reset that already left the hold.
                   const clearedRows = (yield* sql
                     .unsafe(
                       `UPDATE work_item
                        SET waiting_for_blockers = 0,
                            waiting_for_ci_repair = ?,
-                           holds_worker_slot = CASE WHEN ? = 1 THEN 0 ELSE holds_worker_slot END,
-                           waiting_since = CASE WHEN ? = 1 THEN NULL ELSE waiting_since END,
                            updated_at = ?
                        WHERE id = ?
                          AND waiting_for_blockers = 1
                          AND state NOT IN ('complete', 'failed', 'abandoned')
-                       RETURNING id, state, created_at`,
-                      [
-                        holdForCiRepair ? 1 : 0,
-                        holdForCiRepair ? 1 : 0,
-                        holdForCiRepair ? 1 : 0,
-                        now,
-                        held.id,
-                      ],
+                       RETURNING id, state`,
+                      [holdForCiRepair ? 1 : 0, now, held.id],
                     )
                     .pipe(Effect.mapError(toDatabaseError))) as readonly {
                     readonly id: string
                     readonly state: WorkItemState
-                    readonly created_at: number
                   }[]
                   const cleared = clearedRows[0]
                   if (!cleared) {
@@ -3578,54 +3441,19 @@ export const makeWorkItemLifecycleLive = (
                     return true
                   }
 
-                  const limit = yield* maxWorkerSlots()
-                  const occupied = yield* countOccupiedWorkerSlots()
-                  if (occupied < limit) {
-                    yield* sql
-                      .unsafe(
-                        `UPDATE work_item
-                         SET holds_worker_slot = 1,
-                             waiting_since = NULL,
-                             updated_at = ?
-                         WHERE id = ?
-                           AND waiting_for_blockers = 0
-                           AND waiting_for_ci_repair = 0
-                           AND state NOT IN ('complete', 'failed', 'abandoned')`,
-                        [now, held.id],
-                      )
-                      .pipe(Effect.mapError(toDatabaseError))
-                    const pendingStep =
-                      cleared.state as OperationalLifecycleStep
-                    const activeRows = (yield* sql.unsafe(
-                      `SELECT id FROM step_run
-                       WHERE work_item_id = ?
-                         AND status IN ('queued', 'running')
-                       LIMIT 1`,
-                      [held.id],
-                    )) as readonly { readonly id: string }[]
-                    if (!activeRows[0]) {
-                      yield* enqueueStepRunForWorkItem(
-                        held.id,
-                        pendingStep,
-                        now,
-                      )
-                    }
-                  } else {
-                    // FIFO with other Worker Slot waiters by creation time when
-                    // never previously admitted (CONTEXT: Waiting for Worker Slot).
-                    yield* sql
-                      .unsafe(
-                        `UPDATE work_item
-                         SET holds_worker_slot = 0,
-                             waiting_since = ?,
-                             updated_at = ?
-                         WHERE id = ?
-                           AND waiting_for_blockers = 0
-                           AND waiting_for_ci_repair = 0
-                           AND state NOT IN ('complete', 'failed', 'abandoned')`,
-                        [cleared.created_at, now, held.id],
-                      )
-                      .pipe(Effect.mapError(toDatabaseError))
+                  const activeRows = (yield* sql.unsafe(
+                    `SELECT id FROM step_run
+                     WHERE work_item_id = ?
+                       AND status IN ('queued', 'running')
+                     LIMIT 1`,
+                    [held.id],
+                  )) as readonly { readonly id: string }[]
+                  if (!activeRows[0]) {
+                    yield* enqueueStepRunForWorkItem(
+                      held.id,
+                      cleared.state as OperationalLifecycleStep,
+                      now,
+                    )
                   }
                   return true
                 }),
@@ -3863,8 +3691,6 @@ export const makeWorkItemLifecycleLive = (
             .unsafe(
               `UPDATE work_item
                SET waiting_for_ci_repair = 1,
-                   holds_worker_slot = 0,
-                   waiting_since = NULL,
                    updated_at = ?
                WHERE id = ?
                  AND state NOT IN ('complete', 'failed', 'abandoned')
@@ -3891,11 +3717,6 @@ export const makeWorkItemLifecycleLive = (
             [repositoryId],
           )
           .pipe(Effect.mapError(toDatabaseError))) as readonly WorkItemRow[]
-
-        // Recovered holds join ordinary admission behind every existing
-        // Worker Slot waiter. Admit waiters even when this Repository has
-        // no CI Repair holds, so Closed-gate skips resume on reopen.
-        yield* admitWaitingWorkItems
 
         if (heldRows.length === 0) {
           return 0
@@ -3954,8 +3775,8 @@ export const makeWorkItemLifecycleLive = (
                     return true
                   }
 
-                  const acquired = yield* tryAcquireWorkerSlot(held.id, now)
-                  if (!acquired) {
+                  const mayEnqueue = yield* mayEnqueueStep(held.id, now)
+                  if (!mayEnqueue) {
                     return true
                   }
 
@@ -4047,7 +3868,6 @@ export const makeWorkItemLifecycleLive = (
             paused: Boolean(workItem.paused),
             waitingForBlockers: Boolean(workItem.waiting_for_blockers),
             waitingForCiRepair: Boolean(workItem.waiting_for_ci_repair),
-            waitingSince: workItem.waiting_since,
             pullRequestNumber: workItem.pull_request_number,
             failureCode: workItem.failure_code,
             latestStatus: latest?.status,
@@ -4179,8 +3999,8 @@ export const makeWorkItemLifecycleLive = (
                 return false
               }
 
-              const acquired = yield* tryAcquireWorkerSlot(workItemId, now)
-              if (!acquired) {
+              const mayEnqueue = yield* mayEnqueueStep(workItemId, now)
+              if (!mayEnqueue) {
                 return true
               }
 
@@ -4277,7 +4097,6 @@ export const makeWorkItemLifecycleLive = (
               paused: workItem.paused,
               waitingForBlockers: workItem.waitingForBlockers,
               waitingForCiRepair: workItem.waitingForCiRepair,
-              waitingSince: workItem.waitingSince,
               pullRequestNumber: workItem.pullRequestNumber,
               failureCode: workItem.failureCode,
               latestStatus: latest?.status,
@@ -5855,7 +5674,6 @@ export const makeWorkItemLifecycleLive = (
                        session_id = ?,
                        pull_request_number = ?,
                        confirmed_merge_pr_number = coalesce(?, confirmed_merge_pr_number),
-                       waiting_since = NULL,
                        waiting_for_blockers = 0, waiting_for_ci_repair = 0,
                        updated_at = ?
                    WHERE id = ?`,
@@ -5874,8 +5692,8 @@ export const makeWorkItemLifecycleLive = (
                       workItem.id,
                     ],
                   )
-                  const acquired = yield* tryAcquireWorkerSlot(workItem.id, now)
-                  if (acquired) {
+                  const mayEnqueue = yield* mayEnqueueStep(workItem.id, now)
+                  if (mayEnqueue) {
                     yield* enqueueStepRunForWorkItem(
                       workItem.id,
                       mergeNextState,
@@ -5900,8 +5718,6 @@ export const makeWorkItemLifecycleLive = (
                        publication_body = ?,
                        session_id = ?,
                        pull_request_number = ?,
-                       holds_worker_slot = 0,
-                       waiting_since = NULL,
                        waiting_for_blockers = 0, waiting_for_ci_repair = 0,
                        updated_at = ?
                    WHERE id = ?`,
@@ -5932,8 +5748,6 @@ export const makeWorkItemLifecycleLive = (
                         publication_body = ?,
                         session_id = ?,
                         pull_request_number = ?,
-                        holds_worker_slot = 0,
-                        waiting_since = NULL,
                         waiting_for_blockers = 0, waiting_for_ci_repair = 0,
                         updated_at = ?
                    WHERE id = ?`,
@@ -5964,8 +5778,6 @@ export const makeWorkItemLifecycleLive = (
                         publication_body = ?,
                         session_id = ?,
                         pull_request_number = ?,
-                        holds_worker_slot = 0,
-                        waiting_since = NULL,
                         waiting_for_blockers = 0, waiting_for_ci_repair = 0,
                         updated_at = ?
                    WHERE id = ?`,
@@ -5997,8 +5809,6 @@ export const makeWorkItemLifecycleLive = (
                         publication_body = ?,
                         session_id = ?,
                         pull_request_number = ?,
-                        holds_worker_slot = 0,
-                        waiting_since = NULL,
                         waiting_for_blockers = 0, waiting_for_ci_repair = 0,
                         updated_at = ?
                    WHERE id = ?`,
@@ -6057,8 +5867,6 @@ export const makeWorkItemLifecycleLive = (
                    SET state = ?,
                        state_ready_at = ?,
                        paused = 1,
-                       holds_worker_slot = 0,
-                       waiting_since = NULL,
                         pause_before_step = ?,
                         worktree_path = ?,
                         starting_commit_oid = ?,
@@ -6090,8 +5898,6 @@ export const makeWorkItemLifecycleLive = (
                       `UPDATE work_item
                    SET state = ?,
                        state_ready_at = ?,
-                       holds_worker_slot = 0,
-                       waiting_since = NULL,
                         pause_before_step = ?,
                         worktree_path = ?,
                         starting_commit_oid = ?,
@@ -6123,8 +5929,6 @@ export const makeWorkItemLifecycleLive = (
                    SET state = ?,
                        state_ready_at = ?,
                        waiting_for_ci_repair = 1,
-                       holds_worker_slot = 0,
-                       waiting_since = NULL,
                         pause_before_step = ?,
                         worktree_path = ?,
                         starting_commit_oid = ?,
@@ -6238,18 +6042,6 @@ export const makeWorkItemLifecycleLive = (
             ),
           )
           yield* notifyWorkItemsChanged(workItem.repository_id)
-          if (!completed.holdsWorkerSlot) {
-            yield* admitWaitingWorkItems.pipe(
-              Effect.catch((error) =>
-                Effect.logError(
-                  "Failed to admit waiters after step completion",
-                  {
-                    error: String(error),
-                  },
-                ),
-              ),
-            )
-          }
           if (stepRun.step === "validate_spec" && parkingNeedsHuman) {
             yield* publishPendingSpecDecisions(workItem.id)
           }
@@ -6390,8 +6182,6 @@ export const makeWorkItemLifecycleLive = (
                        state_ready_at = ?,
                        failure_code = ?,
                        failure_message = ?,
-                       holds_worker_slot = 0,
-                       waiting_since = NULL,
                        waiting_for_blockers = 0, waiting_for_ci_repair = 0,
                        updated_at = ?
                    WHERE id = ?`,
@@ -6402,15 +6192,6 @@ export const makeWorkItemLifecycleLive = (
                       now,
                       workItem.id,
                     ],
-                  )
-                } else {
-                  yield* sql.unsafe(
-                    `UPDATE work_item
-                   SET holds_worker_slot = 0,
-                       waiting_since = NULL,
-                       updated_at = ?
-                   WHERE id = ?`,
-                    [now, workItem.id],
                   )
                 }
 
@@ -6484,13 +6265,6 @@ export const makeWorkItemLifecycleLive = (
             ),
           )
           yield* notifyWorkItemsChanged(workItem.repository_id)
-          yield* admitWaitingWorkItems.pipe(
-            Effect.catch((error) =>
-              Effect.logError("Failed to admit waiters after step failure", {
-                error: String(error),
-              }),
-            ),
-          )
           return failed
         })
 
@@ -6507,7 +6281,7 @@ export const makeWorkItemLifecycleLive = (
       /**
        * A GitHub throttle is a finished, non-failing lifecycle attempt. The
        * wake is deliberately a queue job rather than a queued Step Run so the
-       * derived Waiting for GitHub hold owns neither a Worker Slot nor active
+       * derived Waiting for GitHub hold owns neither capacity nor active
        * execution history.
        */
       const completePostponedStep = (input: {
@@ -6569,15 +6343,6 @@ export const makeWorkItemLifecycleLive = (
                   return
                 }
 
-                yield* sql.unsafe(
-                  `UPDATE work_item
-                   SET holds_worker_slot = 0,
-                       waiting_since = NULL,
-                       updated_at = ?
-                   WHERE id = ?`,
-                  [now, workItem.id],
-                )
-
                 const wakePayload = yield* encodeWakeJob(workItem.id, wakeAt)
                 yield* queue.enqueueWithDelay(
                   WORK_ITEM_LIFECYCLE_QUEUE,
@@ -6604,19 +6369,6 @@ export const makeWorkItemLifecycleLive = (
             ),
           )
           yield* notifyWorkItemsChanged(workItem.repository_id)
-          yield* admitWaitingWorkItems.pipe(
-            Effect.catch((error) =>
-              Effect.logError(
-                "Failed to admit waiters after GitHub postponement",
-                {
-                  workItemId: workItem.id,
-                  stepRunId: stepRun.id,
-                  retryAt,
-                  error: String(error),
-                },
-              ),
-            ),
-          )
           return postponed
         })
 
@@ -6632,7 +6384,7 @@ export const makeWorkItemLifecycleLive = (
             `SELECT id FROM work_item
              WHERE id = ? AND origin = 'ci_repair'
                AND state = 'implement' AND paused = 0
-               AND holds_worker_slot = 1 AND ci_repair_retry IS NOT NULL`,
+               AND ci_repair_retry IS NOT NULL`,
             [workItemId],
           )
           if (candidate === undefined) return false
@@ -6684,34 +6436,16 @@ export const makeWorkItemLifecycleLive = (
                       Effect.catchTag("JobNotFoundError", () => Effect.void),
                     )
                 }
-                if (
-                  reasonCode !== STEP_RUN_REASON.paused &&
-                  (yield* rescheduleInterruptedCiRetry(
+                if (reasonCode !== STEP_RUN_REASON.paused) {
+                  yield* rescheduleInterruptedCiRetry(
                     stepRun.work_item_id,
                     stepRun.step,
                     now,
-                  ))
-                )
-                  return
-                yield* sql.unsafe(
-                  `UPDATE work_item
-                   SET holds_worker_slot = 0,
-                       waiting_since = NULL,
-                       updated_at = ?
-                   WHERE id = ?`,
-                  [now, stepRun.work_item_id],
-                )
+                  )
+                }
               }),
             )
             .pipe(Effect.catch(catchTransactionError))
-
-          yield* admitWaitingWorkItems.pipe(
-            Effect.catch((error) =>
-              Effect.logError("Failed to admit waiters after interrupt", {
-                error: String(error),
-              }),
-            ),
-          )
 
           const workItem = yield* loadWorkItemRow(stepRun.work_item_id)
           if (workItem) {
@@ -6784,22 +6518,11 @@ export const makeWorkItemLifecycleLive = (
                       )
                   }
 
-                  if (
-                    !(yield* rescheduleInterruptedCiRetry(
-                      row.work_item_id,
-                      interruptedRun.step,
-                      now,
-                    ))
-                  ) {
-                    yield* sql.unsafe(
-                      `UPDATE work_item
-                        SET holds_worker_slot = 0,
-                            waiting_since = NULL,
-                            updated_at = ?
-                        WHERE id = ?`,
-                      [now, row.work_item_id],
-                    )
-                  }
+                  yield* rescheduleInterruptedCiRetry(
+                    row.work_item_id,
+                    interruptedRun.step,
+                    now,
+                  )
 
                   interrupted.push({
                     workItemId: row.work_item_id,
@@ -6827,15 +6550,6 @@ export const makeWorkItemLifecycleLive = (
           if (interrupted.length === 0) {
             return 0
           }
-
-          yield* admitWaitingWorkItems.pipe(
-            Effect.catch((error) =>
-              Effect.logError(
-                "Failed to admit waiters after interrupting Step Runs",
-                { error: String(error) },
-              ),
-            ),
-          )
 
           const repositoryIds = new Set(
             interrupted.map((row) => row.repositoryId),
@@ -6896,6 +6610,20 @@ export const makeWorkItemLifecycleLive = (
           selectParams: [],
         })
         const now = yield* Clock.currentTimeMillis
+        // A Step Run waiting for its first capacity is still Queued, but its
+        // delivery was claimed by the stopped process. Offer it again.
+        yield* sql
+          .unsafe(
+            `UPDATE job_queue
+             SET locked_until = NULL, job_attempts = 0, updated_at = ?
+             WHERE locked_until IS NOT NULL
+               AND id IN (
+                 SELECT queue_job_id FROM step_run WHERE status = 'queued'
+               )`,
+            [now],
+          )
+          .pipe(Effect.mapError(toDatabaseError))
+        yield* resumeWorkerSlotWaiters
         const maxWaitMs = yield* readProviderRecoveryMaxWaitMs(sql).pipe(
           Effect.mapError(toDatabaseError),
         )
@@ -6950,10 +6678,6 @@ export const makeWorkItemLifecycleLive = (
           return { _tag: "not_due" as const }
         }
 
-        // A due wake joins ordinary admission behind every existing Worker
-        // Slot waiter before it attempts to take any capacity itself.
-        yield* admitWaitingWorkItems
-
         const now = yield* Clock.currentTimeMillis
         const result = yield* sql
           .withTransaction(
@@ -6989,8 +6713,8 @@ export const makeWorkItemLifecycleLive = (
                 return { _tag: "stale" as const }
               }
 
-              const acquired = yield* tryAcquireWorkerSlot(workItemId, now)
-              if (!acquired) {
+              const mayEnqueue = yield* mayEnqueueStep(workItemId, now)
+              if (!mayEnqueue) {
                 return { _tag: "woke" as const }
               }
               yield* enqueueStepRunForWorkItem(workItemId, latest.step, now)
@@ -7042,10 +6766,6 @@ export const makeWorkItemLifecycleLive = (
         if (nextAttemptAt > preAdmissionNow) {
           return { _tag: "not_due" as const }
         }
-
-        // A due wake joins ordinary admission behind every existing Worker
-        // Slot waiter before it attempts to take any capacity itself.
-        yield* admitWaitingWorkItems
 
         const now = yield* Clock.currentTimeMillis
         const maxWaitMs = yield* readProviderRecoveryMaxWaitMs(sql).pipe(
@@ -7137,8 +6857,8 @@ export const makeWorkItemLifecycleLive = (
                 return { _tag: "woke" as const }
               }
 
-              const acquired = yield* tryAcquireWorkerSlot(workItemId, now)
-              if (!acquired) {
+              const mayEnqueue = yield* mayEnqueueStep(workItemId, now)
+              if (!mayEnqueue) {
                 return { _tag: "woke" as const }
               }
               yield* enqueueStepRunForWorkItem(
@@ -7175,6 +6895,99 @@ export const makeWorkItemLifecycleLive = (
         return result
       })
 
+      /** The delivery may have expired while its Step Run waited in line. */
+      const renewStepJobLease = (stepRun: StepRunRow, now: number) =>
+        sql
+          .unsafe(
+            `UPDATE job_queue
+             SET locked_until = ?, job_attempts = 1, updated_at = ?
+             WHERE id = ?`,
+            [now + stepJobLeaseMs, now, stepRun.queue_job_id],
+          )
+          .pipe(Effect.mapError(toDatabaseError))
+
+      /**
+       * The Step Run asked for its first capacity and has to wait, so it has
+       * not started. Put it back to Queued, or cancel it if Pause arrived in
+       * the meantime.
+       */
+      const requeueForCapacity = (stepRun: StepRunRow, workItem: WorkItemRow) =>
+        Effect.gen(function* () {
+          const now = yield* Clock.currentTimeMillis
+          yield* sql
+            .withTransaction(
+              Effect.gen(function* () {
+                // No model ran. The next start resolves and records its own.
+                yield* sql.unsafe(
+                  "DELETE FROM step_run_agent_model WHERE step_run_id = ?",
+                  [stepRun.id],
+                )
+                const requeued = yield* sql.unsafe<{ id: string }>(
+                  `UPDATE step_run
+                   SET status = 'queued', started_at = NULL,
+                       reason_code = NULL, reason_message = NULL,
+                       updated_at = ?
+                   WHERE id = ? AND status = 'running'
+                     AND EXISTS (
+                       SELECT 1 FROM work_item
+                       WHERE id = step_run.work_item_id AND paused = 0
+                     )
+                   RETURNING id`,
+                  [now, stepRun.id],
+                )
+                if (requeued.length > 0) return
+                const cancelled = yield* sql.unsafe<{ id: string }>(
+                  `UPDATE step_run
+                   SET status = 'cancelled', finished_at = ?,
+                       reason_code = ?, reason_message = ?, updated_at = ?
+                   WHERE id = ? AND status = 'running'
+                   RETURNING id`,
+                  [
+                    now,
+                    STEP_RUN_REASON.paused,
+                    "Work Item was paused before the Step Run started",
+                    now,
+                    stepRun.id,
+                  ],
+                )
+                if (cancelled.length === 0) return
+                if (stepRun.queue_job_id !== null) {
+                  yield* queue
+                    .acknowledge(stepRun.queue_job_id)
+                    .pipe(
+                      Effect.catchTag("JobNotFoundError", () => Effect.void),
+                    )
+                }
+                yield* withdrawCapacityWaits(workItem.id)
+              }),
+            )
+            .pipe(Effect.catch(catchTransactionError))
+          yield* notifyWorkItemsChanged(workItem.repository_id)
+        })
+
+      const showQueuedCapacityWait = (
+        stepRunId: string,
+        repositoryId: string,
+        resource: LimitingResource,
+      ) =>
+        Effect.gen(function* () {
+          const reason = capacityWaitReason(resource)
+          yield* sql
+            .unsafe(
+              `UPDATE step_run
+               SET reason_code = ?, reason_message = ?, updated_at = ?
+               WHERE id = ? AND status = 'queued'`,
+              [
+                reason.code,
+                reason.message,
+                yield* Clock.currentTimeMillis,
+                stepRunId,
+              ],
+            )
+            .pipe(Effect.mapError(toDatabaseError))
+          yield* notifyWorkItemsChanged(repositoryId)
+        })
+
       const runStep = Effect.fn("WorkItemLifecycle.runStep")(function* (
         stepRunId: string,
       ) {
@@ -7197,7 +7010,10 @@ export const makeWorkItemLifecycleLive = (
           cancel,
           finished,
           reasonCode: STEP_RUN_REASON.interrupted as StepRunReasonCode,
+          waitingForCapacity: false,
         }
+
+        let admission = makeStepRunAdmission()
 
         return yield* Effect.acquireUseRelease(
           Effect.sync(() => {
@@ -7217,9 +7033,19 @@ export const makeWorkItemLifecycleLive = (
               return Effect.succeed({ _tag: "noop" as const })
             }
 
-            return Effect.gen(function* () {
+            const attempt = Effect.gen(function* () {
+              const stepRun = yield* loadStepRunRow(stepRunId)
+              if (!stepRun) {
+                return { _tag: "noop" as const }
+              }
+              const workItem = yield* loadWorkItemRow(stepRun.work_item_id)
+              if (!workItem) {
+                return { _tag: "noop" as const }
+              }
               if (
-                stepRun.step === "merge_pr" &&
+                // The gate may have Closed while this waited for capacity.
+                (stepRun.step === "merge_pr" ||
+                  admission.request !== undefined) &&
                 stepRun.status === "queued" &&
                 !workItem.paused
               ) {
@@ -7251,16 +7077,6 @@ export const makeWorkItemLifecycleLive = (
                     ),
                   )
                   yield* notifyWorkItemsChanged(workItem.repository_id)
-                  if (!held.holdsWorkerSlot) {
-                    yield* admitWaitingWorkItems.pipe(
-                      Effect.catch((error) =>
-                        Effect.logError(
-                          "Failed to admit waiters after CI Repair merge hold",
-                          { error: String(error) },
-                        ),
-                      ),
-                    )
-                  }
                   return { _tag: "processed" as const, workItem: held }
                 }
               }
@@ -7269,7 +7085,8 @@ export const makeWorkItemLifecycleLive = (
               const startedRows = (yield* sql
                 .unsafe(
                   `UPDATE step_run
-            SET status = 'running', started_at = ?, updated_at = ?
+            SET status = 'running', started_at = ?, updated_at = ?,
+                reason_code = NULL, reason_message = NULL
             WHERE id = ?
               AND status = 'queued'
               AND step = ?
@@ -7374,6 +7191,9 @@ export const makeWorkItemLifecycleLive = (
                 return { _tag: "noop" as const }
               }
 
+              if (admission.request !== undefined) {
+                yield* renewStepJobLease(afterStart, startedAt)
+              }
               yield* notifyWorkItemsChanged(workItem.repository_id)
 
               if (
@@ -7405,16 +7225,6 @@ export const makeWorkItemLifecycleLive = (
                   ),
                 )
                 yield* notifyWorkItemsChanged(workItem.repository_id)
-                if (!held.holdsWorkerSlot) {
-                  yield* admitWaitingWorkItems.pipe(
-                    Effect.catch((error) =>
-                      Effect.logError(
-                        "Failed to admit waiters after CI Repair merge hold",
-                        { error: String(error) },
-                      ),
-                    ),
-                  )
-                }
                 return { _tag: "processed" as const, workItem: held }
               }
 
@@ -7778,7 +7588,7 @@ export const makeWorkItemLifecycleLive = (
                   const remainingMs = maxDurationMs - timeoutElapsedMs
                   const waitingForSession =
                     current.session_wait_started_at !== null ||
-                    current.reason_code === STEP_RUN_REASON.waitingForAgentTurn
+                    isCapacityWaitReason(current.reason_code)
                   // While session-slot wait freezes the clock, poll; otherwise
                   // sleep up to the remaining productive budget (capped).
                   const sleepMs = waitingForSession
@@ -7849,6 +7659,10 @@ export const makeWorkItemLifecycleLive = (
                           Effect.provideService(CurrentStepRun, {
                             stepRunId: afterStart.id,
                             repositoryId: workItem.repository_id,
+                            step: stepRun.step,
+                            ciRepair: origin === "ci_repair",
+                            workItemCreatedAt: workItem.created_at,
+                            admission,
                           }),
                           Effect.provideService(
                             CurrentCapturedAgentBackendId,
@@ -7865,14 +7679,23 @@ export const makeWorkItemLifecycleLive = (
                           ),
                           Effect.raceFirst(productiveTimeout),
                         ),
-                        Deferred.await(cancel).pipe(
-                          Effect.andThen(Effect.interrupt),
-                        ),
+                        Effect.raceFirst(
+                          Deferred.await(cancel),
+                          Deferred.await(admission.deferred),
+                        ).pipe(Effect.andThen(Effect.interrupt)),
                       ),
                     ),
                   )
 
                   if (Exit.isFailure(handlerExit)) {
+                    if (
+                      Deferred.isDoneUnsafe(admission.deferred) &&
+                      !Deferred.isDoneUnsafe(cancel)
+                    ) {
+                      controller.waitingForCapacity = true
+                      yield* requeueForCapacity(afterStart, workItem)
+                      return { _tag: "waiting_for_capacity" as const }
+                    }
                     const handlerError = Cause.findErrorOption(
                       handlerExit.cause,
                     )
@@ -8041,16 +7864,6 @@ export const makeWorkItemLifecycleLive = (
                       ),
                     )
                     yield* notifyWorkItemsChanged(workItem.repository_id)
-                    if (!held.holdsWorkerSlot) {
-                      yield* admitWaitingWorkItems.pipe(
-                        Effect.catch((error) =>
-                          Effect.logError(
-                            "Failed to admit waiters after CI Repair merge hold",
-                            { error: String(error) },
-                          ),
-                        ),
-                      )
-                    }
                     return { _tag: "processed" as const, workItem: held }
                   }
 
@@ -8092,9 +7905,44 @@ export const makeWorkItemLifecycleLive = (
 
               return result
             })
+
+            return Effect.gen(function* () {
+              for (;;) {
+                const outcome = yield* attempt
+                if (outcome._tag !== "waiting_for_capacity") {
+                  return outcome
+                }
+                const { request } = admission
+                if (request === undefined) {
+                  return { _tag: "noop" as const }
+                }
+                const granted = yield* Effect.raceFirst(
+                  request
+                    .awaitGrant((resource) =>
+                      showQueuedCapacityWait(
+                        stepRunId,
+                        workItem.repository_id,
+                        resource,
+                      ),
+                    )
+                    .pipe(Effect.as(true)),
+                  Deferred.await(cancel).pipe(Effect.as(false)),
+                )
+                controller.waitingForCapacity = false
+                if (!granted) {
+                  // Whoever cancelled settles the queued row. On shutdown it
+                  // stays Queued and the next process picks it up.
+                  return { _tag: "noop" as const }
+                }
+                admission = makeStepRunAdmission(request)
+              }
+            })
           },
           () =>
             Effect.gen(function* () {
+              if (admission.request !== undefined) {
+                yield* admission.request.release
+              }
               if (activeStepExecutions.get(stepRunId) === controller) {
                 activeStepExecutions.delete(stepRunId)
               }
@@ -8185,24 +8033,6 @@ export const makeWorkItemLifecycleLive = (
                 }
               }
 
-              // Release immediately when no Step Run is running; hold while running.
-              const runningRows = (yield* sql.unsafe(
-                `SELECT id FROM step_run
-                 WHERE work_item_id = ? AND status = 'running'
-                 LIMIT 1`,
-                [workItemId],
-              )) as readonly { readonly id: string }[]
-              if (!runningRows[0]) {
-                yield* sql.unsafe(
-                  `UPDATE work_item
-                   SET holds_worker_slot = 0,
-                       waiting_since = NULL,
-                       updated_at = ?
-                   WHERE id = ?`,
-                  [now, workItemId],
-                )
-              }
-
               yield* closeOpenProviderRecovery(
                 sql,
                 workItemId,
@@ -8261,16 +8091,8 @@ export const makeWorkItemLifecycleLive = (
               }),
           ),
         )
+        yield* withdrawCapacityWaits(workItemId)
         yield* notifyWorkItemsChanged(paused.repositoryId)
-        if (!paused.holdsWorkerSlot) {
-          yield* admitWaitingWorkItems.pipe(
-            Effect.catch((error) =>
-              Effect.logError("Failed to admit waiters after pause", {
-                error: String(error),
-              }),
-            ),
-          )
-        }
         return paused
       })
 
@@ -8385,8 +8207,6 @@ export const makeWorkItemLifecycleLive = (
               yield* sql.unsafe(
                 `UPDATE work_item
                  SET paused = 0,
-                     holds_worker_slot = 0,
-                     waiting_since = NULL,
                      updated_at = ?
                  WHERE id = ?`,
                 [now, workItemId],
@@ -8450,13 +8270,6 @@ export const makeWorkItemLifecycleLive = (
           ),
         )
         yield* notifyWorkItemsChanged(interrupted.repositoryId)
-        yield* admitWaitingWorkItems.pipe(
-          Effect.catch((error) =>
-            Effect.logError("Failed to admit waiters after interrupt", {
-              error: String(error),
-            }),
-          ),
-        )
         return interrupted
       })
 
@@ -8641,8 +8454,8 @@ export const makeWorkItemLifecycleLive = (
                 return
               }
 
-              const acquired = yield* tryAcquireWorkerSlot(workItemId, now)
-              if (!acquired) {
+              const mayEnqueue = yield* mayEnqueueStep(workItemId, now)
+              if (!mayEnqueue) {
                 return
               }
 
@@ -8897,42 +8710,6 @@ export const makeWorkItemLifecycleLive = (
         const abandonedSpecInput = yield* captureAbandonedSpecOpening(workItem)
 
         if (workItem.state === "needs_human") {
-          const nowAcquire = yield* Clock.currentTimeMillis
-          const acquired = yield* sql
-            .withTransaction(tryAcquireWorkerSlot(workItemId, nowAcquire))
-            .pipe(
-              Effect.mapError((error): WorkItemLifecycleDatabaseError => {
-                if (error instanceof WorkItemLifecycleDatabaseError) {
-                  return error
-                }
-                if (
-                  typeof error === "object" &&
-                  error !== null &&
-                  "_tag" in error &&
-                  (error as { _tag: string })._tag === "SqlError"
-                ) {
-                  return toDatabaseError(error as SqlError)
-                }
-                return new WorkItemLifecycleDatabaseError({
-                  message: `Failed to acquire Worker Slot for abandon: ${String(error)}`,
-                  cause: error,
-                })
-              }),
-            )
-          if (!acquired) {
-            const waiting = yield* getWorkItem(workItemId).pipe(
-              Effect.catchTag(
-                "WorkItemNotFoundError",
-                (error) =>
-                  new WorkItemLifecycleDatabaseError({
-                    message: `Work Item missing after waiting for abandon: ${error.workItemId}`,
-                    cause: error,
-                  }),
-              ),
-            )
-            yield* notifyWorkItemsChanged(waiting.repositoryId)
-            return waiting
-          }
           const current = yield* loadWorkItemRow(workItemId)
           if (!current) {
             return yield* new WorkItemNotFoundError({ workItemId })
@@ -8954,8 +8731,6 @@ export const makeWorkItemLifecycleLive = (
                       failure_code = NULL,
                       failure_message = NULL,
                       worktree_path = NULL,
-                      holds_worker_slot = 0,
-                      waiting_since = NULL,
                       waiting_for_blockers = 0, waiting_for_ci_repair = 0,
                       spec_validation_input = COALESCE(?, spec_validation_input),
                       updated_at = ?
@@ -8970,8 +8745,6 @@ export const makeWorkItemLifecycleLive = (
                   : `UPDATE work_item
                   SET state = 'abandoned',
                       state_ready_at = ?,
-                      holds_worker_slot = 0,
-                      waiting_since = NULL,
                       waiting_for_blockers = 0, waiting_for_ci_repair = 0,
                       spec_validation_input = COALESCE(?, spec_validation_input),
                       updated_at = ?
@@ -9124,14 +8897,8 @@ export const makeWorkItemLifecycleLive = (
               }),
           ),
         )
+        yield* withdrawCapacityWaits(workItemId)
         yield* notifyWorkItemsChanged(abandoned.repositoryId)
-        yield* admitWaitingWorkItems.pipe(
-          Effect.catch((error) =>
-            Effect.logError("Failed to admit waiters after abandon", {
-              error: String(error),
-            }),
-          ),
-        )
         return abandoned
       })
 
@@ -9278,8 +9045,8 @@ export const makeWorkItemLifecycleLive = (
                   })
                 }
 
-                const acquired = yield* tryAcquireWorkerSlot(workItemId, now)
-                if (!acquired) {
+                const mayEnqueue = yield* mayEnqueueStep(workItemId, now)
+                if (!mayEnqueue) {
                   return true
                 }
 
@@ -9528,7 +9295,6 @@ export const makeWorkItemLifecycleLive = (
                        failure_code = NULL,
                        failure_message = NULL,
                        completion_summary = ?,
-                       waiting_since = NULL,
                        waiting_for_blockers = 0,
                        waiting_for_ci_repair = 0,
                        updated_at = ?
@@ -9555,7 +9321,7 @@ export const makeWorkItemLifecycleLive = (
 
                   // Same floor as a harness merge: the pre-merge run. The
                   // merge-commit run is newer, so its failure still starts
-                  // one repair. Do this even if a Worker Slot is not free.
+                  // one repair. Do this even if no Step Run can be enqueued.
                   if (policy.recordsCiRepairMergeFloor) {
                     yield* recordCiRepairMergeFloor(
                       sql,
@@ -9564,8 +9330,8 @@ export const makeWorkItemLifecycleLive = (
                     ).pipe(Effect.mapError(toDatabaseError))
                   }
 
-                  const acquired = yield* tryAcquireWorkerSlot(workItemId, now)
-                  if (!acquired) {
+                  const mayEnqueue = yield* mayEnqueueStep(workItemId, now)
+                  if (!mayEnqueue) {
                     return
                   }
 
@@ -9782,9 +9548,7 @@ export const makeWorkItemLifecycleLive = (
                        state_ready_at = ?,
                        paused = 0,
                        pause_before_step = NULL,
-                       waiting_since = NULL,
                        waiting_for_blockers = 0, waiting_for_ci_repair = 0,
-                       holds_worker_slot = 0,
                        failure_code = ?,
                        failure_message = ?,
                        updated_at = ?
@@ -9901,14 +9665,6 @@ export const makeWorkItemLifecycleLive = (
 
         if (stopped > 0) {
           yield* notifyWorkItemsChanged(repositoryId)
-          yield* admitWaitingWorkItems.pipe(
-            Effect.catch((error) =>
-              Effect.logError(
-                "Failed to admit waiters after competing PR stop",
-                { error: String(error) },
-              ),
-            ),
-          )
         }
         return stopped
       })
@@ -10164,13 +9920,6 @@ export const makeWorkItemLifecycleLive = (
             )
 
           yield* notifyWorkItemsChanged(workItem.repository_id)
-          yield* admitWaitingWorkItems.pipe(
-            Effect.catch((error) =>
-              Effect.logError("Failed to admit waiters after reset", {
-                error: String(error),
-              }),
-            ),
-          )
           return workItem.id as WorkItemId
         }).pipe(
           Effect.ensuring(
@@ -10589,8 +10338,8 @@ export const makeWorkItemLifecycleLive = (
               yield* supersedeProviderRecoveryWake(sql, workItemId, now)
               yield* noteManualRecoveryProbe({ sql, workItemId, now })
 
-              const acquired = yield* tryAcquireWorkerSlot(workItemId, now)
-              if (!acquired) {
+              const mayEnqueue = yield* mayEnqueueStep(workItemId, now)
+              if (!mayEnqueue) {
                 if (autonomous !== undefined) {
                   yield* setPendingAutonomousRetry(workItemId, true, now)
                 }
@@ -10708,7 +10457,7 @@ export const makeWorkItemLifecycleLive = (
       ) =>
         Effect.gen(function* () {
           const now = yield* Clock.currentTimeMillis
-          // State change, slot admission, and the Step Run insert commit together.
+          // The state change and the Step Run insert commit together.
           // A failure after clearing the handoff must not leave the target step
           // with no Step Run and no way back to the handoff.
           yield* sql
@@ -10839,8 +10588,8 @@ export const makeWorkItemLifecycleLive = (
                       [recordedReason, now, workItemId],
                     )
                   }
-                  const acquired = yield* tryAcquireWorkerSlot(workItemId, now)
-                  if (acquired) {
+                  const mayEnqueue = yield* mayEnqueueStep(workItemId, now)
+                  if (mayEnqueue) {
                     yield* enqueueStepRunForWorkItem(workItemId, step, now)
                   }
                   return true
@@ -10962,17 +10711,11 @@ export const makeWorkItemLifecycleLive = (
         const mergeResumeInProgress =
           latestSucceeded?.step === "decide_pr_merge" &&
           current.state === "decide_pr_merge" &&
-          (active !== undefined ||
-            current.waitingSince !== null ||
-            current.holdsWorkerSlot ||
-            current.waitingForCiRepair)
+          (active !== undefined || current.waitingForCiRepair)
         const resumeInProgress =
           openDecision &&
           current.state === decisionTarget &&
-          (decisionTarget === "validate_spec" ||
-            active !== undefined ||
-            current.waitingSince !== null ||
-            current.holdsWorkerSlot)
+          (decisionTarget === "validate_spec" || active !== undefined)
         if ((mergeHandoff && active !== undefined) || mergeResumeInProgress) {
           return current
         }
@@ -11199,10 +10942,6 @@ export const makeWorkItemLifecycleLive = (
                         state: step,
                       }) &&
                       (yield* repositoryCiGateIsClosed(repositoryId))
-                    const limit = yield* maxWorkerSlots()
-                    const occupied = yield* countOccupiedWorkerSlots()
-                    const admit = !holdForCiRepair && occupied < limit
-                    const waitingSince = holdForCiRepair || admit ? null : now
 
                     if (explicitProfile !== undefined) {
                       yield* sql.unsafe(
@@ -11210,9 +10949,8 @@ export const makeWorkItemLifecycleLive = (
                  id, repository_id, issue_number, issue_tracker, issue_native_id,
                   issue_display_id, issue_url, agent_backend,
                   issue_title, state, state_ready_at, paused,
-                  waiting_since, waiting_for_blockers, waiting_for_ci_repair,
+                  waiting_for_blockers, waiting_for_ci_repair,
                   merge_mode, auto_merge_override,
-                  holds_worker_slot,
                   pause_before_step, worktree_path, session_id, failure_code,
                   failure_message,
                   execution_profile_present, execution_profile_build_model,
@@ -11221,7 +10959,7 @@ export const makeWorkItemLifecycleLive = (
                   execution_profile_review_model,
                   execution_profile_review_thinking_level,
                   created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, 1, ?, ?, ?, ?, ?, ?, ?)`,
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, NULL, NULL, NULL, NULL, 1, ?, ?, ?, ?, ?, ?, ?)`,
                         [
                           workItemId,
                           repositoryId,
@@ -11234,7 +10972,6 @@ export const makeWorkItemLifecycleLive = (
                           matchedIssue.title,
                           step,
                           now,
-                          waitingSince,
                           holdForCiRepair ? 1 : 0,
                           mergeMode,
                           options.autoMergeOverride === undefined
@@ -11244,7 +10981,6 @@ export const makeWorkItemLifecycleLive = (
                               : options.autoMergeOverride
                                 ? 1
                                 : 0,
-                          admit ? 1 : 0,
                           options.pauseBeforeStep,
                           explicitProfile.build.model,
                           explicitProfile.build.thinkingLevel,
@@ -11267,11 +11003,10 @@ export const makeWorkItemLifecycleLive = (
                  id, repository_id, issue_number, issue_tracker, issue_native_id,
                   issue_display_id, issue_url, agent_backend,
                   issue_title, state, state_ready_at, paused,
-                  waiting_since, waiting_for_blockers, waiting_for_ci_repair,
-                  merge_mode, holds_worker_slot,
+                  waiting_for_blockers, waiting_for_ci_repair, merge_mode,
                   pause_before_step, worktree_path, session_id, failure_code,
                   failure_message, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?)`,
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?)`,
                         [
                           workItemId,
                           repositoryId,
@@ -11284,10 +11019,8 @@ export const makeWorkItemLifecycleLive = (
                           matchedIssue.title,
                           step,
                           now,
-                          waitingSince,
                           holdForCiRepair ? 1 : 0,
                           mergeMode,
-                          admit ? 1 : 0,
                           options.pauseBeforeStep,
                           now,
                           now,
@@ -11305,7 +11038,7 @@ export const makeWorkItemLifecycleLive = (
                       })
                     }
 
-                    if (admit) {
+                    if (!holdForCiRepair) {
                       yield* enqueueStepRunForWorkItem(workItemId, step, now)
                     }
 
@@ -11404,8 +11137,6 @@ export const makeWorkItemLifecycleLive = (
         resolveModelsForBackend,
         unfinishedCiRepairWorkItem,
         getWorkItem,
-        maxWorkerSlots,
-        countOccupiedWorkerSlots,
         enqueueStepRunForWorkItem,
         toDatabaseError,
         isUnfinishedCiRepairUniqueViolation,
@@ -11434,7 +11165,6 @@ export const makeWorkItemLifecycleLive = (
             }>(
               `SELECT state FROM work_item
              WHERE id = ? AND state IN ('validate_spec', 'close_issue') AND paused = 0
-               AND holds_worker_slot = 0 AND waiting_since IS NULL
                AND (SELECT reason_code FROM step_run
                     WHERE work_item_id = work_item.id
                     ORDER BY queued_at DESC, rowid DESC LIMIT 1) = ?`,
@@ -11442,7 +11172,7 @@ export const makeWorkItemLifecycleLive = (
             )
             if (parked === undefined) return false
             const now = yield* Clock.currentTimeMillis
-            if (yield* tryAcquireWorkerSlot(workItemId, now)) {
+            if (yield* mayEnqueueStep(workItemId, now)) {
               yield* enqueueStepRunForWorkItem(workItemId, parked.state, now)
             }
             return true
@@ -11632,7 +11362,7 @@ export const makeWorkItemLifecycleLive = (
                       ],
                     )
                     if (inserted.length === 0) return false
-                    if (yield* tryAcquireWorkerSlot(workItemId, now)) {
+                    if (yield* mayEnqueueStep(workItemId, now)) {
                       yield* enqueueStepRunForWorkItem(
                         workItemId,
                         firstStep,
@@ -11755,8 +11485,8 @@ export const makeWorkItemLifecycleLive = (
                 return
               }
 
-              const acquired = yield* tryAcquireWorkerSlot(workItemId, now)
-              if (!acquired) {
+              const mayEnqueue = yield* mayEnqueueStep(workItemId, now)
+              if (!mayEnqueue) {
                 return
               }
               const pendingStep = current.state as OperationalLifecycleStep
@@ -11814,26 +11544,6 @@ export const makeWorkItemLifecycleLive = (
           ),
         )
         yield* notifyWorkItemsChanged(released.repositoryId)
-        if (!released.holdsWorkerSlot) {
-          yield* admitWaitingWorkItems.pipe(
-            Effect.catch((error) =>
-              Effect.logError(
-                "Failed to admit waiters after CI Repair authorization",
-                { error: String(error) },
-              ),
-            ),
-          )
-          return yield* getWorkItem(workItemId).pipe(
-            Effect.catchTag(
-              "WorkItemNotFoundError",
-              (error) =>
-                new WorkItemLifecycleDatabaseError({
-                  message: `Work Item missing after CI Repair authorization: ${error.workItemId}`,
-                  cause: error,
-                }),
-            ),
-          )
-        }
         return released
       })
 
@@ -12029,8 +11739,6 @@ export const makeWorkItemLifecycleLive = (
           return yield* sql
             .withTransaction(
               Effect.gen(function* () {
-                const limit = yield* maxWorkerSlots()
-                let occupied = yield* countOccupiedWorkerSlots()
                 const gateClosed = yield* repositoryCiGateIsClosed(repositoryId)
                 const workItemIds: WorkItemId[] = []
 
@@ -12101,16 +11809,15 @@ export const makeWorkItemLifecycleLive = (
                   const workItemId = makeWorkItemId()
                   const blocked = child.blockedBy.length > 0
                   const holdForCiRepair = !blocked && gateClosed
-                  const admit = !blocked && !holdForCiRepair && occupied < limit
+                  const enqueue = !blocked && !holdForCiRepair
                   const executionProfile = create.executionProfile
                   yield* sql.unsafe(
                     `INSERT INTO work_item (
                      id, repository_id, issue_number, issue_tracker, issue_native_id,
                       issue_display_id, issue_url, agent_backend,
                       issue_title, state, state_ready_at, paused,
-                      waiting_since, waiting_for_blockers, waiting_for_ci_repair,
+                      waiting_for_blockers, waiting_for_ci_repair,
                       merge_mode, auto_merge_override,
-                      holds_worker_slot,
                       pause_before_step, worktree_path, session_id, failure_code,
                       failure_message,
                       execution_profile_present, execution_profile_build_model,
@@ -12119,7 +11826,7 @@ export const makeWorkItemLifecycleLive = (
                       execution_profile_review_model,
                       execution_profile_review_thinking_level,
                       created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`,
                     [
                       workItemId,
                       repositoryId,
@@ -12132,12 +11839,10 @@ export const makeWorkItemLifecycleLive = (
                       child.title,
                       step,
                       now,
-                      blocked || holdForCiRepair || admit ? null : now,
                       blocked ? 1 : 0,
                       holdForCiRepair ? 1 : 0,
                       pin.mergeMode,
                       sqlMergeOverride(pin.autoMergeOverride),
-                      admit ? 1 : 0,
                       executionProfile === undefined ? 0 : 1,
                       executionProfile?.build.model ?? null,
                       executionProfile?.build.thinkingLevel ?? null,
@@ -12156,8 +11861,7 @@ export const makeWorkItemLifecycleLive = (
                       now,
                     ],
                   )
-                  if (admit) {
-                    occupied += 1
+                  if (enqueue) {
                     yield* enqueueStepRunForWorkItem(workItemId, step, now)
                   }
 
@@ -12576,10 +12280,10 @@ export const makeWorkItemLifecycleLive = (
                  id, repository_id, issue_number, issue_tracker, issue_native_id,
                   issue_display_id, issue_url, agent_backend,
                   issue_title, state, state_ready_at, paused,
-                  waiting_since, waiting_for_blockers, merge_mode, holds_worker_slot,
+                  waiting_for_blockers, merge_mode,
                   pause_before_step, worktree_path, session_id, failure_code,
                   failure_message, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, 1, 'ordinary', 0, NULL, NULL, NULL, NULL, NULL, ?, ?)`,
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, 'ordinary', NULL, NULL, NULL, NULL, NULL, ?, ?)`,
                     [
                       workItemId,
                       repositoryId,
@@ -12824,7 +12528,6 @@ export const makeWorkItemLifecycleLive = (
         countCommittedPullRequests,
         continueAfterHumanPrOutcome,
         stopForCompetingIssueClosingPullRequests,
-        admitWaitingWorkItems,
         releaseWaitingForBlockers,
         completeParkedAttentionWhenIssueNoLongerRelevant,
         releaseWaitingForCiRepair,

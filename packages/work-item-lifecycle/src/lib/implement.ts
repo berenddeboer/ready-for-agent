@@ -25,7 +25,12 @@ import {
   forgeDisplayName,
   resolveAgentTurnForgeAuth,
 } from "./agent-turn-forge-auth.js"
-import { OnAgentTurnAdmitted } from "./agent-turn-limiter.js"
+import {
+  AGENT_DECISION,
+  OnAgentTurnAdmitted,
+  asAgentDecision,
+  withCapacity,
+} from "./capacity-gate.js"
 import {
   CI_REPAIR_RETRY_POLL_MS,
   loadCiRepairRetryRequest,
@@ -660,31 +665,37 @@ const correctDecisionReply = (
       reason: "missing_decision_request",
     })
     // Keep the original Session ID; a correction must never replace it.
-    const corrected = yield* checkpointTurn(
-      context,
-      worktreePath,
-      agentBackend
-        .continueTurn({
-          ...implementTurnSettings(context, worktreePath),
-          sessionId,
-          replyToPromptOnly: true,
-          prompt: [
-            "Do not use tools, edit files, resume implementation, run CI, or request a failed-job retry.",
-            "Your final reply contained only the decision marker. Reply with only the missing operator question, including the context, options, and recommendation if available, followed by this exact line on its own final line:",
-            DECISION_NEEDED_RESULT_LINE,
-          ].join("\n"),
-        })
-        .pipe(
-          Effect.mapError(
-            (cause) =>
-              new ImplementOpenCodeError({
-                message: `${backendLabel} failed to obtain the missing decision request in the correction turn`,
-                worktreePath,
-                cause,
-              }),
+    // The checkpoint spends the one allowance, so hold the capacity first: a
+    // wait must not use it up without sending the question.
+    const corrected = yield* withCapacity(
+      AGENT_DECISION,
+      checkpointTurn(
+        context,
+        worktreePath,
+        agentBackend
+          .continueTurn({
+            ...implementTurnSettings(context, worktreePath),
+            sessionId,
+            replyToPromptOnly: true,
+            prompt: [
+              "Do not use tools, edit files, resume implementation, run CI, or request a failed-job retry.",
+              "Your final reply contained only the decision marker. Reply with only the missing operator question, including the context, options, and recommendation if available, followed by this exact line on its own final line:",
+              DECISION_NEEDED_RESULT_LINE,
+            ].join("\n"),
+          })
+          .pipe(
+            asAgentDecision,
+            Effect.mapError(
+              (cause) =>
+                new ImplementOpenCodeError({
+                  message: `${backendLabel} failed to obtain the missing decision request in the correction turn`,
+                  worktreePath,
+                  cause,
+                }),
+            ),
           ),
-        ),
-      sessionId,
+        sessionId,
+      ),
     )
     const decision = parseDecisionNeeded(corrected.assistantText ?? "")
     if (corrected.sessionId !== sessionId || decision._tag !== "needed") {

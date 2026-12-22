@@ -86,7 +86,7 @@ import {
   ResetCleanupError,
   RetryNotEligibleError,
   STEP_RUN_REASON,
-  SharedAgentTurnAdmissionLive,
+  SharedCapacityGateLive,
   UnfinishedWorkItemExistsError,
   UnsupportedIssueHierarchyError,
   WORK_ITEM_LIFECYCLE_QUEUE,
@@ -897,7 +897,6 @@ describe("WorkItemLifecycle", () => {
           expect(covered[0]!.issueNumber).toBe(child.issueNumber)
           expect(covered[0]!.mergeMode).toBe("always")
           expect(covered[0]!.state).toBe("create_worktree")
-          expect(covered[0]!.holdsWorkerSlot).toBe(true)
           expect(covered[0]!.stepRuns).toHaveLength(1)
 
           const parentItems = yield* lifecycle.listWorkItemsForIssue(
@@ -1087,16 +1086,13 @@ describe("WorkItemLifecycle", () => {
           const actionable = byIssue.get(501)!
           expect(actionable.mergeMode).toBe("always")
           expect(actionable.waitingForBlockers).toBe(false)
-          expect(actionable.holdsWorkerSlot).toBe(true)
           expect(actionable.stepRuns).toHaveLength(1)
           expect(actionable.state).toBe("create_worktree")
 
           const blocked = byIssue.get(502)!
           expect(blocked.mergeMode).toBe("always")
           expect(blocked.waitingForBlockers).toBe(true)
-          expect(blocked.holdsWorkerSlot).toBe(false)
           expect(blocked.stepRuns).toHaveLength(0)
-          expect(blocked.waitingSince).toBeNull()
 
           const closedItems = yield* lifecycle.listWorkItemsForIssue(
             repository.id,
@@ -1109,70 +1105,6 @@ describe("WorkItemLifecycle", () => {
             "500",
           )
           expect(parentItems).toHaveLength(0)
-        }),
-      ))
-
-    it("places excess unblocked children in Waiting for Worker Slot without rejecting", () =>
-      runTest(
-        Effect.gen(function* () {
-          const lifecycle = yield* WorkItemLifecycle
-          const db = yield* DbService
-          yield* seedHarnessBuildModel
-          const config = yield* db.getConfig
-          yield* db.updateConfig({
-            selectedAgentBackend: "opencode",
-            defaultModel:
-              config.defaultModel ?? "opencode/deepseek-v4-flash-free",
-            defaultThinkingLevel: config.defaultThinkingLevel ?? "low",
-            reviewModel: config.reviewModel,
-            reviewThinkingLevel: config.reviewThinkingLevel,
-            maxConcurrentAgentTurns: config.maxConcurrentAgentTurns,
-            maxConcurrentWorkItems: 1,
-          })
-          const repository = yield* db.addRepository({
-            ...sampleRepository,
-            localPath: "/repos/acme/widgets-slot-parent.git",
-            projectPath: "acme/widgets-slot-parent",
-          })
-          yield* db.storeIssue({
-            repositoryId: repository.id,
-            issueNumber: 600,
-            ...sampleIssueFields,
-            title: "Slot parent",
-            url: "https://github.com/acme/widgets/issues/600",
-            hasChildren: true,
-          })
-          for (const number of [601, 602] as const) {
-            yield* db.storeIssue({
-              repositoryId: repository.id,
-              issueNumber: number,
-              ...sampleIssueFields,
-              title: `Child ${number}`,
-              url: `https://github.com/acme/widgets/issues/${number}`,
-              parent: {
-                issueNumber: 600,
-                issueUrl: "https://github.com/acme/widgets/issues/600",
-              },
-              parentPosition: number - 601,
-            })
-          }
-
-          const covered = yield* lifecycle.implementAllWithAutoMerge(
-            repository.id,
-            "600",
-          )
-          expect(covered).toHaveLength(2)
-          const admitted = covered.filter((item) => item.holdsWorkerSlot)
-          const waiting = covered.filter((item) => !item.holdsWorkerSlot)
-          expect(admitted).toHaveLength(1)
-          expect(waiting).toHaveLength(1)
-          expect(admitted[0]!.stepRuns).toHaveLength(1)
-          expect(waiting[0]!.stepRuns).toHaveLength(0)
-          expect(waiting[0]!.waitingSince).not.toBeNull()
-          expect(waiting[0]!.waitingForBlockers).toBe(false)
-          expect(covered.every((item) => item.mergeMode === "always")).toBe(
-            true,
-          )
         }),
       ))
 
@@ -1270,7 +1202,6 @@ describe("WorkItemLifecycle", () => {
           expect(ordinary.mergeMode).toBe("ordinary")
           const stepRunCount = ordinary.stepRuns.length
           const ordinaryState = ordinary.state
-          const holdsSlot = ordinary.holdsWorkerSlot
 
           const first = yield* lifecycle.implementAllWithAutoMerge(
             repository.id,
@@ -1280,7 +1211,6 @@ describe("WorkItemLifecycle", () => {
           expect(first[0]!.id).toBe(ordinary.id)
           expect(first[0]!.mergeMode).toBe("always")
           expect(first[0]!.state).toBe(ordinaryState)
-          expect(first[0]!.holdsWorkerSlot).toBe(holdsSlot)
           expect(first[0]!.stepRuns).toHaveLength(stepRunCount)
 
           // Child added after the first accepted snapshot is not yet enrolled.
@@ -1362,7 +1292,6 @@ describe("WorkItemLifecycle", () => {
           expect(adopted.worktreePath).toBe("/tmp/worktrees/adopt-preserve")
           expect(adopted.pullRequestNumber).toBe(77)
           expect(adopted.startingCommitOid).toBe("deadbeef")
-          expect(adopted.holdsWorkerSlot).toBe(before.holdsWorkerSlot)
           expect(adopted.stepRuns.map((run) => run.id)).toEqual(
             before.stepRuns.map((run) => run.id),
           )
@@ -1388,9 +1317,7 @@ describe("WorkItemLifecycle", () => {
                  merge_mode = 'ordinary',
                  pull_request_number = 88,
                  failure_code = 'needs_human',
-                 failure_message = 'Human merge required',
-                 holds_worker_slot = 0,
-                 waiting_since = NULL
+                 failure_message = 'Human merge required'
              WHERE id = ?`,
             [ordinary.id],
           )
@@ -1420,7 +1347,6 @@ describe("WorkItemLifecycle", () => {
           expect(adopted.failureCode).toBe("needs_human")
           expect(adopted.failureMessage).toBe("Human merge required")
           expect(adopted.pullRequestNumber).toBe(88)
-          expect(adopted.holdsWorkerSlot).toBe(false)
           // No Merge PR (or other) Step Run enqueued by the adopt path.
           expect(adopted.stepRuns.every((run) => run.status !== "queued")).toBe(
             true,
@@ -1511,10 +1437,10 @@ describe("WorkItemLifecycle", () => {
             `INSERT INTO work_item (
                id, repository_id, issue_number, agent_backend,
                issue_title, state, state_ready_at, paused,
-               waiting_since, waiting_for_blockers, merge_mode, holds_worker_slot,
+               waiting_since, waiting_for_blockers, merge_mode,
                pause_before_step, worktree_path, session_id, failure_code,
                failure_message, created_at, updated_at
-             ) VALUES (?, ?, ?, 'opencode', ?, 'create_worktree', ?, 0, NULL, 0, 'ordinary', 0, NULL, NULL, NULL, NULL, NULL, ?, ?)`,
+             ) VALUES (?, ?, ?, 'opencode', ?, 'create_worktree', ?, 0, NULL, 0, 'ordinary', NULL, NULL, NULL, NULL, NULL, ?, ?)`,
             [existingId, repository.id, 801, "Existing child", now, now, now],
           )
 
@@ -5314,7 +5240,6 @@ describe("WorkItemLifecycle", () => {
                 expect(stopped.workItem.state).toBe("watch_pr_status_checks")
                 expect(stopped.workItem.failureCode).toBeNull()
                 expect(stopped.workItem.failureMessage).toBeNull()
-                expect(stopped.workItem.holdsWorkerSlot).toBe(false)
                 expect(stopped.workItem.stepRuns.at(-1)?.status).toBe("failed")
                 expect(stopped.workItem.stepRuns.at(-1)?.reasonCode).toBe(
                   STEP_RUN_REASON.prStatusChecksUnresolved,
@@ -5916,7 +5841,7 @@ describe("WorkItemLifecycle", () => {
       )
     })
 
-    it("enters Needs Human when automated review rerun budget is exhausted and releases the Worker Slot", () => {
+    it("enters Needs Human when automated review rerun budget is exhausted and stops queueing work", () => {
       const checkId = "psc-rerun-exhausted"
       const reason =
         'Automated review workflow "Claude Code Review" hit the autonomous rerun limit (3); inspect or run that GitHub review workflow or check manually, then Retry checks.'
@@ -5968,7 +5893,6 @@ describe("WorkItemLifecycle", () => {
           if (investigated._tag === "processed") {
             expect(investigated.workItem.state).toBe("needs_human")
             expect(investigated.workItem.failureMessage).toBe(reason)
-            expect(investigated.workItem.holdsWorkerSlot).toBe(false)
           }
 
           const checks = (yield* sql.unsafe(
@@ -6591,7 +6515,6 @@ describe("WorkItemLifecycle", () => {
             )
             expect(investigated.workItem.failureCode).toBeNull()
             expect(investigated.workItem.failureMessage).toBeNull()
-            expect(investigated.workItem.holdsWorkerSlot).toBe(false)
             const investigateRun = investigated.workItem.stepRuns.find(
               (run) => run.step === "investigate_pr_status_checks",
             )
@@ -6689,7 +6612,6 @@ describe("WorkItemLifecycle", () => {
                 expect(stopped.workItem.state).toBe("watch_pr_status_checks")
                 expect(stopped.workItem.failureCode).toBeNull()
                 expect(stopped.workItem.failureMessage).toBeNull()
-                expect(stopped.workItem.holdsWorkerSlot).toBe(false)
                 expect(stopped.workItem.stepRuns.at(-1)?.status).toBe("failed")
                 expect(stopped.workItem.stepRuns.at(-1)?.reasonCode).toBe(
                   STEP_RUN_REASON.prStatusChecksUnresolved,
@@ -7357,7 +7279,6 @@ describe("WorkItemLifecycle", () => {
             expect(afterInvestigate.workItem.failureMessage).toBe(
               `Issue #${issue.issueNumber} is closed or no longer present while pull request #101 is still open. Reopen the issue if you want to continue, then Start job.`,
             )
-            expect(afterInvestigate.workItem.holdsWorkerSlot).toBe(false)
             const investigateRun = afterInvestigate.workItem.stepRuns.find(
               (run) =>
                 run.step === "investigate_pr_status_checks" &&
@@ -7385,7 +7306,7 @@ describe("WorkItemLifecycle", () => {
           }
 
           // Confirmed merge via Refresh path still Completes even while paused
-          // (#532): pause flag and operator reason clear; Worker Slot re-acquired.
+          // (#532): pause flag and operator reason clear.
           const advanced = yield* lifecycle.continueAfterHumanPrOutcome(
             created.id,
             "merged",
@@ -7394,8 +7315,6 @@ describe("WorkItemLifecycle", () => {
           expect(advanced.paused).toBe(false)
           expect(advanced.failureCode).toBeNull()
           expect(advanced.failureMessage).toBeNull()
-          expect(advanced.holdsWorkerSlot).toBe(true)
-          expect(advanced.waitingSince).toBeNull()
           expect(
             advanced.stepRuns.some(
               (run) => run.step === "local_cleanup" && run.status === "queued",
@@ -7408,112 +7327,6 @@ describe("WorkItemLifecycle", () => {
             expect(afterCleanup.workItem.state).toBe("complete")
             expect(afterCleanup.workItem.paused).toBe(false)
             expect(afterCleanup.workItem.failureMessage).toBeNull()
-            expect(afterCleanup.workItem.holdsWorkerSlot).toBe(false)
-          }
-        }),
-      )
-    })
-
-    it("waits for a Worker Slot when Refresh merges a paused closed-Issue Work Item and none are free", () => {
-      const steps: LifecycleStepsShape = {
-        ...successfulSteps,
-        watchPrStatusChecks: () =>
-          Effect.succeed({
-            _tag: "handoff_needed" as const,
-            createdAt: new Date(0),
-            headSha: "settled-head",
-            headPushedAt: new Date(0),
-            isDraft: false,
-          }),
-        investigatePrStatusChecks: () =>
-          Effect.succeed({ _tag: "processed", handledCheckIds: [] }),
-      }
-
-      return runWithSteps(
-        steps,
-        Effect.gen(function* () {
-          const lifecycle = yield* WorkItemLifecycle
-          const db = yield* DbService
-          yield* seedHarnessBuildModel
-          const config = yield* db.getConfig
-          yield* db.updateConfig({
-            selectedAgentBackend: "opencode",
-            defaultModel:
-              config.defaultModel ?? "opencode/deepseek-v4-flash-free",
-            defaultThinkingLevel: config.defaultThinkingLevel ?? "low",
-            reviewModel: config.reviewModel,
-            reviewThinkingLevel: config.reviewThinkingLevel,
-            maxConcurrentAgentTurns: config.maxConcurrentAgentTurns,
-            maxConcurrentWorkItems: 1,
-          })
-
-          const repository = yield* db.addRepository({
-            ...sampleRepository,
-            localPath: "/repos/acme/widgets-paused-merge-slot.git",
-            projectPath: "acme/widgets-paused-merge-slot",
-          })
-          yield* db.storeIssue({
-            repositoryId: repository.id,
-            issueNumber: 42,
-            ...sampleIssueFields,
-          })
-          const pausedItem = yield* lifecycle.implementNow(repository.id, "42")
-          yield* driveThroughCreatePrAlreadyReady(pausedItem.id)
-          yield* makeQueuedJobsAvailable
-          yield* claimAndRunPending
-          yield* db.deleteIssue(repository.id, 42)
-          yield* makeQueuedJobsAvailable
-          const afterPause = yield* claimAndRunPending
-          expect(afterPause._tag).toBe("processed")
-          if (afterPause._tag !== "processed") return
-          expect(afterPause.workItem.paused).toBe(true)
-          expect(afterPause.workItem.holdsWorkerSlot).toBe(false)
-
-          // Occupy the only Worker Slot with another Work Item.
-          yield* db.storeIssue({
-            repositoryId: repository.id,
-            issueNumber: 43,
-            ...sampleIssueFields,
-            title: "Occupies the only slot",
-            url: "https://github.com/acme/widgets/issues/43",
-          })
-          const occupant = yield* lifecycle.implementNow(repository.id, "43")
-          expect(occupant.holdsWorkerSlot).toBe(true)
-
-          const advanced = yield* lifecycle.continueAfterHumanPrOutcome(
-            pausedItem.id,
-            "merged",
-          )
-          expect(advanced.state).toBe("local_cleanup")
-          expect(advanced.paused).toBe(false)
-          expect(advanced.failureMessage).toBeNull()
-          expect(advanced.holdsWorkerSlot).toBe(false)
-          expect(advanced.waitingSince).not.toBeNull()
-          expect(
-            advanced.stepRuns.some(
-              (run) =>
-                run.step === "local_cleanup" &&
-                (run.status === "queued" || run.status === "running"),
-            ),
-          ).toBe(false)
-
-          // Free the slot by Reset (cancels occupant jobs). Reset admits waiters.
-          yield* lifecycle.reset(occupant.id)
-          const afterAdmit = yield* lifecycle.getWorkItem(pausedItem.id)
-          expect(afterAdmit.holdsWorkerSlot).toBe(true)
-          expect(afterAdmit.waitingSince).toBeNull()
-          expect(afterAdmit.state).toBe("local_cleanup")
-          const cleanupRun = afterAdmit.stepRuns.find(
-            (run) => run.step === "local_cleanup" && run.status === "queued",
-          )
-          expect(cleanupRun).toBeDefined()
-
-          yield* makeQueuedJobsAvailable
-          const afterCleanup = yield* lifecycle.runStep(cleanupRun!.id)
-          expect(afterCleanup._tag).toBe("processed")
-          if (afterCleanup._tag === "processed") {
-            expect(afterCleanup.workItem.id).toBe(pausedItem.id)
-            expect(afterCleanup.workItem.state).toBe("complete")
           }
         }),
       )
@@ -7569,14 +7382,11 @@ describe("WorkItemLifecycle", () => {
             repository.id,
           )
           expect(blockersReleased).toBe(0)
-          const admitted = yield* lifecycle.admitWaitingWorkItems
-          expect(admitted).toBe(0)
 
           const still = yield* lifecycle.getWorkItem(created.id)
           expect(still.paused).toBe(true)
           expect(still.failureMessage).toBe(pauseReason)
           expect(still.state).toBe("investigate_pr_status_checks")
-          expect(still.holdsWorkerSlot).toBe(false)
           expect(still.stepRuns).toHaveLength(stepRunCount)
           expect(
             Option.isNone(yield* queue.rawClaim(WORK_ITEM_LIFECYCLE_QUEUE)),
@@ -7630,8 +7440,6 @@ describe("WorkItemLifecycle", () => {
             expect(afterInvestigate.workItem.paused).toBe(false)
             expect(afterInvestigate.workItem.failureCode).toBeNull()
             expect(afterInvestigate.workItem.failureMessage).toBeNull()
-            // Worker slot retained/reacquired so cleanup can run.
-            expect(afterInvestigate.workItem.holdsWorkerSlot).toBe(true)
             // Owning a PR number alone never Completes (ADR 0039): we land
             // on local_cleanup first, then Complete after cleanup succeeds.
             expect(afterInvestigate.workItem.state).not.toBe("complete")
@@ -7660,7 +7468,6 @@ describe("WorkItemLifecycle", () => {
           if (afterCleanup._tag === "processed") {
             expect(afterCleanup.workItem.state).toBe("complete")
             expect(afterCleanup.workItem.paused).toBe(false)
-            expect(afterCleanup.workItem.holdsWorkerSlot).toBe(false)
           }
         }).pipe(
           Effect.provide(
@@ -7750,7 +7557,6 @@ describe("WorkItemLifecycle", () => {
             expect(afterInvestigate.workItem.failureMessage).toBe(
               expectedReason,
             )
-            expect(afterInvestigate.workItem.holdsWorkerSlot).toBe(false)
             expect(afterInvestigate.workItem.state).not.toBe("abandoned")
             expect(afterInvestigate.workItem.state).not.toBe("complete")
             expect(afterInvestigate.workItem.state).not.toBe("failed")
@@ -7887,7 +7693,6 @@ describe("WorkItemLifecycle", () => {
             expect(afterInvestigate.workItem.failureMessage).toBe(
               expectedReason,
             )
-            expect(afterInvestigate.workItem.holdsWorkerSlot).toBe(false)
             const investigateRun = afterInvestigate.workItem.stepRuns.find(
               (run) =>
                 run.step === "investigate_pr_status_checks" &&
@@ -8006,7 +7811,6 @@ describe("WorkItemLifecycle", () => {
               "investigate_pr_status_checks",
             )
             expect(afterInvestigate.workItem.paused).toBe(false)
-            expect(afterInvestigate.workItem.holdsWorkerSlot).toBe(false)
             expect(afterInvestigate.workItem.stepRuns.at(-1)).toMatchObject({
               step: "investigate_pr_status_checks",
               status: "postponed",
@@ -8258,7 +8062,6 @@ describe("WorkItemLifecycle", () => {
           expect(started.paused).toBe(false)
           expect(started.failureMessage).toBeNull()
           expect(started.state).toBe("investigate_pr_status_checks")
-          expect(started.holdsWorkerSlot).toBe(true)
           expect(
             started.stepRuns.some(
               (run) =>
@@ -8649,7 +8452,7 @@ describe("WorkItemLifecycle", () => {
       )
     })
 
-    it("enters Needs Human when Review reports unresolved high and releases the Worker Slot", () => {
+    it("enters Needs Human when Review reports unresolved high and stops queueing work", () => {
       const reason = "auth bypass remains open"
       const steps: LifecycleStepsShape = {
         ...successfulSteps,
@@ -8681,17 +8484,15 @@ describe("WorkItemLifecycle", () => {
             expect(afterReview.workItem.state).toBe("needs_human")
             expect(afterReview.workItem.failureCode).toBe("needs_human")
             expect(afterReview.workItem.failureMessage).toBe(reason)
-            expect(afterReview.workItem.holdsWorkerSlot).toBe(false)
           }
 
           const final = yield* lifecycle.getWorkItem(created.id)
           expect(final.state).toBe("needs_human")
-          expect(final.holdsWorkerSlot).toBe(false)
         }),
       )
     })
 
-    it("enters Needs Human when Review exhausts fix rounds and releases the Worker Slot", () => {
+    it("enters Needs Human when Review exhausts fix rounds and stops queueing work", () => {
       const reason = REVIEW_FIX_LIMIT_REASON
       const steps: LifecycleStepsShape = {
         ...successfulSteps,
@@ -8724,7 +8525,6 @@ describe("WorkItemLifecycle", () => {
             expect(afterReview.workItem.state).toBe("needs_human")
             expect(afterReview.workItem.failureCode).toBe("needs_human")
             expect(afterReview.workItem.failureMessage).toBe(reason)
-            expect(afterReview.workItem.holdsWorkerSlot).toBe(false)
             expect(afterReview.workItem.sessionId).toBe(
               "ses_test_implement_session",
             )
@@ -8745,7 +8545,6 @@ describe("WorkItemLifecycle", () => {
 
           const final = yield* lifecycle.getWorkItem(created.id)
           expect(final.state).toBe("needs_human")
-          expect(final.holdsWorkerSlot).toBe(false)
         }),
       )
     })
@@ -8785,14 +8584,12 @@ describe("WorkItemLifecycle", () => {
           expect(afterReview._tag).toBe("processed")
           if (afterReview._tag === "processed") {
             expect(afterReview.workItem.state).toBe("needs_human")
-            expect(afterReview.workItem.holdsWorkerSlot).toBe(false)
           }
 
           const retried = yield* lifecycle.retry(created.id)
           expect(retried.state).toBe("review")
           expect(retried.failureCode).toBeNull()
           expect(retried.failureMessage).toBeNull()
-          expect(retried.holdsWorkerSlot).toBe(true)
           expect(retried.sessionId).toBe("ses_test_implement_session")
           expect(retried.stepRuns.at(-1)).toMatchObject({
             step: "review",
@@ -9230,7 +9027,6 @@ describe("WorkItemLifecycle", () => {
               expect(isTerminalWorkItemState(failedClose.workItem.state)).toBe(
                 true,
               )
-              expect(failedClose.workItem.holdsWorkerSlot).toBe(false)
               const closeRun = failedClose.workItem.stepRuns.at(-1)!
               expect(closeRun.step).toBe("close_issue")
               expect(closeRun.status).toBe("failed")
@@ -9507,8 +9303,6 @@ describe("WorkItemLifecycle", () => {
             expect(postponedResult.workItem.state).toBe(
               "watch_pr_status_checks",
             )
-            expect(postponedResult.workItem.holdsWorkerSlot).toBe(false)
-            expect(postponedResult.workItem.waitingSince).toBeNull()
             expect(postponedResult.workItem.stepRuns.at(-1)).toMatchObject({
               step: "watch_pr_status_checks",
               status: "postponed",
@@ -9562,8 +9356,6 @@ describe("WorkItemLifecycle", () => {
           yield* queue.acknowledge(wake.value.jobId)
 
           const awakened = yield* lifecycle.getWorkItem(created.id)
-          expect(awakened.holdsWorkerSlot).toBe(true)
-          expect(awakened.waitingSince).toBeNull()
           expect(awakened.stepRuns.at(-2)).toMatchObject({
             step: "watch_pr_status_checks",
             status: "postponed",
@@ -9617,7 +9409,6 @@ describe("WorkItemLifecycle", () => {
               status: "postponed",
               postponedUntil: new Date(retryAt),
             })
-            expect(postponed.workItem.holdsWorkerSlot).toBe(false)
           }
 
           yield* TestClock.adjust(retryAt)
@@ -9680,7 +9471,6 @@ describe("WorkItemLifecycle", () => {
 
           const earlyStart = yield* lifecycle.start(created.id)
           expect(earlyStart.paused).toBe(false)
-          expect(earlyStart.holdsWorkerSlot).toBe(false)
           expect(
             earlyStart.stepRuns.filter(
               (run) => run.status === "queued" || run.status === "running",
@@ -9690,9 +9480,8 @@ describe("WorkItemLifecycle", () => {
           expect(retryError).toBeInstanceOf(RetryNotEligibleError)
 
           yield* TestClock.adjust(retryAt)
-          const started = yield* lifecycle.start(created.id)
+          yield* lifecycle.start(created.id)
           const startedAgain = yield* lifecycle.start(created.id)
-          expect(started.holdsWorkerSlot).toBe(true)
           expect(
             startedAgain.stepRuns.filter(
               (run) => run.status === "queued" || run.status === "running",
@@ -9704,133 +9493,6 @@ describe("WorkItemLifecycle", () => {
               postponedUntil: retryAt,
             }),
           ).toEqual({ _tag: "stale" })
-        }).pipe(
-          Effect.provide(
-            makeTestLayer(throttledSteps).pipe(
-              Layer.provideMerge(TestClock.layer()),
-            ),
-          ),
-        ),
-      )
-    })
-
-    it("admits older Worker Slot waiters before a due GitHub wake", () => {
-      const retryAt = 60_000
-      const throttledSteps: LifecycleStepsShape = {
-        ...successfulSteps,
-        watchPrStatusChecks: () =>
-          Effect.fail(
-            new GitHubThrottledError({ retryAt, usedFallback: false }),
-          ),
-      }
-
-      return Effect.runPromise(
-        Effect.gen(function* () {
-          const lifecycle = yield* WorkItemLifecycle
-          const db = yield* DbService
-          const { repository, issue } = yield* seedActionableIssue
-          const config = yield* db.getConfig
-          yield* db.updateConfig({
-            selectedAgentBackend: "opencode",
-            defaultModel:
-              config.defaultModel ?? "opencode/deepseek-v4-flash-free",
-            defaultThinkingLevel: config.defaultThinkingLevel ?? "low",
-            reviewModel: config.reviewModel,
-            reviewThinkingLevel: config.reviewThinkingLevel,
-            maxConcurrentAgentTurns: config.maxConcurrentAgentTurns,
-            maxConcurrentWorkItems: 1,
-          })
-
-          const throttled = yield* lifecycle.implementNow(
-            repository.id,
-            issue.nativeId,
-          )
-          yield* driveThroughCreatePrAlreadyReady(throttled.id)
-
-          const seedWaiter = (suffix: string) =>
-            Effect.gen(function* () {
-              const waiterRepository = yield* db.addRepository({
-                ...sampleRepository,
-                localPath: `/repos/acme/wake-waiter-${suffix}.git`,
-                projectPath: `acme/wake-waiter-${suffix}`,
-              })
-              const waiterIssue = yield* db.storeIssue({
-                repositoryId: waiterRepository.id,
-                issueNumber: 42,
-                ...sampleIssueFields,
-                url: `https://github.com/acme/wake-waiter-${suffix}/issues/42`,
-              })
-              return { waiterRepository, waiterIssue }
-            })
-
-          const firstWaiterIssue = yield* seedWaiter("first")
-          const secondWaiterIssue = yield* seedWaiter("second")
-          const firstWaiter = yield* lifecycle.implementNow(
-            firstWaiterIssue.waiterRepository.id,
-            firstWaiterIssue.waiterIssue.nativeId,
-          )
-          const secondWaiter = yield* lifecycle.implementNow(
-            secondWaiterIssue.waiterRepository.id,
-            secondWaiterIssue.waiterIssue.nativeId,
-          )
-          expect(firstWaiter.waitingSince).not.toBeNull()
-          expect(secondWaiter.waitingSince).not.toBeNull()
-
-          yield* claimAndRunPending
-          expect(
-            (yield* lifecycle.getWorkItem(firstWaiter.id)).holdsWorkerSlot,
-          ).toBe(true)
-          expect(
-            (yield* lifecycle.getWorkItem(secondWaiter.id)).waitingSince,
-          ).not.toBeNull()
-
-          yield* db.updateConfig({
-            selectedAgentBackend: "opencode",
-            defaultModel:
-              config.defaultModel ?? "opencode/deepseek-v4-flash-free",
-            defaultThinkingLevel: config.defaultThinkingLevel ?? "low",
-            reviewModel: config.reviewModel,
-            reviewThinkingLevel: config.reviewThinkingLevel,
-            maxConcurrentAgentTurns: config.maxConcurrentAgentTurns,
-            maxConcurrentWorkItems: 2,
-          })
-          yield* TestClock.adjust(retryAt)
-          expect(
-            yield* lifecycle.wakePostponedStep({
-              workItemId: throttled.id,
-              postponedUntil: retryAt,
-            }),
-          ).toEqual({ _tag: "woke" })
-
-          const admittedOlderWaiter = yield* lifecycle.getWorkItem(
-            secondWaiter.id,
-          )
-          const waitingWake = yield* lifecycle.getWorkItem(throttled.id)
-          expect(admittedOlderWaiter.holdsWorkerSlot).toBe(true)
-          expect(admittedOlderWaiter.waitingSince).toBeNull()
-          expect(waitingWake.holdsWorkerSlot).toBe(false)
-          expect(waitingWake.waitingSince).not.toBeNull()
-          expect(waitingWake.waitingSince?.getTime()).toBe(retryAt)
-          expect(
-            waitingWake.stepRuns.filter(
-              (run) => run.status === "queued" || run.status === "running",
-            ),
-          ).toHaveLength(0)
-
-          // Delayed duplicate delivery must retain the first failed admission
-          // time, so it cannot lose its FIFO position to later waiters.
-          yield* TestClock.adjust(1)
-          expect(
-            yield* lifecycle.wakePostponedStep({
-              workItemId: throttled.id,
-              postponedUntil: retryAt,
-            }),
-          ).toEqual({ _tag: "woke" })
-          expect(
-            (yield* lifecycle.getWorkItem(
-              throttled.id,
-            )).waitingSince?.getTime(),
-          ).toBe(retryAt)
         }).pipe(
           Effect.provide(
             makeTestLayer(throttledSteps).pipe(
@@ -10350,7 +10012,6 @@ describe("WorkItemLifecycle", () => {
              SET state = 'failed',
                  failure_code = 'pr_status_checks_unresolved',
                  failure_message = 'Legacy unresolved checks',
-                 holds_worker_slot = 0,
                  updated_at = ?
              WHERE id = ?`,
             [now, created.id],
@@ -10405,7 +10066,7 @@ describe("WorkItemLifecycle", () => {
             )
             yield* sql.unsafe(
               `UPDATE work_item
-               SET state = 'complete', holds_worker_slot = 0, updated_at = ?
+               SET state = 'complete', updated_at = ?
                WHERE id = ?`,
               [now, obsolete.id],
             )
@@ -10433,7 +10094,7 @@ describe("WorkItemLifecycle", () => {
               )
               yield* sql.unsafe(
                 `UPDATE work_item
-                 SET state = 'complete', holds_worker_slot = 0, updated_at = ?
+                 SET state = 'complete', updated_at = ?
                  WHERE id = ?`,
                 [now, newer.id],
               )
@@ -10957,13 +10618,6 @@ describe("WorkItemLifecycle", () => {
             stepRun.queueJobId,
           ])
 
-          yield* sql.unsafe(
-            `UPDATE work_item
-             SET holds_worker_slot = 1, updated_at = ?
-             WHERE id = ?`,
-            [now, created.id],
-          )
-
           expect(yield* lifecycle.recoverOrphanedStepRuns).toBe(1)
 
           const recovered = yield* lifecycle.getWorkItem(created.id)
@@ -10974,7 +10628,6 @@ describe("WorkItemLifecycle", () => {
           expect(recovered.stepRuns[0]?.reasonMessage).toBe(
             "Lifecycle Step lost its queue delivery",
           )
-          expect(recovered.holdsWorkerSlot).toBe(false)
         }),
       ))
 
@@ -11020,7 +10673,6 @@ describe("WorkItemLifecycle", () => {
           expect(recovered.stepRuns[0]?.reasonCode).toBe(
             STEP_RUN_REASON.interrupted,
           )
-          expect(recovered.holdsWorkerSlot).toBe(false)
           const remainingJobs = (yield* sql.unsafe(
             `SELECT id FROM job_queue WHERE id = ?`,
             [stepRun.queueJobId],
@@ -11058,12 +10710,6 @@ describe("WorkItemLifecycle", () => {
              WHERE id = ?`,
             [lockUntil, now, stepRun.queueJobId],
           )
-          yield* sql.unsafe(
-            `UPDATE work_item
-             SET holds_worker_slot = 1, updated_at = ?
-             WHERE id = ?`,
-            [now, created.id],
-          )
 
           // Lease-only orphan recovery must not touch a healthy-looking lock.
           expect(yield* lifecycle.recoverOrphanedStepRuns).toBe(0)
@@ -11080,7 +10726,6 @@ describe("WorkItemLifecycle", () => {
           expect(recovered.stepRuns[0]?.reasonMessage).toContain(
             "stopped or restarted",
           )
-          expect(recovered.holdsWorkerSlot).toBe(false)
 
           const remainingJobs = (yield* sql.unsafe(
             `SELECT id FROM job_queue WHERE id = ?`,
@@ -12322,7 +11967,6 @@ describe("WorkItemLifecycle", () => {
              SET state = 'failed',
                  failure_code = 'issue_not_found',
                  failure_message = 'Issue is no longer present in the Issue store',
-                 holds_worker_slot = 0,
                  updated_at = ?
              WHERE id = ?`,
             [now, failed.id],
@@ -12661,7 +12305,6 @@ describe("WorkItemLifecycle", () => {
 
           const paused = yield* lifecycle.pause(created.id)
           expect(paused.paused).toBe(true)
-          expect(paused.holdsWorkerSlot).toBe(true)
           expect(
             paused.stepRuns.find((run) => run.id === stepRunId)?.status,
           ).toBe("running")
@@ -12669,7 +12312,6 @@ describe("WorkItemLifecycle", () => {
           const interrupted = yield* lifecycle.interrupt(created.id)
           expect(interrupted.id).toBe(created.id)
           expect(interrupted.paused).toBe(false)
-          expect(interrupted.holdsWorkerSlot).toBe(false)
           expect(interrupted.worktreePath).toBe(created.worktreePath)
           expect(interrupted.sessionId).toBe(created.sessionId)
           expect(
@@ -12685,7 +12327,6 @@ describe("WorkItemLifecycle", () => {
 
           const after = yield* lifecycle.getWorkItem(created.id)
           expect(after.paused).toBe(false)
-          expect(after.holdsWorkerSlot).toBe(false)
           expect(after.stepRuns.at(-1)).toMatchObject({
             id: stepRunId,
             status: "interrupted",
@@ -12764,7 +12405,7 @@ describe("WorkItemLifecycle", () => {
         ).pipe(
           Layer.provide(
             LifecycleStepsLive.pipe(
-              Layer.provide(SharedAgentTurnAdmissionLive),
+              Layer.provide(SharedCapacityGateLive),
               Layer.provide(
                 Layer.succeed(CheckoutExecution, localCheckoutExecution),
               ),
@@ -12811,7 +12452,6 @@ describe("WorkItemLifecycle", () => {
                 status: "interrupted",
                 reasonCode: STEP_RUN_REASON.paused,
               })
-              expect(interrupted.holdsWorkerSlot).toBe(false)
 
               if (outcome === "confirmed") {
                 expect(stopped?.reasonMessage).not.toContain("may still be")
@@ -13090,85 +12730,6 @@ describe("WorkItemLifecycle", () => {
 
           const retried = yield* lifecycle.retry(created.id)
           expect(retried.stepRuns.at(-1)?.status).toBe("queued")
-        }),
-      )
-    })
-
-    it("releases the Worker Slot after Interrupt and admits a waiter", async () => {
-      const started = await Effect.runPromise(Deferred.make<void>())
-      const steps: LifecycleStepsShape = {
-        ...successfulSteps,
-        createWorktree: () =>
-          Deferred.succeed(started, undefined).pipe(
-            Effect.andThen(Effect.never),
-            Effect.as({
-              worktreePath: "/tmp/worktrees/interrupt-slot",
-              startingCommitOid: "abc123",
-            }),
-          ),
-      }
-
-      return runWithSteps(
-        steps,
-        Effect.gen(function* () {
-          const lifecycle = yield* WorkItemLifecycle
-          const db = yield* DbService
-          const config = yield* db.getConfig
-          yield* db.updateConfig({
-            selectedAgentBackend: "opencode",
-            defaultModel:
-              config.defaultModel ?? "opencode/deepseek-v4-flash-free",
-            defaultThinkingLevel: config.defaultThinkingLevel ?? "low",
-            reviewModel: config.reviewModel,
-            reviewThinkingLevel: config.reviewThinkingLevel,
-            maxConcurrentAgentTurns: config.maxConcurrentAgentTurns,
-            maxConcurrentWorkItems: 1,
-          })
-
-          const firstIssue = yield* seedActionableIssue
-          const waiterRepo = yield* db.addRepository({
-            ...sampleRepository,
-            localPath: "/repos/acme/widgets-waiter.git",
-            projectPath: "acme/widgets-waiter",
-          })
-          const waiterIssue = yield* db.storeIssue({
-            repositoryId: waiterRepo.id,
-            issueNumber: 43,
-            ...sampleIssueFields,
-            url: "https://github.com/acme/widgets-waiter/issues/43",
-          })
-
-          const first = yield* lifecycle.implementNow(
-            firstIssue.repository.id,
-            firstIssue.issue.nativeId,
-          )
-          const waiter = yield* lifecycle.implementNow(
-            waiterRepo.id,
-            waiterIssue.nativeId,
-          )
-          expect(waiter.waitingSince).not.toBeNull()
-
-          const fiber = yield* Effect.forkChild(
-            lifecycle.runStep(first.stepRuns[0]!.id),
-          )
-          yield* Deferred.await(started)
-          yield* lifecycle.pause(first.id)
-          expect((yield* lifecycle.getWorkItem(first.id)).holdsWorkerSlot).toBe(
-            true,
-          )
-          expect(
-            (yield* lifecycle.getWorkItem(waiter.id)).waitingSince,
-          ).not.toBeNull()
-
-          yield* lifecycle.interrupt(first.id)
-          yield* Fiber.join(fiber)
-
-          const afterFirst = yield* lifecycle.getWorkItem(first.id)
-          const admittedWaiter = yield* lifecycle.getWorkItem(waiter.id)
-          expect(afterFirst.holdsWorkerSlot).toBe(false)
-          expect(admittedWaiter.holdsWorkerSlot).toBe(true)
-          expect(admittedWaiter.waitingSince).toBeNull()
-          expect(admittedWaiter.stepRuns).toHaveLength(1)
         }),
       )
     })
@@ -14475,232 +14036,6 @@ describe("WorkItemLifecycle", () => {
       ))
   })
 
-  describe("Worker Slots", () => {
-    const seedIssue = (issueNumber: number) =>
-      Effect.gen(function* () {
-        const db = yield* DbService
-        yield* seedHarnessBuildModel
-        const repository = yield* db.addRepository({
-          ...sampleRepository,
-          localPath: `/repos/acme/widgets-${issueNumber}.git`,
-          projectPath: `acme/widgets-${issueNumber}`,
-        })
-        const issue = yield* db.storeIssue({
-          repositoryId: repository.id,
-          issueNumber,
-          ...sampleIssueFields,
-          url: `https://github.com/acme/widgets/issues/${issueNumber}`,
-        })
-        return { repository, issue }
-      })
-
-    const setMaxWorkItems = (maxConcurrentWorkItems: number) =>
-      Effect.gen(function* () {
-        const db = yield* DbService
-        const config = yield* db.getConfig
-        yield* db.updateConfig({
-          selectedAgentBackend: "opencode",
-          defaultModel:
-            config.defaultModel ?? "opencode/deepseek-v4-flash-free",
-          defaultThinkingLevel: config.defaultThinkingLevel ?? "low",
-          reviewModel: config.reviewModel,
-          reviewThinkingLevel: config.reviewThinkingLevel,
-          maxConcurrentAgentTurns: config.maxConcurrentAgentTurns,
-          maxConcurrentWorkItems,
-        })
-      })
-
-    it("admits up to the limit and queues extras as Waiting for Worker Slot", () =>
-      runTest(
-        Effect.gen(function* () {
-          const lifecycle = yield* WorkItemLifecycle
-          yield* setMaxWorkItems(2)
-
-          const a = yield* seedIssue(101)
-          const b = yield* seedIssue(102)
-          const c = yield* seedIssue(103)
-
-          const first = yield* lifecycle.implementNow(
-            a.repository.id,
-            a.issue.nativeId,
-          )
-          const second = yield* lifecycle.implementNow(
-            b.repository.id,
-            b.issue.nativeId,
-          )
-          const third = yield* lifecycle.implementNow(
-            c.repository.id,
-            c.issue.nativeId,
-          )
-
-          expect(first.holdsWorkerSlot).toBe(true)
-          expect(first.waitingSince).toBeNull()
-          expect(first.stepRuns).toHaveLength(1)
-
-          expect(second.holdsWorkerSlot).toBe(true)
-          expect(second.waitingSince).toBeNull()
-          expect(second.stepRuns).toHaveLength(1)
-
-          expect(third.holdsWorkerSlot).toBe(false)
-          expect(third.waitingSince).not.toBeNull()
-          expect(third.stepRuns).toHaveLength(0)
-          expect(third.state).toBe("create_worktree")
-        }),
-      ))
-
-    it("admits waiters FIFO when a slot is released by abandon", () =>
-      runTest(
-        Effect.gen(function* () {
-          const lifecycle = yield* WorkItemLifecycle
-          yield* setMaxWorkItems(1)
-
-          const a = yield* seedIssue(201)
-          const b = yield* seedIssue(202)
-          const c = yield* seedIssue(203)
-
-          const first = yield* lifecycle.implementNow(
-            a.repository.id,
-            a.issue.nativeId,
-          )
-          const second = yield* lifecycle.implementNow(
-            b.repository.id,
-            b.issue.nativeId,
-          )
-          const third = yield* lifecycle.implementNow(
-            c.repository.id,
-            c.issue.nativeId,
-          )
-
-          expect(first.holdsWorkerSlot).toBe(true)
-          expect(second.waitingSince).not.toBeNull()
-          expect(third.waitingSince).not.toBeNull()
-
-          yield* lifecycle.abandon(first.id)
-
-          const admittedSecond = yield* lifecycle.getWorkItem(second.id)
-          const stillWaitingThird = yield* lifecycle.getWorkItem(third.id)
-
-          expect(admittedSecond.holdsWorkerSlot).toBe(true)
-          expect(admittedSecond.waitingSince).toBeNull()
-          expect(admittedSecond.stepRuns).toHaveLength(1)
-          expect(stillWaitingThird.holdsWorkerSlot).toBe(false)
-          expect(stillWaitingThird.waitingSince).not.toBeNull()
-          expect(stillWaitingThird.stepRuns).toHaveLength(0)
-        }),
-      ))
-
-    it("releases a slot on Pause when idle and re-acquires on Start", () =>
-      runTest(
-        Effect.gen(function* () {
-          const lifecycle = yield* WorkItemLifecycle
-          yield* setMaxWorkItems(1)
-
-          const a = yield* seedIssue(301)
-          const b = yield* seedIssue(302)
-
-          const first = yield* lifecycle.implementNow(
-            a.repository.id,
-            a.issue.nativeId,
-          )
-          const waiter = yield* lifecycle.implementNow(
-            b.repository.id,
-            b.issue.nativeId,
-          )
-          expect(waiter.waitingSince).not.toBeNull()
-
-          const paused = yield* lifecycle.pause(first.id)
-          expect(paused.paused).toBe(true)
-          expect(paused.holdsWorkerSlot).toBe(false)
-
-          const admittedWaiter = yield* lifecycle.getWorkItem(waiter.id)
-          expect(admittedWaiter.holdsWorkerSlot).toBe(true)
-          expect(admittedWaiter.waitingSince).toBeNull()
-          expect(admittedWaiter.stepRuns).toHaveLength(1)
-
-          const started = yield* lifecycle.start(first.id)
-          expect(started.paused).toBe(false)
-          expect(started.holdsWorkerSlot).toBe(false)
-          expect(started.waitingSince).not.toBeNull()
-        }),
-      ))
-
-    it("releases a slot on non-terminal failure; Retry re-acquires or waits", () =>
-      runWithSteps(
-        {
-          ...successfulSteps,
-          createWorktree: () =>
-            Effect.fail(new LifecycleStepFailedError({ message: "boom" })),
-        },
-        Effect.gen(function* () {
-          const lifecycle = yield* WorkItemLifecycle
-          const queue = yield* QueueService
-          yield* setMaxWorkItems(1)
-
-          const a = yield* seedIssue(401)
-          const b = yield* seedIssue(402)
-
-          const first = yield* lifecycle.implementNow(
-            a.repository.id,
-            a.issue.nativeId,
-          )
-          const waiter = yield* lifecycle.implementNow(
-            b.repository.id,
-            b.issue.nativeId,
-          )
-
-          const claimed = yield* queue.rawClaim(WORK_ITEM_LIFECYCLE_QUEUE)
-          expect(Option.isSome(claimed)).toBe(true)
-          if (Option.isSome(claimed)) {
-            yield* lifecycle.runStep(
-              (claimed.value.payload as { stepRunId: string }).stepRunId,
-            )
-          }
-
-          const failed = yield* lifecycle.getWorkItem(first.id)
-          expect(failed.holdsWorkerSlot).toBe(false)
-          expect(failed.waitingSince).toBeNull()
-          expect(failed.stepRuns[0]!.status).toBe("failed")
-
-          const admittedWaiter = yield* lifecycle.getWorkItem(waiter.id)
-          expect(admittedWaiter.holdsWorkerSlot).toBe(true)
-
-          const retried = yield* lifecycle.retry(first.id)
-          expect(retried.holdsWorkerSlot).toBe(false)
-          expect(retried.waitingSince).not.toBeNull()
-          expect(
-            retried.stepRuns.filter((r) => r.status === "queued"),
-          ).toHaveLength(0)
-        }),
-      ))
-
-    it("admits waiters immediately when the config limit is raised", () =>
-      runTest(
-        Effect.gen(function* () {
-          const lifecycle = yield* WorkItemLifecycle
-          yield* setMaxWorkItems(1)
-
-          const a = yield* seedIssue(501)
-          const b = yield* seedIssue(502)
-
-          yield* lifecycle.implementNow(a.repository.id, a.issue.nativeId)
-          const waiter = yield* lifecycle.implementNow(
-            b.repository.id,
-            b.issue.nativeId,
-          )
-          expect(waiter.waitingSince).not.toBeNull()
-
-          yield* setMaxWorkItems(2)
-          const admitted = yield* lifecycle.admitWaitingWorkItems
-          expect(admitted).toBe(1)
-
-          const after = yield* lifecycle.getWorkItem(waiter.id)
-          expect(after.holdsWorkerSlot).toBe(true)
-          expect(after.waitingSince).toBeNull()
-          expect(after.stepRuns).toHaveLength(1)
-        }),
-      ))
-  })
-
   describe("queue", () => {
     const seedBlockedIssue = Effect.gen(function* () {
       const db = yield* DbService
@@ -14730,7 +14065,7 @@ describe("WorkItemLifecycle", () => {
       return { repository, issue }
     })
 
-    it("creates a Waiting for blockers Work Item with no Worker Slot or Step Run", () =>
+    it("creates a Waiting for blockers Work Item with no Step Run", () =>
       runTest(
         Effect.gen(function* () {
           const lifecycle = yield* WorkItemLifecycle
@@ -14740,8 +14075,6 @@ describe("WorkItemLifecycle", () => {
           const created = yield* lifecycle.queue(repository.id, issue.nativeId)
 
           expect(created.waitingForBlockers).toBe(true)
-          expect(created.holdsWorkerSlot).toBe(false)
-          expect(created.waitingSince).toBeNull()
           expect(created.stepRuns).toHaveLength(0)
           expect(created.state).toBe("create_worktree")
           expect(created.pauseBeforeStep).toBeNull()
@@ -14908,12 +14241,10 @@ describe("WorkItemLifecycle", () => {
           const abandoned = yield* lifecycle.abandon(created.id)
           expect(abandoned.state).toBe("abandoned")
           expect(abandoned.waitingForBlockers).toBe(false)
-          expect(abandoned.holdsWorkerSlot).toBe(false)
-          expect(abandoned.waitingSince).toBeNull()
         }),
       ))
 
-    it("does not occupy a Worker Slot or block admission of other work", () =>
+    it("does not block other work while waiting for blockers", () =>
       runTest(
         Effect.gen(function* () {
           const lifecycle = yield* WorkItemLifecycle
@@ -14949,7 +14280,6 @@ describe("WorkItemLifecycle", () => {
             ],
           })
           const held = yield* lifecycle.queue(blockedRepo.id, "88")
-          expect(held.holdsWorkerSlot).toBe(false)
 
           const actionableRepo = yield* db.addRepository({
             ...sampleRepository,
@@ -14966,13 +14296,10 @@ describe("WorkItemLifecycle", () => {
             actionableRepo.id,
             "89",
           )
-          expect(admitted.holdsWorkerSlot).toBe(true)
-          expect(admitted.waitingSince).toBeNull()
           expect(admitted.stepRuns).toHaveLength(1)
 
           const stillHeld = yield* lifecycle.getWorkItem(held.id)
           expect(stillHeld.waitingForBlockers).toBe(true)
-          expect(stillHeld.holdsWorkerSlot).toBe(false)
           expect(stillHeld.stepRuns).toHaveLength(0)
         }),
       ))
@@ -14987,7 +14314,6 @@ describe("WorkItemLifecycle", () => {
 
           const held = yield* lifecycle.queue(repository.id, issue.nativeId)
           expect(held.waitingForBlockers).toBe(true)
-          expect(held.holdsWorkerSlot).toBe(false)
           expect(held.stepRuns).toHaveLength(0)
 
           // Simulate Issue reconciliation clearing blockers (and keep repo paused).
@@ -15008,8 +14334,6 @@ describe("WorkItemLifecycle", () => {
 
           const released = yield* lifecycle.getWorkItem(held.id)
           expect(released.waitingForBlockers).toBe(false)
-          expect(released.holdsWorkerSlot).toBe(true)
-          expect(released.waitingSince).toBeNull()
           expect(released.state).toBe("create_worktree")
           expect(released.pauseBeforeStep).toBeNull()
           expect(released.stepRuns).toHaveLength(1)
@@ -15051,8 +14375,6 @@ describe("WorkItemLifecycle", () => {
 
           const stillHeld = yield* lifecycle.getWorkItem(held.id)
           expect(stillHeld.waitingForBlockers).toBe(true)
-          expect(stillHeld.holdsWorkerSlot).toBe(false)
-          expect(stillHeld.waitingSince).toBeNull()
           expect(stillHeld.stepRuns).toHaveLength(0)
           expect(stillHeld.state).not.toBe("failed")
         }),
@@ -15189,113 +14511,6 @@ describe("WorkItemLifecycle", () => {
           const failedParent = yield* lifecycle.getWorkItem(parentHeld.id)
           expect(failedParent.state).toBe("failed")
           expect(failedParent.failureCode).toBe("issue_is_parent")
-        }),
-      ))
-
-    it("joins Worker Slot wait FIFO by creation time with existing waiters", () =>
-      runTest(
-        Effect.gen(function* () {
-          const lifecycle = yield* WorkItemLifecycle
-          const db = yield* DbService
-          yield* seedHarnessBuildModel
-          const config = yield* db.getConfig
-          yield* db.updateConfig({
-            selectedAgentBackend: "opencode",
-            defaultModel:
-              config.defaultModel ?? "opencode/deepseek-v4-flash-free",
-            defaultThinkingLevel: config.defaultThinkingLevel ?? "low",
-            reviewModel: config.reviewModel,
-            reviewThinkingLevel: config.reviewThinkingLevel,
-            maxConcurrentAgentTurns: config.maxConcurrentAgentTurns,
-            maxConcurrentWorkItems: 1,
-          })
-
-          // Held first (oldest creation time among the trio).
-          const heldRepo = yield* db.addRepository({
-            ...sampleRepository,
-            localPath: "/repos/acme/widgets-release-fifo-held.git",
-            projectPath: "acme/widgets-release-fifo-held",
-          })
-          yield* db.storeIssue({
-            repositoryId: heldRepo.id,
-            issueNumber: 301,
-            ...sampleIssueFields,
-            url: "https://github.com/acme/widgets/issues/301",
-            blockedBy: [
-              {
-                issueNumber: 1,
-                issueUrl: "https://github.com/acme/widgets/issues/1",
-              },
-            ],
-          })
-          const held = yield* lifecycle.queue(heldRepo.id, "301")
-
-          const admittedRepo = yield* db.addRepository({
-            ...sampleRepository,
-            localPath: "/repos/acme/widgets-release-fifo-admitted.git",
-            projectPath: "acme/widgets-release-fifo-admitted",
-          })
-          yield* db.storeIssue({
-            repositoryId: admittedRepo.id,
-            issueNumber: 302,
-            ...sampleIssueFields,
-            url: "https://github.com/acme/widgets/issues/302",
-          })
-          const occupying = yield* lifecycle.implementNow(
-            admittedRepo.id,
-            "302",
-          )
-          expect(occupying.holdsWorkerSlot).toBe(true)
-
-          const waiterRepo = yield* db.addRepository({
-            ...sampleRepository,
-            localPath: "/repos/acme/widgets-release-fifo-waiter.git",
-            projectPath: "acme/widgets-release-fifo-waiter",
-          })
-          yield* db.storeIssue({
-            repositoryId: waiterRepo.id,
-            issueNumber: 303,
-            ...sampleIssueFields,
-            url: "https://github.com/acme/widgets/issues/303",
-          })
-          const slotWaiter = yield* lifecycle.implementNow(waiterRepo.id, "303")
-          expect(slotWaiter.holdsWorkerSlot).toBe(false)
-          expect(slotWaiter.waitingSince).not.toBeNull()
-
-          // Clear blockers; release should join wait line by creation time.
-          yield* db.storeIssue({
-            repositoryId: heldRepo.id,
-            issueNumber: 301,
-            ...sampleIssueFields,
-            url: "https://github.com/acme/widgets/issues/301",
-            blockedBy: [],
-          })
-          const changed = yield* lifecycle.releaseWaitingForBlockers(
-            heldRepo.id,
-          )
-          expect(changed).toBe(1)
-
-          const released = yield* lifecycle.getWorkItem(held.id)
-          expect(released.waitingForBlockers).toBe(false)
-          expect(released.holdsWorkerSlot).toBe(false)
-          expect(released.waitingSince).not.toBeNull()
-          expect(released.waitingSince?.getTime()).toBe(
-            held.createdAt.getTime(),
-          )
-          expect(released.stepRuns).toHaveLength(0)
-
-          // Free the only slot: oldest creation-time waiter (released held) wins.
-          yield* lifecycle.abandon(occupying.id)
-
-          const admittedReleased = yield* lifecycle.getWorkItem(held.id)
-          expect(admittedReleased.holdsWorkerSlot).toBe(true)
-          expect(admittedReleased.waitingSince).toBeNull()
-          expect(admittedReleased.stepRuns).toHaveLength(1)
-
-          const stillWaiting = yield* lifecycle.getWorkItem(slotWaiter.id)
-          expect(stillWaiting.holdsWorkerSlot).toBe(false)
-          expect(stillWaiting.waitingSince).not.toBeNull()
-          expect(stillWaiting.stepRuns).toHaveLength(0)
         }),
       ))
 

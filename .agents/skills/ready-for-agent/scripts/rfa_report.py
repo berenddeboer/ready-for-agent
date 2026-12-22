@@ -306,8 +306,9 @@ def main() -> None:
     print("READY FOR AGENT — PROGRESS REPORT")
     print("=" * 78)
     print(f"backend: {cfg['selectedAgentBackend']}   "
-          f"slots: {cfg['unfinishedWorkItemCount']}/{cfg['maxConcurrentWorkItems']} work items, "
-          f"max {cfg['maxConcurrentAgentTurns']} concurrent agent turns")
+          f"open work items: {cfg['unfinishedWorkItemCount']}   "
+          f"concurrency: model {cfg['maxConcurrentAgentTurns']}, "
+          f"local machine {cfg['maxConcurrentWorkItems']}")
 
     for st in data["agentBackendStatuses"]:
         if st["kind"] != "READY":

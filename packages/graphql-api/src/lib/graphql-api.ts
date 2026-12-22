@@ -2578,15 +2578,6 @@ export const createGraphqlApi = <R>(
                   db.countUnfinishedWorkItems,
                   db.countBlockingUnfinishedForGlobalDefault,
                 ])
-                const lifecycle = yield* WorkItemLifecycle
-                yield* lifecycle.admitWaitingWorkItems.pipe(
-                  Effect.catch((error) =>
-                    Effect.logError(
-                      "Failed to admit waiters after config update",
-                      { error: String(error) },
-                    ),
-                  ),
-                )
                 return {
                   ...updated,
                   unfinishedWorkItemCount,

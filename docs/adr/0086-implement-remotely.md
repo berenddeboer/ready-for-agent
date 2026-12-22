@@ -26,12 +26,12 @@ concept has no remote terminal.
 
 ## Admission and concurrency
 
-Remote execution consumes no Worker Slot because the checkout and its
-processes run on separate compute. Even when every Worker Slot is occupied,
-the Harness can start remote work. This exception to [ADR 0022](0022-limit-concurrent-work-items.md)
-also covers retries, resumes, scheduled wakes and cleanup. Agent Turns
-still count towards the existing concurrency limit and participate in
-[Repository fair sharing](0065-fair-share-agent-turn-admission.md).
+Remote execution takes no local machine capacity because the checkout and its
+processes run on separate compute. Even when that limit is reached, the
+Harness can start remote work. This also covers retries, resumes, scheduled
+wakes and cleanup. Agent Turns still count towards model concurrency and are
+ordered with all other work, see
+[ADR 0087](0087-shared-model-and-local-machine-capacity-gate.md).
 
 ## Checkout and access
 

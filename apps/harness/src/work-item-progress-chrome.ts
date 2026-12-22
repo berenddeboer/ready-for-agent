@@ -71,8 +71,7 @@ export function statusBadgeClassNameForStatus(status: string): string {
         ? ui.statusTagComplete
         : status === "ABANDONED" || status === "CANCELLED"
           ? ui.statusTagGhost
-          : status === "WAITING_FOR_WORKER_SLOT" ||
-              status === "WAITING_FOR_BLOCKERS" ||
+          : status === "WAITING_FOR_BLOCKERS" ||
               status === "WAITING_FOR_CI_REPAIR" ||
               status === "WAITING_FOR_CI_TO_FINISH" ||
               status === "WAITING_FOR_GITHUB" ||

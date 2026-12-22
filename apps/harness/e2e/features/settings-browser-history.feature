@@ -66,6 +66,20 @@ Feature: Route Harness Settings through browser history
     And the browser location is the settings path
     And the max concurrent Agent Turns field shows the saved value not "9"
 
+  Scenario: Change both concurrency limits independently and reload them
+    Given the Harness has no configured Repositories
+    And the Harness has a configured default build model
+    When I open the home page
+    And I open Harness settings from the masthead
+    Then Settings explains model and local machine concurrency
+    When I set model concurrency to "6" and local machine concurrency to "4"
+    And I save Harness settings without changing values
+    And I refresh the page
+    And I open Harness settings from the masthead
+    Then model concurrency is "6" and local machine concurrency is "4"
+    When I set model concurrency to "2" and local machine concurrency to "5"
+    And I save Harness settings without changing values
+
   Scenario: Opening Settings from Repos keeps Repos mounted
     Given the Harness has a seeded Paused Repository
     And the Harness has a configured default build model

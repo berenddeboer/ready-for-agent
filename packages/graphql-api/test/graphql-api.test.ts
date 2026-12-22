@@ -194,12 +194,10 @@ const workItem = {
   state: "create_worktree",
   stateReadyAt: new Date("2026-07-14T08:00:00.000Z"),
   paused: false,
-  waitingSince: null,
   waitingForBlockers: false,
   waitingForCiRepair: false,
   mergeMode: "ordinary",
   autoMergeOverride: null,
-  holdsWorkerSlot: true,
   pauseBeforeStep: null,
   worktreePath: null,
   startingCommitOid: null,
@@ -475,7 +473,6 @@ const makeRuntime = (
     timingHistory: unused,
     continueAfterHumanPrOutcome: unused,
     stopForCompetingIssueClosingPullRequests: () => Effect.succeed(0),
-    admitWaitingWorkItems: Effect.succeed(0),
     releaseWaitingForBlockers: () => Effect.succeed(0),
     releaseWaitingForCiRepair: () => Effect.succeed(0),
     completeParkedAttentionWhenIssueNoLongerRelevant: () => Effect.succeed(0),
@@ -2786,7 +2783,6 @@ describe("GraphQL API", () => {
     const waiting = {
       ...workItem,
       state: "investigate_pr_status_checks",
-      holdsWorkerSlot: false,
       stepRuns: [
         {
           ...workItem.stepRuns[0],
@@ -7048,7 +7044,6 @@ describe("GraphQL API", () => {
       mergeMode: "ordinary" as const,
       autoMergeOverride: true,
       waitingForBlockers: true,
-      holdsWorkerSlot: false,
       stepRuns: [],
     } as WorkItemRecord
     await runtime.dispose()
@@ -8617,7 +8612,6 @@ describe("GraphQL API", () => {
       pullRequestNumber: 101,
       failureCode: null,
       failureMessage: reason,
-      holdsWorkerSlot: true,
       stepRuns: [
         { ...baseRun, step: "create_worktree", status: "succeeded" },
         {
@@ -8683,7 +8677,6 @@ describe("GraphQL API", () => {
       pullRequestNumber: 101,
       failureCode: null,
       failureMessage: reason,
-      holdsWorkerSlot: false,
       stepRuns: [
         { ...baseRun, step: "create_worktree", status: "succeeded" },
         {
@@ -8762,7 +8755,6 @@ describe("GraphQL API", () => {
       pullRequestNumber: 101,
       failureCode: null,
       failureMessage: reason,
-      holdsWorkerSlot: false,
       stepRuns: [
         { ...baseRun, step: "create_worktree", status: "succeeded" },
         {
@@ -9528,7 +9520,6 @@ describe("GraphQL API", () => {
       id: "wi-paused-retryable-needs-human",
       state: "needs_human",
       paused: true,
-      holdsWorkerSlot: false,
       failureCode: "needs_human",
       failureMessage: "Human must review findings",
       stepRuns: [
@@ -10639,7 +10630,6 @@ describe("GraphQL API", () => {
       mergeMode: "always" as const,
       issueNumber: 44,
       waitingForBlockers: true,
-      holdsWorkerSlot: false,
       stepRuns: [],
     }
     await runtime.dispose()
@@ -10742,8 +10732,6 @@ describe("GraphQL API", () => {
     const held = {
       ...workItem,
       waitingForBlockers: true,
-      holdsWorkerSlot: false,
-      waitingSince: null,
       stepRuns: [],
     } as WorkItemRecord
     await runtime.dispose()
@@ -11072,10 +11060,8 @@ describe("GraphQL API", () => {
         issueNumber,
         issueTitle: `Issue ${String(issueNumber)}`,
         state,
-        holdsWorkerSlot: false,
         waitingForBlockers: false,
         waitingForCiRepair: false,
-        waitingSince: null,
         stepRuns: [],
       }) as WorkItemRecord
 
@@ -11172,10 +11158,8 @@ describe("GraphQL API", () => {
       issueNumber: 14,
       issueTitle: stillReady.title,
       state: "complete",
-      holdsWorkerSlot: false,
       waitingForBlockers: false,
       waitingForCiRepair: false,
-      waitingSince: null,
       stepRuns: [],
     } as WorkItemRecord
 
@@ -11530,10 +11514,8 @@ describe("GraphQL API", () => {
         url: shipped.url,
       },
       state: "complete",
-      holdsWorkerSlot: false,
       waitingForBlockers: false,
       waitingForCiRepair: false,
-      waitingSince: null,
       stepRuns: [],
     } as WorkItemRecord
     const implementCalls: number[] = []
@@ -11627,7 +11609,6 @@ describe("GraphQL API", () => {
       issueTitle: actionable.title,
       waitingForBlockers: false,
       waitingForCiRepair: false,
-      holdsWorkerSlot: true,
     } as WorkItemRecord
     const createdQueue = {
       ...workItem,
@@ -11635,8 +11616,6 @@ describe("GraphQL API", () => {
       issueNumber: 5,
       issueTitle: blocked.title,
       waitingForBlockers: true,
-      holdsWorkerSlot: false,
-      waitingSince: null,
       stepRuns: [],
     } as WorkItemRecord
 
@@ -12153,8 +12132,6 @@ describe("GraphQL API", () => {
     const held = {
       ...workItem,
       waitingForBlockers: true,
-      holdsWorkerSlot: false,
-      waitingSince: null,
       stepRuns: [],
     } as WorkItemRecord
     await runtime.dispose()
@@ -12207,7 +12184,6 @@ describe("GraphQL API", () => {
       id: makeWorkItemId(),
       state: "needs_human",
       paused: true,
-      waitingSince: new Date("2026-07-14T08:05:00.000Z"),
       waitingForBlockers: true,
       stepRuns: [],
     } as WorkItemRecord
@@ -12222,14 +12198,6 @@ describe("GraphQL API", () => {
       ...workItem,
       id: makeWorkItemId(),
       waitingForBlockers: true,
-      waitingSince: new Date("2026-07-14T08:05:00.000Z"),
-      paused: true,
-      stepRuns: [],
-    } as WorkItemRecord
-    const waitingForWorkerSlot = {
-      ...workItem,
-      id: makeWorkItemId(),
-      waitingSince: new Date("2026-07-14T08:05:00.000Z"),
       paused: true,
       stepRuns: [],
     } as WorkItemRecord
@@ -12253,7 +12221,6 @@ describe("GraphQL API", () => {
       id: makeWorkItemId(),
       state: "complete",
       paused: true,
-      waitingSince: new Date("2026-07-14T08:05:00.000Z"),
       waitingForBlockers: true,
       stepRuns: [],
     } as WorkItemRecord
@@ -12261,7 +12228,6 @@ describe("GraphQL API", () => {
       needsHuman,
       paused,
       waitingForBlockers,
-      waitingForWorkerSlot,
       retryable,
       complete,
     ]
@@ -12274,14 +12240,7 @@ describe("GraphQL API", () => {
             canRetry: workItemCanRetry(candidate),
           })._tag,
       ),
-    ).toEqual([
-      "match",
-      "match",
-      "match",
-      "match",
-      "match",
-      "work_item_finished",
-    ])
+    ).toEqual(["match", "match", "match", "match", "work_item_finished"])
 
     await runtime.dispose()
     runtime = makeRuntime(
@@ -12329,12 +12288,6 @@ describe("GraphQL API", () => {
             isTerminal: false,
           },
           {
-            id: waitingForWorkerSlot.id,
-            status: "WAITING_FOR_WORKER_SLOT",
-            canRetry: false,
-            isTerminal: false,
-          },
-          {
             id: retryable.id,
             status: "FAILED",
             canRetry: true,
@@ -12356,8 +12309,6 @@ describe("GraphQL API", () => {
       ...workItem,
       state: "abandoned",
       waitingForBlockers: true,
-      holdsWorkerSlot: false,
-      waitingSince: null,
       failureMessage: null,
       stepRuns: [],
     } as WorkItemRecord
@@ -12830,63 +12781,6 @@ describe("GraphQL API", () => {
                 id: needsHuman.id,
                 state: "REVIEW",
                 status: "QUEUED",
-              },
-            },
-          ],
-        },
-      },
-    })
-  })
-
-  test("retryWorkItems treats Worker Slot exhaustion as a successful Retry", async () => {
-    const waiting = {
-      ...workItem,
-      waitingSince: new Date("2026-07-14T08:05:00.000Z"),
-      holdsWorkerSlot: false,
-      stepRuns: [
-        {
-          ...workItem.stepRuns[0]!,
-          status: "failed",
-          finishedAt: new Date("2026-07-14T08:04:00.000Z"),
-        },
-      ],
-    } as WorkItemRecord
-    await runtime.dispose()
-    runtime = makeRuntime(
-      {},
-      {},
-      {},
-      {
-        listWorkItemsForIssue: () => Effect.succeed([waiting]),
-        retry: () => Effect.succeed(waiting),
-      },
-    )
-
-    const response = await createGraphqlApi(runtime).fetch(
-      graphqlRequest({
-        query: `mutation RetryIssue($repositoryId: ID!) {
-          retryWorkItems(repositoryId: $repositoryId, selector: { nativeId: "42" }) {
-            results {
-              __typename
-              ... on RetryWorkItemsRetried {
-                workItem { id status }
-              }
-            }
-          }
-        }`,
-        variables: { repositoryId: repository.id },
-      }),
-    )
-
-    expect(await response.json()).toEqual({
-      data: {
-        retryWorkItems: {
-          results: [
-            {
-              __typename: "RetryWorkItemsRetried",
-              workItem: {
-                id: waiting.id,
-                status: "WAITING_FOR_WORKER_SLOT",
               },
             },
           ],
@@ -15172,7 +15066,6 @@ describe("GraphQL API", () => {
       issueNumber: 10,
       state: "create_worktree" as const,
       waitingForBlockers: true,
-      holdsWorkerSlot: false,
       createdAt: new Date(now - 5_000),
       stateReadyAt: new Date(now - 5_000),
       stepRuns: [],

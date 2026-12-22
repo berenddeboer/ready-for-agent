@@ -11,6 +11,7 @@ import {
   forgeDisplayName,
   resolveAgentTurnForgeAuth,
 } from "./agent-turn-forge-auth.js"
+import { asAgentDecision } from "./capacity-gate.js"
 import type { LifecycleStepContext } from "./lifecycle-steps.js"
 import { DEFAULT_LIFECYCLE_MAX_DURATIONS } from "./types.js"
 import { unwrapSentinelArgument } from "./unwrap-sentinel-argument.js"
@@ -190,6 +191,7 @@ export const resolvePrMergeConflict = (context: LifecycleStepContext) =>
           timeout,
         })
         .pipe(
+          asAgentDecision,
           Effect.mapError(
             (cause) =>
               new ResolvePrMergeConflictOpenCodeError({

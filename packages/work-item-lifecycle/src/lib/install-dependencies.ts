@@ -1,5 +1,6 @@
 import { Effect, FileSystem, Stream } from "effect"
 import { AgentBackend, agentBackendLabel } from "@ready-for-agent/agent-backend"
+import { LOCAL_WORK, withCapacity } from "./capacity-gate.js"
 import { spawnCheckoutCommand } from "./checkout-execution.js"
 import {
   type InstallCommand,
@@ -187,7 +188,10 @@ export const installDependencies = (context: LifecycleStepContext) =>
       return
     }
 
-    yield* runInstallCommand(worktreePath, plan.install).pipe(
+    yield* withCapacity(
+      LOCAL_WORK,
+      runInstallCommand(worktreePath, plan.install),
+    ).pipe(
       Effect.catchTag("InstallCommandError", (error) =>
         runOpencodeFallback(
           context,

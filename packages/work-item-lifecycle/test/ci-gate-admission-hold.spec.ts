@@ -161,32 +161,6 @@ const seedActionableIssue = Effect.gen(function* () {
   return { repository, issue }
 })
 
-const setMaxWorkItems = (maxConcurrentWorkItems: number) =>
-  Effect.gen(function* () {
-    const db = yield* DbService
-    const config = yield* db.getConfig
-    yield* db.updateConfig({
-      selectedAgentBackend: "opencode",
-      defaultModel: config.defaultModel ?? "opencode/deepseek-v4-flash-free",
-      defaultThinkingLevel: config.defaultThinkingLevel ?? "low",
-      reviewModel: config.reviewModel,
-      reviewThinkingLevel: config.reviewThinkingLevel,
-      maxConcurrentAgentTurns: config.maxConcurrentAgentTurns,
-      maxConcurrentWorkItems,
-    })
-  })
-
-const seedSiblingIssue = (repositoryId: string, issueNumber: number) =>
-  Effect.gen(function* () {
-    const db = yield* DbService
-    return yield* db.storeIssue({
-      repositoryId,
-      issueNumber,
-      ...sampleIssueFields,
-      url: `https://github.com/acme/widgets/issues/${issueNumber}`,
-    })
-  })
-
 const closeCiGate = (repositoryId: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
@@ -236,23 +210,19 @@ const claimAndRunPending = Effect.gen(function* () {
 const expectPreAdmissionHold = (workItem: {
   readonly state: string
   readonly waitingForCiRepair: boolean
-  readonly holdsWorkerSlot: boolean
-  readonly waitingSince: Date | null
   readonly waitingForBlockers: boolean
   readonly paused: boolean
   readonly stepRuns: readonly unknown[]
 }) => {
   expect(workItem.state).toBe("create_worktree")
   expect(workItem.waitingForCiRepair).toBe(true)
-  expect(workItem.holdsWorkerSlot).toBe(false)
-  expect(workItem.waitingSince).toBeNull()
   expect(workItem.waitingForBlockers).toBe(false)
   expect(workItem.paused).toBe(false)
   expect(workItem.stepRuns).toHaveLength(0)
 }
 
 describe("Waiting for CI Repair pre-admission hold", () => {
-  it("holds Implement Now without a Worker Slot or Step Run", () =>
+  it("holds Implement Now without a Step Run", () =>
     runWithSteps(
       successfulSteps,
       Effect.gen(function* () {
@@ -297,7 +267,6 @@ describe("Waiting for CI Repair pre-admission hold", () => {
           issue.nativeId,
         )
         expect(created.waitingForCiRepair).toBe(false)
-        expect(created.holdsWorkerSlot).toBe(true)
         expect(created.stepRuns.length).toBeGreaterThan(0)
       }),
     ))
@@ -399,7 +368,6 @@ describe("Waiting for CI Repair pre-admission hold", () => {
         expect(actionable.executionProfile).toBeNull()
         expect(blocked.waitingForBlockers).toBe(true)
         expect(blocked.waitingForCiRepair).toBe(false)
-        expect(blocked.holdsWorkerSlot).toBe(false)
         expect(blocked.stepRuns).toHaveLength(0)
         expect(blocked.mergeMode).toBe("always")
       }),
@@ -435,7 +403,6 @@ describe("Waiting for CI Repair pre-admission hold", () => {
         const held = yield* lifecycle.queue(repository.id, issue.nativeId)
         expect(held.waitingForBlockers).toBe(true)
         expect(held.waitingForCiRepair).toBe(false)
-        expect(held.holdsWorkerSlot).toBe(false)
         expect(held.stepRuns).toHaveLength(0)
 
         yield* db.storeIssue({
@@ -490,8 +457,6 @@ describe("Waiting for CI Repair pre-admission hold", () => {
         yield* closeCiGate(repository.id)
         const retried = yield* lifecycle.retry(created.id)
         expect(retried.waitingForCiRepair).toBe(true)
-        expect(retried.holdsWorkerSlot).toBe(false)
-        expect(retried.waitingSince).toBeNull()
         expect(retried.state).toBe("create_worktree")
         expect(retried.stepRuns.some((run) => run.status === "queued")).toBe(
           false,
@@ -537,8 +502,6 @@ describe("Waiting for CI Repair pre-admission hold", () => {
         const resumed = yield* lifecycle.start(created.id)
         expect(resumed.paused).toBe(false)
         expect(resumed.waitingForCiRepair).toBe(true)
-        expect(resumed.holdsWorkerSlot).toBe(false)
-        expect(resumed.waitingSince).toBeNull()
         expect(resumed.stepRuns.some((run) => run.status === "queued")).toBe(
           false,
         )
@@ -563,7 +526,6 @@ describe("Waiting for CI Repair pre-admission hold", () => {
           issue.nativeId,
         )
         expect(created.waitingForCiRepair).toBe(false)
-        expect(created.holdsWorkerSlot).toBe(true)
         expect(created.pauseBeforeStep).toBe("commit")
         expect(created.stepRuns).toHaveLength(1)
 
@@ -582,7 +544,6 @@ describe("Waiting for CI Repair pre-admission hold", () => {
             expect(result.workItem.waitingForCiRepair).toBe(false)
             if (expectedNext === "commit") {
               expect(result.workItem.paused).toBe(true)
-              expect(result.workItem.holdsWorkerSlot).toBe(false)
             }
           }
         }
@@ -591,8 +552,6 @@ describe("Waiting for CI Repair pre-admission hold", () => {
         expect(started.state).toBe("commit")
         expect(started.paused).toBe(false)
         expect(started.waitingForCiRepair).toBe(true)
-        expect(started.holdsWorkerSlot).toBe(false)
-        expect(started.waitingSince).toBeNull()
         expect(
           started.stepRuns.some(
             (run) => run.step === "commit" && run.status === "queued",
@@ -626,148 +585,7 @@ describe("Waiting for CI Repair pre-admission hold", () => {
         const afterWake = yield* lifecycle.getWorkItem(created.id)
         expect(afterWake.paused).toBe(true)
         expect(afterWake.waitingForCiRepair).toBe(false)
-        expect(afterWake.holdsWorkerSlot).toBe(false)
         expect(afterWake.stepRuns).toHaveLength(0)
-      }),
-    ))
-
-  it("rejoins ordinary FIFO Worker Slot admission without priority", () =>
-    runWithSteps(
-      successfulSteps,
-      Effect.gen(function* () {
-        const lifecycle = yield* WorkItemLifecycle
-        const { repository, issue } = yield* seedActionableIssue
-        yield* setMaxWorkItems(1)
-        const occupying = yield* lifecycle.implementNow(
-          repository.id,
-          issue.nativeId,
-        )
-        expect(occupying.holdsWorkerSlot).toBe(true)
-
-        const waiterIssue = yield* seedSiblingIssue(repository.id, 43)
-        const waiter = yield* lifecycle.implementNow(
-          repository.id,
-          waiterIssue.nativeId,
-        )
-        expect(waiter.holdsWorkerSlot).toBe(false)
-        expect(waiter.waitingSince).not.toBeNull()
-
-        yield* closeCiGate(repository.id)
-        const heldIssue = yield* seedSiblingIssue(repository.id, 44)
-        const held = yield* lifecycle.implementNow(
-          repository.id,
-          heldIssue.nativeId,
-        )
-        expectPreAdmissionHold(held)
-
-        yield* setMaxWorkItems(2)
-        yield* openCiGate(repository.id)
-        expect(yield* lifecycle.releaseWaitingForCiRepair(repository.id)).toBe(
-          1,
-        )
-
-        const admittedWaiter = yield* lifecycle.getWorkItem(waiter.id)
-        const recovered = yield* lifecycle.getWorkItem(held.id)
-        expect(admittedWaiter.holdsWorkerSlot).toBe(true)
-        expect(admittedWaiter.waitingSince).toBeNull()
-        expect(admittedWaiter.waitingForCiRepair).toBe(false)
-        expect(recovered.waitingForCiRepair).toBe(false)
-        expect(recovered.holdsWorkerSlot).toBe(false)
-        expect(recovered.waitingSince).not.toBeNull()
-        expect(recovered.stepRuns).toHaveLength(0)
-      }),
-    ))
-
-  it("converts Worker Slot waiters to Waiting for CI Repair without hanging when a slot is free", () =>
-    runWithSteps(
-      successfulSteps,
-      Effect.gen(function* () {
-        const lifecycle = yield* WorkItemLifecycle
-        const { repository, issue } = yield* seedActionableIssue
-        yield* setMaxWorkItems(1)
-        const occupying = yield* lifecycle.implementNow(
-          repository.id,
-          issue.nativeId,
-        )
-        expect(occupying.holdsWorkerSlot).toBe(true)
-
-        const waiterIssue = yield* seedSiblingIssue(repository.id, 43)
-        const waiter = yield* lifecycle.implementNow(
-          repository.id,
-          waiterIssue.nativeId,
-        )
-        expect(waiter.waitingSince).not.toBeNull()
-
-        yield* closeCiGate(repository.id)
-        yield* setMaxWorkItems(2)
-        expect(yield* lifecycle.admitWaitingWorkItems).toBe(0)
-
-        const heldWaiter = yield* lifecycle.getWorkItem(waiter.id)
-        expect(heldWaiter.waitingForCiRepair).toBe(true)
-        expect(heldWaiter.holdsWorkerSlot).toBe(false)
-        expect(heldWaiter.waitingSince).toBeNull()
-        expect(heldWaiter.stepRuns).toHaveLength(0)
-        const stillOccupying = yield* lifecycle.getWorkItem(occupying.id)
-        expect(stillOccupying.holdsWorkerSlot).toBe(true)
-        expect(stillOccupying.waitingForCiRepair).toBe(false)
-      }),
-    ))
-
-  it("admits an Open-gate waiter after converting Closed-gate waiters in the same pass", () =>
-    runWithSteps(
-      successfulSteps,
-      Effect.gen(function* () {
-        const lifecycle = yield* WorkItemLifecycle
-        const db = yield* DbService
-        yield* seedHarnessBuildModel
-        yield* setMaxWorkItems(1)
-        const closedRepo = yield* db.addRepository({
-          ...sampleRepository,
-          localPath: "/repos/acme/closed.git",
-          projectPath: "acme/closed",
-        })
-        const openRepo = yield* db.addRepository({
-          ...sampleRepository,
-          localPath: "/repos/acme/open.git",
-          projectPath: "acme/open",
-        })
-        yield* db.storeIssue({
-          repositoryId: closedRepo.id,
-          issueNumber: 42,
-          ...sampleIssueFields,
-          url: "https://github.com/acme/closed/issues/42",
-        })
-        yield* db.storeIssue({
-          repositoryId: closedRepo.id,
-          issueNumber: 43,
-          ...sampleIssueFields,
-          url: "https://github.com/acme/closed/issues/43",
-        })
-        yield* db.storeIssue({
-          repositoryId: openRepo.id,
-          issueNumber: 42,
-          ...sampleIssueFields,
-          url: "https://github.com/acme/open/issues/42",
-        })
-
-        const occupying = yield* lifecycle.implementNow(closedRepo.id, "42")
-        expect(occupying.holdsWorkerSlot).toBe(true)
-        const closedWaiter = yield* lifecycle.implementNow(closedRepo.id, "43")
-        expect(closedWaiter.waitingSince).not.toBeNull()
-        const openWaiter = yield* lifecycle.implementNow(openRepo.id, "42")
-        expect(openWaiter.waitingSince).not.toBeNull()
-
-        yield* closeCiGate(closedRepo.id)
-        yield* setMaxWorkItems(2)
-        expect(yield* lifecycle.admitWaitingWorkItems).toBe(1)
-
-        const heldClosed = yield* lifecycle.getWorkItem(closedWaiter.id)
-        expect(heldClosed.waitingForCiRepair).toBe(true)
-        expect(heldClosed.holdsWorkerSlot).toBe(false)
-        const admittedOpen = yield* lifecycle.getWorkItem(openWaiter.id)
-        expect(admittedOpen.waitingForCiRepair).toBe(false)
-        expect(admittedOpen.holdsWorkerSlot).toBe(true)
-        expect(admittedOpen.waitingSince).toBeNull()
       }),
     ))
 
@@ -787,9 +605,7 @@ describe("Waiting for CI Repair pre-admission hold", () => {
            SET state = 'needs_human',
                pull_request_number = 88,
                failure_code = 'needs_human',
-               failure_message = 'Human merge required',
-               holds_worker_slot = 0,
-               waiting_since = NULL
+               failure_message = 'Human merge required'
            WHERE id = ?`,
           [created.id],
         )
@@ -798,44 +614,6 @@ describe("Waiting for CI Repair pre-admission hold", () => {
         const abandoned = yield* lifecycle.abandon(created.id)
         expect(abandoned.state).toBe("abandoned")
         expect(abandoned.waitingForCiRepair).toBe(false)
-        expect(abandoned.holdsWorkerSlot).toBe(false)
-      }),
-    ))
-
-  it("admits recovered holds in creation order under the live Worker Slot cap", () =>
-    runWithSteps(
-      successfulSteps,
-      Effect.gen(function* () {
-        const lifecycle = yield* WorkItemLifecycle
-        const { repository, issue } = yield* seedActionableIssue
-        yield* closeCiGate(repository.id)
-        const first = yield* lifecycle.implementNow(
-          repository.id,
-          issue.nativeId,
-        )
-        const secondIssue = yield* seedSiblingIssue(repository.id, 43)
-        const second = yield* lifecycle.implementNow(
-          repository.id,
-          secondIssue.nativeId,
-        )
-        expectPreAdmissionHold(first)
-        expectPreAdmissionHold(second)
-
-        yield* setMaxWorkItems(1)
-        yield* openCiGate(repository.id)
-        expect(yield* lifecycle.releaseWaitingForCiRepair(repository.id)).toBe(
-          2,
-        )
-
-        const recoveredFirst = yield* lifecycle.getWorkItem(first.id)
-        const recoveredSecond = yield* lifecycle.getWorkItem(second.id)
-        expect(recoveredFirst.holdsWorkerSlot).toBe(true)
-        expect(recoveredFirst.waitingForCiRepair).toBe(false)
-        expect(recoveredFirst.stepRuns).toHaveLength(1)
-        expect(recoveredSecond.holdsWorkerSlot).toBe(false)
-        expect(recoveredSecond.waitingForCiRepair).toBe(false)
-        expect(recoveredSecond.waitingSince).not.toBeNull()
-        expect(recoveredSecond.stepRuns).toHaveLength(0)
       }),
     ))
 
@@ -888,7 +666,6 @@ describe("Waiting for CI Repair pre-admission hold", () => {
             ).toBe(1)
             const woken = yield* lifecycle.getWorkItem(first.workItemId)
             expect(woken.waitingForCiRepair).toBe(false)
-            expect(woken.holdsWorkerSlot).toBe(true)
             expect(woken.executionProfile).toEqual(reloaded.executionProfile)
             expect(woken.autoMergeOverride).toBe(true)
             return woken.state
@@ -911,7 +688,6 @@ describe("Waiting for CI Repair pre-admission hold", () => {
           issue.nativeId,
         )
         expect(created.waitingForCiRepair).toBe(false)
-        expect(created.holdsWorkerSlot).toBe(true)
         expect(created.stepRuns).toHaveLength(1)
       }),
     ))

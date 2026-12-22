@@ -273,12 +273,12 @@ const seedWorkItem = (dbPath: string, sessionId: string): void => {
     INSERT INTO work_item (
       id, repository_id, issue_number, issue_tracker, issue_native_id,
       issue_display_id, issue_url, issue_title, agent_backend,
-      state, state_ready_at, paused, holds_worker_slot, session_id,
+      state, state_ready_at, paused, session_id,
       created_at, updated_at
     ) VALUES (
       '${WORK_ITEM_ID}', '${REPOSITORY_ID}', 901, 'github', '901', '901',
       'https://example.invalid/issues/901', 'OpenCode handoff fixture', 'opencode',
-      'implement', ${now}, 0, 0, '${sessionId}', ${now}, ${now}
+      'implement', ${now}, 0, '${sessionId}', ${now}, ${now}
     );
   `)
   db.close()

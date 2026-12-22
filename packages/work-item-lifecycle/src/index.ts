@@ -1,9 +1,9 @@
 export * from "./lib/active-agent-backend-test.js"
 export * from "./lib/agent-turn-forge-auth.js"
-export * from "./lib/agent-turn-limiter.js"
 export * from "./lib/assess-changes.js"
 export * from "./lib/assess-changes-errors.js"
 export * from "./lib/azure-devops-service-test.js"
+export * from "./lib/capacity-gate.js"
 export * from "./lib/catalog-selection.js"
 export {
   CheckoutExecution,
