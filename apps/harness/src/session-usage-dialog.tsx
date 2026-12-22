@@ -160,7 +160,8 @@ export function SessionUsageDialog({
     agentTurnTailSupported: currentSession?.agentTurnTailSupported,
   })
   const showOpenInOpenCode = openAction.kind === "open-in-opencode"
-  const showTailAction = openAction.kind === "tail"
+  // Remote Control replaces the tail when this Claude session can be opened.
+  const showTailAction = openAction.kind === "tail" && !claudeUrl
   const tail = useQuery({
     ...agentTurnTailQuery(workItemId ?? ""),
     enabled: enabled && showTailAction && tailOpen,

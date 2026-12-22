@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client"
 import { expect, test, vi } from "vitest"
 import { SessionUsageDialog } from "../src/session-usage-dialog.js"
 
-test("Claude offers its live session alongside the tail and drops the link on disconnect", async () => {
+test("Claude replaces the tail with its live session and restores it on disconnect", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -29,11 +29,27 @@ test("Claude offers its live session alongside the tail and drops the link on di
         return Response.json({
           data: { claudeSessionUrl: connected ? url : null },
         })
+      if (String(init?.body).includes("AgentTurnTailTool"))
+        return Response.json({
+          data: {
+            agentTurnTail: {
+              availability: "AVAILABLE",
+              backend: session.backend,
+              jumpHint: true,
+              items: [],
+            },
+          },
+        })
       usageReads++
       return Response.json({ data: { session } })
     },
   )
   const link = () => node.querySelector("a")
+  const actions = () =>
+    [
+      ...(node.querySelector("table")?.parentElement?.nextElementSibling
+        ?.children ?? []),
+    ].map((action) => action.textContent)
   try {
     root.render(
       <QueryClientProvider client={client}>
@@ -45,19 +61,26 @@ test("Claude offers its live session alongside the tail and drops the link on di
         />
       </QueryClientProvider>,
     )
-    await vi.waitFor(() => expect(node.textContent).toContain("Show tail"))
+    await vi.waitFor(() => expect(actions()).toEqual(["Show tail", "Close"]))
     expect(link()).toBeNull()
+    node.querySelector("button")?.click()
+    await vi.waitFor(() =>
+      expect(node.textContent).toContain("No recent activity"),
+    )
     connected = true
     await vi.advanceTimersByTimeAsync(5000)
-    await vi.waitFor(() => expect(link()?.textContent).toBe("Open in Claude"))
+    await vi.waitFor(() =>
+      expect(actions()).toEqual(["Open in Claude", "Close"]),
+    )
+    expect(node.textContent).not.toContain("No recent activity")
     expect(link()?.href).toBe(url)
     expect(link()?.target).toBe("_blank")
     expect(link()?.rel).toContain("noopener")
-    expect(node.textContent).toContain("Show tail")
     connected = false
     await vi.advanceTimersByTimeAsync(5000)
-    await vi.waitFor(() => expect(link()).toBeNull())
-    expect(node.textContent).toContain("Show tail")
+    await vi.waitFor(() => expect(actions()).toEqual(["Refresh", "Close"]))
+    expect(node.textContent).toContain("No recent activity")
+    expect(link()).toBeNull()
     expect(usageReads).toBe(1)
   } finally {
     root.unmount()
