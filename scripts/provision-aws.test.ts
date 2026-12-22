@@ -198,6 +198,7 @@ test("refuses the wrong account before provisioning", () => {
   const result = run({}, ["--account", "999999999999"])
   expect(result.status).toBe(1)
   expect(result.stderr).toContain("no changes")
+  expect(result.stderr).not.toContain("Failed step:")
   expect(result.stderr).not.toContain("stack events")
   expect(result.calls).toContain("sts get-caller-identity")
   expect(result.calls.trim().split("\n")).toHaveLength(1)
@@ -208,7 +209,7 @@ test("reports an upload denial without deploying an image", () => {
   expect(result.status).toBe(1)
   expect(result.stdout).toBe("")
   expect(result.stderr).toContain("put-object failed (AccessDeniedException)")
-  expect(result.stderr).toContain("Uploading worker package")
+  expect(result.stderr).toContain("Failed step: Uploading worker package")
   expect(result.stderr).not.toContain("stack events")
   expect(result.stderr).toContain("administrative profile")
   expect(read("changes")).toBe(`${supportName}\n`)
@@ -224,7 +225,9 @@ test.each(["cloudformation:CreateChangeSet", "cloudformation:TagResource"])(
     expect(denied.status).toBe(1)
     expect(denied.stdout).toBe("")
     expect(denied.stderr).toContain("AccessDenied")
-    expect(denied.stderr).toContain(`Deploying support stack ${supportName}`)
+    expect(denied.stderr).toContain(
+      `Failed step: Deploying support stack ${supportName}`,
+    )
     expect(denied.stderr).toContain(permission)
     expect(denied.stderr).not.toContain("arn:aws:")
     expect(denied.calls).not.toContain("put-object")
@@ -268,7 +271,9 @@ test("a failed image create requires cleanup before a successful retry", () => {
   const failed = run({ FAIL_STACK: imageName })
   expect(failed.status).toBe(1)
   expect(failed.stdout).toBe("")
-  expect(failed.stderr).toContain(`Deploying image stack ${imageName}`)
+  expect(failed.stderr).toContain(
+    `Failed step: Deploying image stack ${imageName}`,
+  )
   expect(failed.stderr).toContain("stack events")
   expect(failed.stderr).toContain("/ready-for-agent/microvm-build")
   expect(failed.stderr).toContain("cleanup")

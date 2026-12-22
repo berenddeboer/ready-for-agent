@@ -103,8 +103,9 @@ action named in the error. If AWS rejects `CreateChangeSet` before creating
 a change set, there are no CloudFormation events for that attempt. Check the
 change-set and tagging permissions above, then retry setup.
 
-The last progress line identifies the setup step. If the worker upload
-failed, check `s3:PutObject` on the reported key and the bucket owner.
+After account verification, `Failed step:` identifies where setup stopped.
+For a failed upload, check `s3:PutObject` on the reported key and the bucket
+owner.
 For a stack failure, use the profile, region and stack name printed by setup:
 
 ```sh

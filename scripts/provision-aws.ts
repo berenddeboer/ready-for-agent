@@ -120,8 +120,9 @@ async function setup(
   architecture: string,
   memoryMiB: number,
   dir: string,
+  progress: (step: string) => void,
 ) {
-  process.stderr.write(`Deploying support stack ${supportStack}\n`)
+  progress(`Deploying support stack ${supportStack}`)
   const support = deploy(
     aws,
     supportStack,
@@ -133,16 +134,16 @@ async function setup(
   const buildRoleArn = support.output("BuildRoleArn")
   const logGroup = support.output("LogGroup")
   const baseImageArn = `arn:aws:lambda:${region}:aws:microvm-image:al2023-1`
-  process.stderr.write(`Selecting a base image for ${architecture}\n`)
+  progress(`Selecting a base image for ${architecture}`)
   const baseImageVersion = managedVersion(aws, baseImageArn, architecture)
 
-  process.stderr.write("Packaging the Machine worker\n")
+  progress("Packaging the Machine worker")
   const zip = await (await workerArchive()).bytes()
   const key = `worker/${Bun.SHA256.hash(zip, "hex")}.zip`
   const artifact = `s3://${bucket}/${key}`
   const file = join(dir, "worker.zip")
   await Bun.write(file, zip)
-  process.stderr.write(`Uploading worker package to ${artifact}\n`)
+  progress(`Uploading worker package to ${artifact}`)
   aws(
     "s3api",
     "put-object",
@@ -157,9 +158,7 @@ async function setup(
   )
 
   const imageStack = `ready-for-agent-${architecture.toLowerCase().replace("_", "-")}-${memoryMiB}`
-  process.stderr.write(
-    `Deploying image stack ${imageStack}; build logs ${logGroup}\n`,
-  )
+  progress(`Deploying image stack ${imageStack}; build logs ${logGroup}`)
   const image = deploy(
     aws,
     imageStack,
@@ -236,24 +235,28 @@ async function main() {
     const actual = text(aws("sts", "get-caller-identity").Account, "Account")
     if (actual !== account)
       throw new Error(`Profile belongs to account ${actual}; no changes made.`)
-    try {
-      const result = await setup(
-        aws,
-        account,
-        region,
-        architecture,
-        memoryMiB,
-        dir,
-      )
-      process.stdout.write(
-        `${JSON.stringify({ account, region, profile, ...result }, null, 2)}\n`,
-      )
-    } catch (error) {
+    let currentStep = "AWS setup"
+    const progress = (step: string) => {
+      currentStep = step
+      process.stderr.write(`${step}\n`)
+    }
+    const result = await setup(
+      aws,
+      account,
+      region,
+      architecture,
+      memoryMiB,
+      dir,
+      progress,
+    ).catch((error: unknown) => {
       process.stderr.write(
-        "See docs/aws-microvm.md for permissions, retries and cleanup.\n",
+        `Failed step: ${currentStep}\nSee docs/aws-microvm.md for permissions, retries and cleanup.\n`,
       )
       throw error
-    }
+    })
+    process.stdout.write(
+      `${JSON.stringify({ account, region, profile, ...result }, null, 2)}\n`,
+    )
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
