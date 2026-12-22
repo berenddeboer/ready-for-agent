@@ -158,6 +158,11 @@ type Query {
   """
   session(workItemId: ID!): Session
   """
+  Live Claude Remote Control link, only while the Work Item still owns
+  the requested Session. Checking the link does not read transcripts.
+  """
+  claudeSessionUrl(workItemId: ID!, sessionId: String!): String
+  """
   Agent Turn Tail for a Work Item. Separate from session() so token usage
   stays cheap. Returns null when the Work Item does not exist.
   """

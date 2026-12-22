@@ -22,7 +22,11 @@ import {
   isSelectableAgentBackendId,
   resolveActiveRegistration,
 } from "@ready-for-agent/agent-backend"
-import { Claude, ClaudeSessionTelemetryLive } from "@ready-for-agent/claude"
+import {
+  Claude,
+  ClaudeRemoteControl,
+  ClaudeSessionTelemetryLive,
+} from "@ready-for-agent/claude"
 import { Codex, CodexSessionTelemetryLive } from "@ready-for-agent/codex"
 import { DatabaseLive } from "@ready-for-agent/db"
 import { DbService, DbServiceLive } from "@ready-for-agent/db-service"
@@ -56,6 +60,7 @@ import { SqliteQueueServiceLive } from "@ready-for-agent/sqlite-queue-service"
 import {
   type CheckoutExecutionShape,
   SharedCapacityGateLive,
+  localCheckoutExecution,
   makeLifecycleStepsLive,
   makeWorkItemLifecycleLive,
 } from "@ready-for-agent/work-item-lifecycle"
@@ -171,6 +176,7 @@ const makeResolveRuntime = (
   platformLayer: Layer.Layer<PlatformServices>,
   sidecarUrl: string | undefined,
   openCode: OpenCodeRuntimeConnection,
+  claudeRemote: ClaudeRemoteControl,
 ): ResolveAgentBackendRuntime => {
   const backendLayers = (backendId: AgentBackendId) => {
     if (backendId === AGENT_BACKEND_IDS.grok) {
@@ -187,7 +193,9 @@ const makeResolveRuntime = (
     }
     if (backendId === AGENT_BACKEND_IDS.claude) {
       return Layer.mergeAll(
-        Claude.layer().pipe(Layer.provide(platformLayer)),
+        Claude.layer({ remoteControl: claudeRemote }).pipe(
+          Layer.provide(platformLayer),
+        ),
         ClaudeSessionTelemetryLive(),
       )
     }
@@ -369,10 +377,12 @@ export const createApplication = async (
             : { headers: explicitOpenCodeHeaders }),
         }
       : selectedOpenCodeConnection
+  const claudeRemote = new ClaudeRemoteControl()
   const resolveRuntime = makeResolveRuntime(
     platformLayer,
     sidecarUrl,
     openCodeConnection,
+    claudeRemote,
   )
   const selectSessionHandoffServer = async () => {
     if (openCodeConnection.kind === "dedicated") {
@@ -450,10 +460,21 @@ export const createApplication = async (
   const admissionLayer = SharedCapacityGateLive.pipe(
     Layer.provideMerge(databaseLayer),
   )
+  const checkout = options.checkoutExecution ?? localCheckoutExecution
   const lifecycleLayer = makeWorkItemLifecycleLive({
     inspectCwd: toolCwd,
   }).pipe(
-    Layer.provideMerge(makeLifecycleStepsLive(options.checkoutExecution)),
+    Layer.provideMerge(
+      makeLifecycleStepsLive({
+        ...checkout,
+        beforeRemove: (cwd) =>
+          claudeRemote
+            .releaseWorktree(cwd)
+            .pipe(
+              Effect.andThen(() => checkout.beforeRemove?.(cwd) ?? Effect.void),
+            ),
+      }),
+    ),
     Layer.provideMerge(admissionLayer),
     Layer.provideMerge(databaseLayer),
     Layer.provideMerge(queueLayer),
@@ -548,7 +569,7 @@ export const createApplication = async (
     try {
       await runtime.dispose()
     } finally {
-      await disposeOwnedOpenCodeServer()
+      await Promise.all([claudeRemote.dispose(), disposeOwnedOpenCodeServer()])
     }
     throw error
   }
@@ -582,6 +603,8 @@ export const createApplication = async (
         version: READY_FOR_AGENT_VERSION,
         githubThrottleRetryAt: () =>
           githubCoordinator.throttleStatus()?.retryAt ?? null,
+        resolveClaudeSessionUrl: (sessionId) =>
+          claudeRemote.sessionUrl(sessionId),
         resolveOpenCodeSessionUrl: async ({ sessionId }) => {
           const selected = await resolveOpenCodeWebServer(
             await selectSessionHandoffServer(),
@@ -614,7 +637,10 @@ export const createApplication = async (
         if (deliveries) await Effect.runPromise(Fiber.interrupt(deliveries))
         await runtime.dispose()
       } finally {
-        await disposeOwnedOpenCodeServer()
+        await Promise.all([
+          claudeRemote.dispose(),
+          disposeOwnedOpenCodeServer(),
+        ])
       }
     },
   }
