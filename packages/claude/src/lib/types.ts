@@ -79,8 +79,14 @@ export const CLAUDE_THINKING_LEVELS = [
   "max",
 ] as const
 
+/** Shown when the installed Claude Code did not report a usable model list. */
+export const CLAUDE_BUILT_IN_MODELS_WARNING =
+  "Could not read the model list from Claude Code, so the built-in list is in use and may be out of date. Update Claude Code if needed, then Recheck Agent Backend."
+
 /**
- * Adapter-bundled static model catalog for first-party Claude Code (ADR 0047).
+ * Built-in model catalog (ADR 0047): the fallback when first-party Claude Code
+ * does not report its own models, and the catalog for other non-Bedrock
+ * providers.
  *
  * Floating aliases, which Anthropic resolves, then pinned versions for operators
  * who want a fixed model. Excludes `default`, `best`, `opusplan`, and

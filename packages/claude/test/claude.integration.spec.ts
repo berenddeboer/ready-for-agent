@@ -58,9 +58,8 @@ describe.skipIf(!runIntegration)("Claude AgentBackend integration", () => {
     expect(
       result.models.every((model) => Array.isArray(model.thinkingLevels)),
     ).toBe(true)
-    expect(
-      result.models.every((model) => model.thinkingLevels.length > 0),
-    ).toBe(true)
+    // Reported, not built in: some models support no Thinking Levels.
+    expect(result.warnings).toEqual([])
   }, 35_000)
 
   it("starts and resumes a Session, reports telemetry, switches model/effort, and invokes /review", async () => {

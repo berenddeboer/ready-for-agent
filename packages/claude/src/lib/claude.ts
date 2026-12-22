@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { Duration, Effect, Layer } from "effect"
+import { Clock, Duration, Effect, Layer } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import {
   AgentBackend,
@@ -13,6 +13,7 @@ import {
   runCliCapture,
 } from "@ready-for-agent/agent-backend"
 import { discoverBedrockModelsFromAws } from "./discover-bedrock-profiles.js"
+import { discoverClaudeModels } from "./discover-models.js"
 import { makeClaudeEnvironment } from "./environment.js"
 import { runHeadlessTurn } from "./headless-turn.js"
 import { parseClaudeAuthStatus } from "./parse-auth-status.js"
@@ -46,7 +47,8 @@ const clipProbeOutput = (text: string, maxChars = 240): string => {
  * Claude Code adapter implementing the backend-neutral AgentBackend contract.
  *
  * Readiness inspection ships with this layer. First-party Claude Code exposes
- * the static alias catalog; authenticated Amazon Bedrock replaces the catalog
+ * the models the installed CLI reports, with a built-in list as the fallback;
+ * authenticated Amazon Bedrock replaces the catalog
  * with Anthropic-backed system-defined and application inference profiles from
  * AWS (issues #820 / #821). Both transports
  * preassign a Session UUID via `--session-id` (reported through `onSessionId`
@@ -78,6 +80,8 @@ export const Claude = {
         const inspect = Effect.fn("Claude.inspect")(function* (
           input: InspectInput,
         ) {
+          const timeout = input.timeout ?? defaultTimeout
+          const startedAt = yield* Clock.currentTimeMillis
           // Real `claude auth status` defaults to JSON on stdout. Capture both
           // streams and allow non-zero exit so unauthenticated states keep
           // text for actionable ConfigError mapping.
@@ -88,7 +92,7 @@ export const Claude = {
             args: ["auth", "status"],
             cwd: input.cwd,
             env: environment,
-            timeout: input.timeout ?? defaultTimeout,
+            timeout,
             allowNonZeroExit: true,
             captureStderr: true,
           })
@@ -125,7 +129,23 @@ export const Claude = {
           // it from process env (issue #819).
           const provider = claudeProviderIdentity(status.provider)
 
-          // First-party (and unknown): static aliases only — no AWS discovery.
+          // Direct Anthropic: offer what this CLI reports, within what is left
+          // of the readiness timeout after the auth probe.
+          if (status.provider === "firstParty") {
+            const elapsed = (yield* Clock.currentTimeMillis) - startedAt
+            const discovered = yield* discoverClaudeModels({
+              spawner,
+              binary,
+              cwd: input.cwd,
+              env: environment,
+              timeout: Duration.millis(
+                Math.max(0, Duration.toMillis(timeout) - elapsed),
+              ),
+            })
+            return { backend: CLAUDE_BACKEND, provider, ...discovered }
+          }
+
+          // Foundry and unknown providers: built-in list, no AWS discovery.
           if (status.provider !== "bedrock") {
             return {
               backend: CLAUDE_BACKEND,
@@ -145,7 +165,7 @@ export const Claude = {
           // Bedrock API cannot stall Activate / Recheck / Preview indefinitely.
           const discovery = yield* discoverBedrockModels({
             environment: discoveryEnvironment,
-            timeout: input.timeout ?? defaultTimeout,
+            timeout,
           })
           const warnings =
             discovery.warning !== null && discovery.warning.trim().length > 0
