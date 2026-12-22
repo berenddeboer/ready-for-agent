@@ -31,7 +31,7 @@ describe("OpenCode contract CI wiring", () => {
   const mise = read("mise.toml")
 
   it("pins the CI baseline without making mise switch the binary", () => {
-    expect(mise).toContain('OPENCODE_V2_BASELINE = "2.4.6"')
+    expect(mise).toContain('OPENCODE_V2_BASELINE = "2.6.6"')
     const tools = mise.slice(
       mise.indexOf("[tools]"),
       mise.indexOf("[tasks.bootstrap]"),

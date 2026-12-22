@@ -77,7 +77,7 @@ bunx nx run opencode:cli-contract
 
 ## Supported baseline and drift
 
-The supported baseline is OpenCode **2.4.6**, recorded as
+The supported baseline is OpenCode **2.6.6**, recorded as
 `OPENCODE_V2_BASELINE` in `mise.toml`. It is an env pin, not a mise tool
 pin, so entering the repo does not switch the operator binary.
 
@@ -274,7 +274,7 @@ allows the server to override the worker's `HOME` and `PATH` per command.
 The scripted provider changes cwd once with `tools.cd({path:"trial:~/repo"})`.
 It exercises relative read, write, patch and shell calls across turns,
 including a failing test (exit 7), a Git commit with a passing pre-commit
-hook, offline errors without local writes, reconnect and process group
+hook, offline failures that leave both checkouts unchanged, reconnect and process group
 cancellation. OpenCode exposes write and patch to different models, so the
 fixture changes scripted models within the same session. The local server
 must still return the hook output after the worker home is deleted.

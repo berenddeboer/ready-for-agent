@@ -1128,8 +1128,10 @@ describe("installed OpenCode V2 production CLI contract", () => {
           shell("echo fallback > answer")
           await turn("offline machine", sessionId)
           expect(machineResults.at(-1)).toContain(
-            "trial is offline, command not sent",
+            "Unable to execute command: echo fallback > answer",
           )
+          expect(await readFile(join(cwd, "answer"), "utf8")).toBe("host\n")
+          expect(await readFile(join(repo, "answer"), "utf8")).toBe("right\n")
           expect(await Bun.file(join(cwd, "offline-note")).exists()).toBe(false)
           expect(await Bun.file(join(repo, "offline-note")).exists()).toBe(
             false,

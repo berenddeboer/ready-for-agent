@@ -15,7 +15,7 @@ import {
 } from "./run-opencode-cli-contract.ts"
 import { describe, expect, it } from "bun:test"
 
-const BASELINE = "2.4.6"
+const BASELINE = "2.6.6"
 
 const writeFake = (script: string): string => {
   const directory = mkdtempSync(join(tmpdir(), "opencode-gate-"))
