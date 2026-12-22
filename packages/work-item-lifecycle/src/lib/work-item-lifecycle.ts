@@ -262,6 +262,7 @@ import {
   type OperationalLifecycleStep,
   type RetryOptions,
   STEP_RUN_REASON,
+  type StatusCheckHandoffOutcome,
   type StepRunId,
   type StepRunReasonCode,
   type StepRunRecord,
@@ -629,6 +630,7 @@ type WorkItemRow = {
   readonly check_start_observed_head_sha: string | null
   readonly check_start_observed_head_at: number | null
   readonly check_start_last_observed_is_draft: number | null
+  readonly pending_status_check_handoff: StatusCheckHandoffOutcome | null
   readonly created_at: number
   readonly updated_at: number
 }
@@ -760,6 +762,8 @@ type StepRunRow = {
   readonly progress_checkpoint_at: number | null
   readonly progress_checkpoint_kind: string | null
   readonly progress_checkpoint_session_wait_ms: number | null
+  /** Selected only when loading Step Run history. */
+  readonly status_check_handoff?: StatusCheckHandoffOutcome | null
 }
 
 const PostponedStepRunIdRow = Schema.Struct({ id: Schema.String })
@@ -869,6 +873,7 @@ const toStepRunRecord = (row: StepRunRow, nowMs: number): StepRunRecord => {
     reasonDetail: row.reason_detail,
     queueWaitMs: deriveQueueWaitMs(row, nowMs),
     executionDurationMs: deriveExecutionDurationMs(row, nowMs),
+    statusCheckHandoff: row.status_check_handoff ?? null,
   }
   if (row.status === "postponed") {
     if (row.postponed_until === null) {
@@ -1146,6 +1151,7 @@ const toWorkItemRecord = (
       createdAt: new Date(row.created_at),
       updatedAt: new Date(row.updated_at),
       stateResidenceMs: Math.max(0, nowMs - row.state_ready_at),
+      pendingStatusCheckHandoff: row.pending_status_check_handoff ?? null,
       stepRuns,
     }
     if (origin === "ci_repair") {
@@ -1171,6 +1177,7 @@ const toWorkItemRecord = (
     }
   })
 
+// MAX(outcome) is 'red' when any result is red, because 'red' > 'green'.
 const WORK_ITEM_SELECT_COLUMNS = `id, repository_id, origin, ci_repair_default_branch,
                    ci_repair_head_sha, ci_repair_failing_runs, ci_repair_retry,
                    spec_validation_input,
@@ -1192,7 +1199,10 @@ const WORK_ITEM_SELECT_COLUMNS = `id, repository_id, origin, ci_repair_default_b
                     failure_message, check_start_anchor_at, check_start_anchor_head_sha,
                     check_start_observed_head_sha, check_start_observed_head_at,
                     check_start_last_observed_is_draft,
-                    created_at, updated_at`
+                    created_at, updated_at,
+                    (SELECT MAX(outcome) FROM pr_status_check
+                      WHERE work_item_id = work_item.id
+                        AND handled_at IS NULL) AS pending_status_check_handoff`
 
 const EMPTY_AGENT_MODEL_SELECTION: AgentModelSelection = {
   model: "",
@@ -2549,7 +2559,10 @@ export const makeWorkItemLifecycleLive = (
           const placeholders = workItemIds.map(() => "?").join(", ")
           const rows = (yield* sql
             .unsafe(
-              `SELECT ${STEP_RUN_SELECT_COLUMNS}
+              `SELECT ${STEP_RUN_SELECT_COLUMNS},
+                    (SELECT MAX(outcome) FROM pr_status_check
+                      WHERE handled_by_step_run_id = step_run.id
+                    ) AS status_check_handoff
              FROM step_run
              WHERE work_item_id IN (${placeholders})
              ORDER BY queued_at ASC, rowid ASC`,
