@@ -319,9 +319,7 @@ describe("ImplementWithDialog copy and catalog", () => {
     expect(html).not.toContain(
       "The selected model is not in the current Agent Model catalog",
     )
-    expect(html).not.toContain(
-      "Build effort (thinking) is unavailable — the selected model is",
-    )
+    expect(html).not.toContain("Saved build model")
     expect(html).toContain('name="buildThinkingLevel"')
     expect(html).toContain('value="high"')
     expect(html).toContain(">Same as build</option>")
@@ -368,9 +366,7 @@ describe("ImplementWithDialog copy and catalog", () => {
     expect(html).not.toContain(
       "The selected model is not in the current Agent Model catalog",
     )
-    expect(html).not.toContain(
-      "Review effort (thinking) is unavailable — the selected model is",
-    )
+    expect(html).not.toContain("Saved review model")
     expect(html).toContain('name="reviewThinkingLevel"')
     expect(html).toContain('value="low"')
     expect(html).not.toMatch(/type="submit"[^>]*\sdisabled=/)

@@ -18,6 +18,7 @@ import {
   reconcileVariantForModel,
   thinkingLevelSaveBlockReason,
   thinkingLevelsForModel,
+  unavailableAgentModelMessage,
 } from "../src/agent-model-settings.js"
 import { describe, expect, test } from "bun:test"
 
@@ -488,5 +489,60 @@ describe("Claude Bedrock configuration mode (issue #828)", () => {
     expect(agentModelSaveBlockReason({ ...stale, ...bedrockScope })).toMatch(
       /not in the current Bedrock profile catalog/,
     )
+  })
+})
+
+describe("unavailable model explanation", () => {
+  const claude = { backendId: CLAUDE_AGENT_BACKEND_ID, inherited: false }
+  const bedrockId = "global.anthropic.claude-opus-5"
+
+  test("names a Bedrock default after Claude moves to first-party", () => {
+    expect(
+      unavailableAgentModelMessage({
+        ...claude,
+        field: "build",
+        modelId: bedrockId,
+        inherited: true,
+        configurationMode: null,
+      }),
+    ).toBe(
+      `Harness default build model ${bedrockId} is an Amazon Bedrock model, but Claude Code no longer connects through Bedrock. Choose a build model here, or change the default in Harness Settings.`,
+    )
+  })
+
+  test.each([
+    [bedrockId, null, "is an Amazon Bedrock model"],
+    [systemProfileId, null, "is an Amazon Bedrock model"],
+    [applicationArn, null, "is an Amazon Bedrock model"],
+    ["opus", CLAUDE_BEDROCK_CONFIGURATION_MODE, "is not an Amazon Bedrock"],
+    ["retired-alias", null, "is not in the current Agent Model catalog"],
+    [
+      bedrockId,
+      CLAUDE_BEDROCK_CONFIGURATION_MODE,
+      "is not in the current Agent Model catalog",
+    ],
+    // The mode has not loaded, so the connection cannot be blamed yet.
+    [bedrockId, undefined, "is not in the current Agent Model catalog"],
+  ])("%s with mode %s", (modelId, configurationMode, cause) => {
+    const message = unavailableAgentModelMessage({
+      ...claude,
+      field: "review",
+      modelId,
+      configurationMode,
+    })
+    expect(message).toContain(`Saved review model ${modelId} ${cause}`)
+    expect(message).toContain("Choose another review model.")
+  })
+
+  test("other backends never mention Bedrock", () => {
+    expect(
+      unavailableAgentModelMessage({
+        field: "build",
+        modelId: "amazon-bedrock/anthropic.claude-opus",
+        inherited: false,
+        backendId: "opencode",
+        configurationMode: null,
+      }),
+    ).not.toContain("Amazon Bedrock model,")
   })
 })

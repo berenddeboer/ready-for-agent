@@ -41,6 +41,7 @@ import {
   isUnavailableCatalogModel,
   reconcileVariantForModel,
   thinkingLevelsForModel,
+  unavailableAgentModelMessage,
 } from "./agent-model-settings.js"
 import { Banner } from "./banner.js"
 import { repositoryCardCollapseId, useCardCollapsed } from "./card-collapse.js"
@@ -2857,9 +2858,15 @@ function RepositoryCard({
                           tag="Error"
                           role="alert"
                         >
-                          Build effort (thinking) override is unavailable — the
-                          selected model is not in the Agent Model catalog. Use
-                          harness default or pick another model.
+                          {unavailableAgentModelMessage({
+                            field: "build",
+                            modelId: buildVariantSourceModel,
+                            inherited: defaultModel.length === 0,
+                            backendId: modelBackendId,
+                            configurationMode: claudeConfigurationModeUnresolved
+                              ? undefined
+                              : modelConfigurationMode,
+                          })}
                         </Banner>
                       )}
                     <label className={ui.dialogField}>
@@ -2927,7 +2934,8 @@ function RepositoryCard({
                         )
                       }}
                     />
-                    {reviewThinkingLevelSourceModel.length > 0 &&
+                    {(reviewModel.length > 0 ||
+                      harnessReviewForSource.length > 0) &&
                       reviewThinkingLevelSourceUnavailable && (
                         <Banner
                           className={ui.bannerCompact}
@@ -2935,9 +2943,15 @@ function RepositoryCard({
                           tag="Error"
                           role="alert"
                         >
-                          Review effort (thinking) override is unavailable — the
-                          selected model is not in the Agent Model catalog. Use
-                          harness default or pick another model.
+                          {unavailableAgentModelMessage({
+                            field: "review",
+                            modelId: reviewThinkingLevelSourceModel,
+                            inherited: reviewModel.length === 0,
+                            backendId: modelBackendId,
+                            configurationMode: claudeConfigurationModeUnresolved
+                              ? undefined
+                              : modelConfigurationMode,
+                          })}
                         </Banner>
                       )}
                     <label className={ui.dialogField}>

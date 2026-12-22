@@ -188,6 +188,42 @@ export const isUnavailableCatalogModel = (input: {
 }): boolean =>
   input.modelId.length > 0 && !input.catalogModelIds.includes(input.modelId)
 
+/** Bedrock profile ids (`global.anthropic.…`) and Bedrock ARNs. */
+const isBedrockModelId = (modelId: string): boolean =>
+  /^arn:aws[\w-]*:bedrock:/.test(modelId) ||
+  /^(?:[\w-]+\.)?anthropic\./.test(modelId)
+
+/**
+ * Explain a saved model that the loaded catalog does not list. Claude Code
+ * uses different model ids for Bedrock and first-party access, so a changed
+ * connection is named as the cause. The saved value is never translated.
+ */
+export const unavailableAgentModelMessage = (input: {
+  readonly field: "build" | "review"
+  readonly modelId: string
+  /** True when a Repository inherits this model from the Harness default. */
+  readonly inherited: boolean
+  readonly backendId: string
+  /** `undefined` while the mode is unknown; the cause then stays generic. */
+  readonly configurationMode: string | null | undefined
+}): string => {
+  const { field, modelId, backendId, configurationMode } = input
+  const bedrock = isClaudeBedrockConfigurationMode(backendId, configurationMode)
+  const connectionChanged =
+    backendId === CLAUDE_AGENT_BACKEND_ID &&
+    configurationMode !== undefined &&
+    isBedrockModelId(modelId) !== bedrock
+  const cause = !connectionChanged
+    ? "is not in the current Agent Model catalog."
+    : bedrock
+      ? "is not an Amazon Bedrock model, but Claude Code now connects through Bedrock."
+      : "is an Amazon Bedrock model, but Claude Code no longer connects through Bedrock."
+  const action = input.inherited
+    ? `Choose a ${field} model here, or change the default in Harness Settings.`
+    : `Choose another ${field} model.`
+  return `${input.inherited ? "Harness default" : "Saved"} ${field} model ${modelId} ${cause} ${action}`
+}
+
 /** Catalog availability for one Settings model field. */
 export type AgentModelCatalogState = {
   /** Catalog is still loading (models query / preview pending). */

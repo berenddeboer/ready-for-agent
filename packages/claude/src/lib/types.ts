@@ -66,16 +66,23 @@ export const CLAUDE_THINKING_LEVELS = [
 /**
  * Adapter-bundled static model catalog for first-party Claude Code (ADR 0047).
  *
- * Floating aliases only; Anthropic resolves each alias. Excludes `default`,
- * `best`, `opusplan`, and context-window variants such as `sonnet[1m]`.
+ * Floating aliases, which Anthropic resolves, then pinned versions for operators
+ * who want a fixed model. Excludes `default`, `best`, `opusplan`, and
+ * context-window variants such as `sonnet[1m]`.
  * Amazon Bedrock mode replaces this catalog with AWS-discovered inference
- * profile IDs (issue #820); aliases are not offered while Bedrock is active.
+ * profile IDs (issue #820); none of these are offered while Bedrock is active.
  */
 export const CLAUDE_STATIC_CATALOG: ReadonlyArray<AgentModel> = [
   { id: "haiku", thinkingLevels: [...CLAUDE_THINKING_LEVELS] },
   { id: "sonnet", thinkingLevels: [...CLAUDE_THINKING_LEVELS] },
   { id: "opus", thinkingLevels: [...CLAUDE_THINKING_LEVELS] },
   { id: "fable", thinkingLevels: [...CLAUDE_THINKING_LEVELS] },
+  { id: "claude-fable-5-2", thinkingLevels: [...CLAUDE_THINKING_LEVELS] },
+  { id: "claude-opus-5-6", thinkingLevels: [...CLAUDE_THINKING_LEVELS] },
+  { id: "claude-opus-5-5", thinkingLevels: [...CLAUDE_THINKING_LEVELS] },
+  { id: "claude-sonnet-5-6", thinkingLevels: [...CLAUDE_THINKING_LEVELS] },
+  { id: "claude-sonnet-5-5", thinkingLevels: [...CLAUDE_THINKING_LEVELS] },
+  { id: "claude-haiku-5-5", thinkingLevels: [...CLAUDE_THINKING_LEVELS] },
 ]
 
 /** Floating aliases excluded from the Bedrock-mode catalog (issue #820). */
