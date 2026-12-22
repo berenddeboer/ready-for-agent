@@ -346,7 +346,7 @@ describe("IssueActionsMenu interaction", () => {
               childIssues={[issue]}
               closedChildren={0}
               workItems={[]}
-              workItemsLoading={hidden}
+              startPending={hidden}
               onOpenSession={() => undefined}
             />
           </QueryClientProvider>,
@@ -552,6 +552,59 @@ describe("IssueActionsMenu interaction", () => {
     }
   })
 
+  test("a successful start with no cached cards shows a retry alert if the read fails", async () => {
+    const client = new QueryClient()
+    const fetchSpy = spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(repositoryResponse())
+      .mockResolvedValueOnce(
+        Response.json({ data: { implementNow: { id: "wi-1" } } }),
+      )
+      .mockRejectedValue(new Error("offline"))
+    try {
+      const [repository] = await repositoriesQuery.queryFn()
+      if (!repository) throw new Error("Missing test repository")
+      // Render the Issue independently so the follow-up has no cached snapshot.
+      const node = render(
+        <QueryClientProvider client={client}>
+          <RepositoryIssueRow
+            issue={issue}
+            repository={repository}
+            workItems={[]}
+            startPending={false}
+            onOpenSession={() => undefined}
+          />
+        </QueryClientProvider>,
+      )
+      const settled = actionsSettled(client)
+      await act(async () => {
+        fire(node.querySelector("[aria-label='Implement issue #1']"), "click")
+        await settled
+      })
+      const cards = repositoryIssueCardsQuery(repositoryId)
+      expect(client.getQueryState(cards.queryKey)?.status).toBe("error")
+      act(() =>
+        root?.render(
+          <QueryClientProvider client={client}>
+            <RepositoryIssueCardsView
+              repository={repository}
+              cards={new QueryObserver(client, cards).getCurrentResult()}
+              onOpenSession={() => undefined}
+            />
+          </QueryClientProvider>,
+        ),
+      )
+      expect(node.querySelector('[role="alert"]')?.textContent).toContain(
+        "Retrying automatically",
+      )
+      expect(node.textContent).not.toContain("Showing saved results")
+      expect(node.querySelector("[aria-label='Implement issue #1']")).toBeNull()
+    } finally {
+      act(() => root?.render(null))
+      fetchSpy.mockRestore()
+      client.clear()
+    }
+  })
+
   for (const succeeds of [true, false]) {
     test(
       succeeds
@@ -595,7 +648,7 @@ describe("IssueActionsMenu interaction", () => {
               <RepositoryIssueRow
                 repository={repository}
                 workItems={[]}
-                workItemsLoading={false}
+                startPending={false}
                 onOpenSession={() => undefined}
                 issue={
                   blocked

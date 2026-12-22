@@ -125,7 +125,7 @@ export function ParentIssueActionsMenu({
  * Work Items (the command adopts them and sets Merge Mode Always). Unsupported
  * hierarchy shapes (any direct child with children, including closed mid-level
  * Issues) hide the action, matching the server check. Work Item rows are not
- * required for eligibility once loading finishes — repeated invocation is safe.
+ * required to determine eligibility — repeated invocation is safe.
  */
 export function isParentImplementAllWithAutoMergeEligible(input: {
   readonly openChildren: readonly unknown[]
@@ -136,9 +136,9 @@ export function isParentImplementAllWithAutoMergeEligible(input: {
   readonly directChildren: readonly {
     readonly hasChildren: boolean
   }[]
-  readonly workItemsLoading: boolean
+  readonly startPending: boolean
 }): boolean {
-  if (input.workItemsLoading) return false
+  if (input.startPending) return false
   if (input.openChildren.length === 0) return false
   if (
     input.directChildren.some(

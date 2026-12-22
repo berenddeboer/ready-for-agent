@@ -95,14 +95,14 @@ export const issueCardFixture = async () => {
           ...(n === 5 ? { isBacklog: true as const } : {}),
         })
       }
-      // Reopened #1 has a tie. #3 and #4 have unfinished work older than
-      // finished attempts. The other tracker and repository must not block #1.
+      // Reopened #1 has a tie: the later row uses the legacy empty native ID.
+      // #3 and #4 have unfinished work older than finished attempts.
       yield* sql`INSERT INTO work_item
         (id, repository_id, issue_number, issue_tracker, issue_native_id, state,
          failure_code, session_id, state_ready_at, created_at, updated_at)
         VALUES
         ('old', ${id}, 1, 'github', '1', 'abandoned', NULL, NULL, 1, 1, 1),
-        ('shipped', ${id}, 1, 'github', '1', 'complete', NULL, NULL, 1, 1, 1),
+        ('shipped', ${id}, 1, 'github', '', 'complete', NULL, NULL, 1, 1, 1),
         ('human', ${id}, 3, NULL, NULL, 'needs_human', NULL, 'session-3', 1, 1, 1),
         ('later', ${id}, 3, 'github', '3', 'complete', NULL, 'latest-session', 2, 2, 2),
         ('retry', ${id}, 4, 'github', '4', 'failed', 'pr_status_checks_unresolved', NULL, 1, 1, 1),

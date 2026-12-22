@@ -42,6 +42,10 @@ test("Repos reads unfinished attempts and the latest per Issue, independent of a
       "later",
       "finished",
     ])
+    expect(before.workItems[0]).toMatchObject({
+      id: "shipped",
+      issueSource: { tracker: "github", nativeId: "1" },
+    })
     expect(before.workItems[1]).toMatchObject({
       status: "NEEDS_HUMAN",
       sessionId: "session-3",

@@ -1,4 +1,5 @@
 import {
+  type QueryClient,
   type UseQueryResult,
   keepPreviousData,
   useIsMutating,
@@ -23,6 +24,10 @@ import {
   useState,
 } from "react"
 import Markdown from "react-markdown"
+import type {
+  FieldsSelection,
+  WorkItem as GraphqlWorkItem,
+} from "@ready-for-agent/graphql-client"
 import { formatIssueDisplayId } from "@ready-for-agent/lifecycle-model"
 import { COMPLETED_WORK_ITEMS_DEFAULT_PAGE_SIZE as completedWorkItemsDefaultPageSize } from "@ready-for-agent/work-item-lifecycle/jobs-completed-window"
 import { formatAgentBackendStatusLabel } from "./agent-backend-status-label.js"
@@ -56,10 +61,7 @@ import { ExecutionProfileSummary } from "./execution-profile-summary.js"
 import { forgeChangeRequestShort } from "./forge-change-request.js"
 import { createHarnessGraphqlClient } from "./harness-graphql.js"
 import { ImplementWithIssueDialog } from "./implement-with-issue-dialog.js"
-import {
-  type GraphqlWorkItemState,
-  issueActionEligibility,
-} from "./issue-action-eligibility.js"
+import { issueActionEligibility } from "./issue-action-eligibility.js"
 import { IssueActionsMenu } from "./issue-actions-menu.js"
 import {
   formatLastRefreshedAgo,
@@ -93,7 +95,6 @@ import {
 } from "./pipeline-page.js"
 import {
   ProviderRecoveryStatus,
-  type ProviderRecoveryView,
   providerRecoveryReplacesStatusMessage,
 } from "./provider-recovery-status.js"
 import { liveReadOptions, refreshLists } from "./refresh-lists.js"
@@ -273,125 +274,6 @@ type RepositoryIssue = {
   }[]
 }
 
-type WorkItemState = GraphqlWorkItemState
-
-type WorkItemStatus =
-  | "QUEUED"
-  | "RUNNING"
-  | "SUCCEEDED"
-  | "FAILED"
-  | "INTERRUPTED"
-  | "CANCELLED"
-  | "POSTPONED"
-  | "COMPLETE"
-  | "ABANDONED"
-  | "NEEDS_HUMAN"
-  | "NEEDS_HUMAN_REVIEW"
-  | "WAITING_FOR_BLOCKERS"
-  | "WAITING_FOR_CI_REPAIR"
-  | "WAITING_FOR_CI_TO_FINISH"
-  | "WAITING_FOR_GITHUB"
-  | "WAITING_FOR_PROVIDER"
-
-type IssueWorkItem = {
-  id: string
-  repositoryId: string
-  origin: "ISSUE" | "CI_REPAIR" | "SPEC_VALIDATION"
-  issueNumber: number | null
-  issueSource: {
-    tracker: string
-    nativeId: string
-    displayId: string
-    url: string
-  } | null
-  pullRequestNumber: number | null
-  agentBackend: { id: string; label: string }
-  executionProfile?: {
-    backend: { id: string; label: string }
-    buildModel: string
-    buildThinkingLevel: string | null
-    reviewSameAsBuild: boolean
-    reviewModel: string
-    reviewThinkingLevel: string | null
-  } | null
-  state: WorkItemState
-  status: WorkItemStatus
-  statusLabel: string
-  statusMessage: string | null
-  latestStepRunDetail: {
-    causeChain: readonly {
-      name: string | null
-      code: string | null
-      message: string | null
-    }[]
-    code: string | null
-  } | null
-  providerRecovery?: ProviderRecoveryView | null
-  paused: boolean
-  canRetry: boolean
-  canResume?: boolean
-  decisionRequest?: string | null
-  specWaiverDecision?: {
-    stepRunId: string
-    requirements: readonly {
-      requirementId: string
-      requirement: string
-      trackerQuote: string | null
-    }[]
-  } | null
-  isTerminal: boolean
-  failureCode: string | null
-  sessionId: string | null
-  worktreePath: string | null
-  completionSummary: string | null
-  createdAt: string
-  lifecycleLabels: readonly {
-    phase: string
-    label: string
-    status: WorkItemStatus
-    durationMs: number | null
-  }[]
-  ciRepair: {
-    canAuthorize: boolean
-    active: {
-      authorizedAt: string
-      sourceAction: "IMPLEMENT_CI_GATE_BYPASS" | "AUTHORIZE_CI_GATE_BYPASS"
-      incident: {
-        id: string
-        status: "OPEN" | "RESOLVED"
-        summary: string
-      }
-    } | null
-    history: readonly {
-      authorizedAt: string
-      sourceAction: "IMPLEMENT_CI_GATE_BYPASS" | "AUTHORIZE_CI_GATE_BYPASS"
-      incident: {
-        id: string
-        status: "OPEN" | "RESOLVED"
-        summary: string
-      }
-    }[]
-  }
-}
-
-export type WorkItem = IssueWorkItem & {
-  ciRepairDefaultBranch: string | null
-  ciRepairHeadSha: string | null
-  ciRepairFailingRuns: readonly {
-    runIdentity: string
-    htmlUrl: string | null
-    displayLabel: string
-  }[]
-  issueTitle: string | null
-  mergeMode?: "ORDINARY" | "ALWAYS"
-  mergePolicy?: "OFF" | "CLASSIFY" | "ALWAYS" | null
-  pauseBeforeStep?: WorkItemState | null
-  stateLabel: string
-  postponedUntil: string | null
-  hasActiveStepRun: boolean
-  stateReadyAt: string
-}
-
 const issueWorkItemFields = {
   id: true,
   repositoryId: true,
@@ -504,6 +386,12 @@ export const workItemFields = {
   },
   stateReadyAt: true,
 } as const
+
+type IssueWorkItem = FieldsSelection<
+  GraphqlWorkItem,
+  typeof issueWorkItemFields
+>
+export type WorkItem = FieldsSelection<GraphqlWorkItem, typeof workItemFields>
 
 /** Historical Completed page size (server-paginated archive on /completed). */
 export const COMPLETED_WORK_ITEMS_PAGE_SIZE = completedWorkItemsDefaultPageSize
@@ -635,16 +523,21 @@ export const completedWorkItemsHistoryQuery = (page: number) => ({
   },
 })
 
-async function refreshWorkItems(
-  client: ReturnType<typeof useQueryClient>,
-  repositoryId: string,
-  source: "work-item" | "issue-action" = "work-item",
-) {
+function refreshBoardAndIssues(client: QueryClient, repositoryId: string) {
   void refreshLists(client, kanbanStatusQueryKeyPrefix)
   void refreshLists(client, ["issues", repositoryId])
-  if (source === "work-item") {
-    return refreshLists(client, ["work-items", repositoryId])
-  }
+}
+
+function refreshWorkItems(client: QueryClient, repositoryId: string) {
+  refreshBoardAndIssues(client, repositoryId)
+  return refreshLists(client, ["work-items", repositoryId])
+}
+
+async function refreshAfterIssueStart(
+  client: QueryClient,
+  repositoryId: string,
+) {
+  refreshBoardAndIssues(client, repositoryId)
 
   // Invalidation skips collapsed cards and unmounted Repos. Read directly
   // after any request that may have started before the action committed.
@@ -3509,7 +3402,7 @@ export function RepositoryIssueCardsView({
         issues={cards.data.issues}
         repository={repository}
         workItems={cards.data.workItems}
-        workItemsLoading={starting > 0}
+        startPending={starting > 0}
         onOpenSession={onOpenSession}
       />
     </>
@@ -3520,13 +3413,13 @@ function RepositoryIssues({
   issues,
   repository,
   workItems,
-  workItemsLoading,
+  startPending,
   onOpenSession,
 }: {
   issues: readonly RepositoryIssue[]
   repository: Repository
   workItems: readonly IssueWorkItem[]
-  workItemsLoading: boolean
+  startPending: boolean
   onOpenSession: (workItemId: string, sessionId: string) => void
 }) {
   if (issues.length === 0) {
@@ -3583,7 +3476,7 @@ function RepositoryIssues({
               key={issue.id}
               repository={repository}
               workItems={workItems}
-              workItemsLoading={workItemsLoading}
+              startPending={startPending}
               onOpenSession={onOpenSession}
             />
           )
@@ -3603,7 +3496,7 @@ function RepositoryIssues({
             closedChildren={closedChildren}
             repository={repository}
             workItems={workItems}
-            workItemsLoading={workItemsLoading}
+            startPending={startPending}
             onOpenSession={onOpenSession}
           />
         )
@@ -3656,8 +3549,8 @@ function useIssueActions(issue: RepositoryIssue) {
   return { actionKey, pendingActions, failure, clearFailures }
 }
 
-function implementWithBlockReason(loading: boolean, eligible: boolean) {
-  if (loading) return "An action is in progress."
+function implementWithBlockReason(startPending: boolean, eligible: boolean) {
+  if (startPending) return "An action is in progress."
   return eligible
     ? null
     : "This action is no longer available. Check the updated issues."
@@ -3669,7 +3562,7 @@ export function ParentIssueGroup({
   closedChildren,
   repository,
   workItems,
-  workItemsLoading,
+  startPending,
   onOpenSession,
 }: {
   parent: RepositoryIssue
@@ -3677,7 +3570,7 @@ export function ParentIssueGroup({
   closedChildren: number
   repository: Repository
   workItems: readonly IssueWorkItem[]
-  workItemsLoading: boolean
+  startPending: boolean
   readonly onOpenSession: (workItemId: string, sessionId: string) => void
 }) {
   const queryClient = useQueryClient()
@@ -3688,10 +3581,9 @@ export function ParentIssueGroup({
     isParentImplementAllWithAutoMergeEligible({
       openChildren,
       directChildren: childIssues,
-      workItemsLoading,
+      startPending,
     })
-  const refresh = () =>
-    refreshWorkItems(queryClient, parent.repositoryId, "issue-action")
+  const refresh = () => refreshAfterIssueStart(queryClient, parent.repositoryId)
   const { actionKey, pendingActions, failure, clearFailures } =
     useIssueActions(parent)
   const implementAll = useMutation({
@@ -3816,7 +3708,7 @@ export function ParentIssueGroup({
               key={child.id}
               repository={repository}
               workItems={workItems}
-              workItemsLoading={workItemsLoading}
+              startPending={startPending}
               onOpenSession={onOpenSession}
             />
           ))}
@@ -3837,7 +3729,7 @@ export function ParentIssueGroup({
           initialMergePolicy={repository.mergePolicy}
           submitPending={pendingActions.includes("implementWith")}
           submitBlockedReason={implementWithBlockReason(
-            workItemsLoading,
+            startPending,
             canImplementAll,
           )}
           submitError={
@@ -3865,13 +3757,13 @@ export function RepositoryIssueRow({
   issue,
   repository,
   workItems,
-  workItemsLoading,
+  startPending,
   onOpenSession,
 }: {
   issue: RepositoryIssue
   repository: Repository
   workItems: readonly IssueWorkItem[]
-  workItemsLoading: boolean
+  startPending: boolean
   readonly onOpenSession: (workItemId: string, sessionId: string) => void
 }) {
   const [implementWithOpen, setImplementWithOpen] = useState(false)
@@ -3881,12 +3773,11 @@ export function RepositoryIssueRow({
   const { canImplement, canQueue } = issueActionEligibility({
     issue,
     workItems: issueWorkItems,
-    workItemsLoading,
+    startPending,
   })
   const canImplementNow = canImplement
   const canQueueNow = canQueue
-  const refresh = () =>
-    refreshWorkItems(queryClient, issue.repositoryId, "issue-action")
+  const refresh = () => refreshAfterIssueStart(queryClient, issue.repositoryId)
   const { actionKey, pendingActions, failure, clearFailures } =
     useIssueActions(issue)
   const implementNow = useMutation({
@@ -4148,7 +4039,7 @@ export function RepositoryIssueRow({
           initialMergePolicy={repository.mergePolicy}
           submitPending={pendingActions.includes("implementWith")}
           submitBlockedReason={implementWithBlockReason(
-            workItemsLoading,
+            startPending,
             canImplementNow,
           )}
           submitError={
@@ -4379,7 +4270,7 @@ export function WorkItemLifecycleStatus({
   showPullRequestBadge = true,
   onOpenSession,
 }: {
-  workItem: IssueWorkItem
+  workItem: IssueWorkItem | WorkItem
   compact?: boolean
   collapseEarlierLanes?: boolean
   forge?: string | null
@@ -4415,8 +4306,8 @@ export function WorkItemLifecycleStatus({
     isNeedsHuman: status === "NEEDS_HUMAN",
     isFailed: status === "FAILED",
   })
-  // Repos and Pipeline refresh independently. Advance the duration from
-  // the query that supplied this card, even if the other view refreshed later.
+  // Only Pipeline tickets use compact mode. Repos rows get their durations
+  // from the Repository cards query, which refreshes independently.
   const sourceKey = compact
     ? kanbanStatusQueryKeyPrefix
     : repositoryIssueCardsQuery(workItem.repositoryId).queryKey
@@ -4871,7 +4762,7 @@ export function WorkItemLifecycleStatus({
             />
           )}
           {canResume &&
-            (workItem.specWaiverDecision ? (
+            ("specWaiverDecision" in workItem && workItem.specWaiverDecision ? (
               <form
                 key={workItem.specWaiverDecision.stepRunId}
                 className="min-w-0 max-w-full basis-full"

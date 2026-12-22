@@ -15,7 +15,7 @@ describe("Issue actionability UI smoke", () => {
         blockedBy: [{ issueNumber: 17 }],
       },
       workItems: [],
-      workItemsLoading: false,
+      startPending: false,
     })
     const nonLeaf = issueActionEligibility({
       issue: {
@@ -23,14 +23,14 @@ describe("Issue actionability UI smoke", () => {
         hasChildren: true,
       },
       workItems: [],
-      workItemsLoading: false,
+      startPending: false,
     })
     const unfinished = issueActionEligibility({
       issue: openLeaf,
       workItems: [
         { id: "wi-needs-human", state: "NEEDS_HUMAN", canRetry: false },
       ],
-      workItemsLoading: false,
+      startPending: false,
     })
 
     expect(blocked.canImplement).toBe(false)
@@ -47,7 +47,7 @@ describe("Issue actionability UI smoke", () => {
           workItems: [
             { id: `wi-${state.toLowerCase()}`, state, canRetry: false },
           ],
-          workItemsLoading: false,
+          startPending: false,
         }),
       ).toEqual({ canImplement: true, canQueue: false })
     }
@@ -60,17 +60,17 @@ describe("Issue actionability UI smoke", () => {
         workItems: [
           { id: "wi-retryable-failure", state: "FAILED", canRetry: true },
         ],
-        workItemsLoading: false,
+        startPending: false,
       }),
     ).toEqual({ canImplement: false, canQueue: false })
   })
 
-  test("withholds actions while Work Items are loading", () => {
+  test("withholds actions while a start is pending", () => {
     expect(
       issueActionEligibility({
         issue: openLeaf,
         workItems: [],
-        workItemsLoading: true,
+        startPending: true,
       }),
     ).toEqual({ canImplement: false, canQueue: false })
   })
