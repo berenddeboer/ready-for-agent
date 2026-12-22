@@ -552,10 +552,10 @@ describe("Interchange phase 4: repos page + blank slate", () => {
     expect(parent).not.toContain("font-serif")
     // Implement-all failure is in-flow under the summary (not absolute on kebab).
     expect(parent).toContain("ui.parentIssueError")
-    expect(parent).toContain("implementAll.isError")
+    expect(parent).toContain('failure.action === "implementAll"')
     expect(parent).toContain('tone="alarm"')
     expect(parent).toContain("startWorkBannerMessage")
-    expect(parent).toContain("implementAll.error")
+    expect(parent).toContain("failure.error")
     expect(parent).toContain("Could not start Implement all with auto-merge")
     expect(parent).toContain("errorMessage={null}")
 
@@ -595,10 +595,9 @@ describe("Interchange phase 4: repos page + blank slate", () => {
     expect(leaf).toContain('tone="alarm"')
     expect(leaf).toContain('tag="Error"')
     expect(leaf).toContain("startWorkBannerMessage")
-    expect(leaf).toContain("queueIssue.error")
-    expect(leaf).toContain("implementNow.error")
+    expect(leaf).toContain('failure.action === "queueIssue"')
+    expect(leaf).toContain("failure.error")
     expect(leaf).toContain("implementWith.error")
-    expect(leaf).toContain("implementLocally.error")
     expect(leaf).toContain("Could not queue issue")
     expect(leaf).toContain("Could not start implementation")
 

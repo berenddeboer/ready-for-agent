@@ -51,3 +51,25 @@ describe("Issue live updates", () => {
     expect(requestedBody).toContain("repositoryIssuesChanged")
   })
 })
+
+test("a refresh failure on a quiet stream reaches the reconnect loop", async () => {
+  const body = new ReadableStream({
+    start(output) {
+      output.enqueue(
+        new TextEncoder().encode(
+          'event: next\ndata: {"data":{"repositoryIssuesChanged":"a"}}\n\n',
+        ),
+      )
+    },
+  })
+  await expect(
+    streamIssuesChanged({
+      fetch: async () => new Response(body),
+      signal: new AbortController().signal,
+      onConnected: () => undefined,
+      onChange: async () => {
+        throw new Error("refresh failed")
+      },
+    }),
+  ).rejects.toThrow("refresh failed")
+})

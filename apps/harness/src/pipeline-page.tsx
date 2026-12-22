@@ -4,15 +4,11 @@ import {
   useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query"
-import { type FormEvent, Suspense, useEffect, useState } from "react"
+import { type FormEvent, Suspense, useState } from "react"
 import { Banner, BannerActionButton } from "./banner.js"
 import { createHarnessGraphqlClient } from "./harness-graphql.js"
 import { KanbanBoard } from "./kanban-board.js"
 import { refreshOpenPullRequestCounts } from "./refresh-open-pull-request-count-live.js"
-import {
-  followRepositoryMembershipLive,
-  liveUpdatesWarningPresentation,
-} from "./refresh-repositories-live.js"
 import {
   type Forge,
   decodeForge,
@@ -48,50 +44,9 @@ const directoryPickerAvailableQuery = {
  * Pipeline page body (home board or empty blank slate). This non-route module
  * is the canonical background for the home, Settings, and Session Telemetry
  * routes, so their route modules can code-split independently.
- *
- * Membership SSE stays mounted on all three paths so CLI add/remove refreshes
- * the blank-slate ↔ board gate without navigating away (issue #684 review).
  */
 export function PipelinePage() {
-  return (
-    <>
-      <HomeRepositoryMembershipLive />
-      <HomeContent />
-    </>
-  )
-}
-
-/**
- * Transport-health membership subscription for Pipeline backgrounds. Board
- * issues/work-items live updates stay on `KanbanLiveUpdates`; `/repos` owns
- * its own copy via `RepositoryCards`.
- */
-function HomeRepositoryMembershipLive() {
-  const queryClient = useQueryClient()
-  const [liveUpdatesUnavailable, setLiveUpdatesUnavailable] = useState(false)
-
-  useEffect(() => {
-    const controller = new AbortController()
-    void followRepositoryMembershipLive({
-      queryClient,
-      repositoriesQuery,
-      signal: controller.signal,
-      onLiveUpdatesUnavailable: setLiveUpdatesUnavailable,
-    })
-    return () => controller.abort()
-  }, [queryClient])
-
-  const warningPresentation = liveUpdatesWarningPresentation(
-    liveUpdatesUnavailable,
-  )
-  if (warningPresentation === null) {
-    return null
-  }
-  return (
-    <Banner className="mb-4" tone="alarm" tag="Live">
-      {warningPresentation.message}
-    </Banner>
-  )
+  return <HomeContent />
 }
 
 function HomeContent() {

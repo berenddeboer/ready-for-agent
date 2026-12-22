@@ -67,6 +67,10 @@ import { followGithubTokenSetup } from "../refresh-open-pull-request-count-live.
 import { RemoteExecutionSettings } from "../remote-execution-settings.js"
 import { repositoriesQuery } from "../repositories-query.js"
 import {
+  RepositoryLiveUpdates,
+  usesSharedLiveUpdates,
+} from "../repository-live-updates.js"
+import {
   isHarnessSettingsPath,
   isOtherRoutedDialogPath,
   isSessionTelemetryPath,
@@ -95,7 +99,7 @@ export interface RouterContext {
 }
 
 const graphql = createHarnessGraphqlClient()
-const configQuery = createConfigQuery(graphql)
+const configQuery = createConfigQuery()
 
 const agentBackendStatusSelection = {
   backend: { id: true, label: true },
@@ -399,6 +403,9 @@ function SettingsChrome() {
   // Public overlay URL when Settings is masked over Pipeline/Repos/Completed.
   const pathname = useRouterState({
     select: (s) => s.location.maskedLocation?.pathname ?? s.location.pathname,
+  })
+  const sharedLiveEnabled = useRouterState({
+    select: ({ matches }) => usesSharedLiveUpdates(matches),
   })
   const settingsHistoryState = useRouterState({
     select: (s) => readHarnessSettingsHistoryState(s.location.state),
@@ -1353,7 +1360,9 @@ function SettingsChrome() {
             {unconfiguredBuildModelGuidance}
           </Banner>
         )}
-        <Outlet />
+        <RepositoryLiveUpdates enabled={sharedLiveEnabled}>
+          <Outlet />
+        </RepositoryLiveUpdates>
       </div>
 
       <dialog

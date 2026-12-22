@@ -1,12 +1,17 @@
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { QueryClient } from "@tanstack/react-query"
+import {
+  QueryClient,
+  QueryObserver,
+  environmentManager,
+} from "@tanstack/react-query"
 import {
   configQueryKey,
   configSelection,
   createConfigQuery,
 } from "../src/config-query.ts"
 import { createHarnessGraphqlClient } from "../src/harness-graphql.ts"
+import { followRepositoryWorkItemsLive } from "../src/refresh-work-items-live.js"
 import { describe, expect, test } from "bun:test"
 
 const requiredConfigFields = [
@@ -80,11 +85,11 @@ describe("shared Harness Config query", () => {
     const live = source("../src/refresh-work-items-live.ts")
 
     expect(home).toContain('from "./config-query.js"')
-    expect(home).toContain("createConfigQuery(graphql)")
+    expect(home).toContain("createConfigQuery(reads)")
     expect(home).not.toMatch(/const configQuery = \{/)
 
     expect(root).toContain('from "../config-query.js"')
-    expect(root).toContain("createConfigQuery(graphql)")
+    expect(root).toContain("createConfigQuery()")
     expect(root).toContain("...configSelection")
     expect(root).not.toMatch(/const configQuery = \{/)
 
@@ -102,11 +107,13 @@ describe("shared Harness Config query", () => {
     expect(home).toMatch(
       /ciGateCatalogQuery[\s\S]*graphqlUnbatched\.query\(\{[\s\S]*ciGateCatalog:/,
     )
-    expect(home).toContain("const configQuery = createConfigQuery(graphql)")
-    expect(home).not.toContain("createConfigQuery(graphqlUnbatched)")
+    expect(home).toContain("const configQuery = createConfigQuery(reads)")
+    expect(home).toContain(
+      "const reads = createHarnessGraphqlClient({ batch: true,",
+    )
 
     expect(root).toContain("const graphql = createHarnessGraphqlClient()")
-    expect(root).toContain("const configQuery = createConfigQuery(graphql)")
+    expect(root).toContain("const configQuery = createConfigQuery()")
     expect(root).not.toContain("createHarnessGraphqlClient({ batch:")
   })
 
@@ -114,7 +121,7 @@ describe("shared Harness Config query", () => {
     const batched = createConfigQuery(
       createHarnessGraphqlClient({ batch: true }),
     )
-    const unbatched = createConfigQuery(createHarnessGraphqlClient())
+    const unbatched = createConfigQuery()
     expect(batched.queryKey).toEqual(["config"])
     expect(unbatched.queryKey).toEqual(batched.queryKey)
 
@@ -136,4 +143,49 @@ describe("shared Harness Config query", () => {
       }
     }
   })
+})
+
+test("the Settings gate recovers after visibility catch-up exhausts retries without a new event", async () => {
+  const wasServer = environmentManager.isServer()
+  environmentManager.setIsServer(() => false)
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: 1, retryDelay: 0, staleTime: 30000 } },
+  })
+  const controller = new AbortController()
+  const documentRef = Object.assign(new EventTarget(), {
+    visibilityState: "visible" as const,
+  })
+  const live = followRepositoryWorkItemsLive({
+    queryClient,
+    signal: controller.signal,
+    documentRef,
+    stream: async ({ signal }) =>
+      new Promise<void>((resolve) =>
+        signal.addEventListener("abort", () => resolve(), { once: true }),
+      ),
+  })
+  let attempts = 0
+  const observer = new QueryObserver(queryClient, {
+    ...createConfigQuery(),
+    initialData: completeConfig,
+    queryFn: async () => {
+      if (++attempts <= 2) throw new Error("offline")
+      return { ...completeConfig, blockingUnfinishedWorkItemCount: 0 }
+    },
+  })
+  const recovered = Promise.withResolvers<void>()
+  const stop = observer.subscribe(({ data }) => {
+    if (data?.blockingUnfinishedWorkItemCount === 0) recovered.resolve()
+  })
+  try {
+    documentRef.dispatchEvent(new Event("visibilitychange"))
+    await recovered.promise
+    expect(attempts).toBe(3)
+  } finally {
+    controller.abort()
+    await live
+    stop()
+    queryClient.clear()
+    environmentManager.setIsServer(() => wasServer)
+  }
 })

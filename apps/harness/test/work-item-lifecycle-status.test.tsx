@@ -10,7 +10,7 @@ import {
 } from "../src/home-page-content.js"
 import { PipelineTicket } from "../src/kanban-board.js"
 import { ui } from "../src/ui.js"
-import { describe, expect, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 
 const waitingForGitHubWorkItem = {
   id: "wi-01J00000000000000000000000",
@@ -62,6 +62,45 @@ const waitingForGitHubWorkItem = {
 } satisfies WorkItem
 
 describe("WorkItemLifecycleStatus", () => {
+  test("Resume shows a server refusal on the still-visible ticket", async () => {
+    const client = new QueryClient()
+    const request = spyOn(globalThis, "fetch").mockResolvedValue(
+      Response.json({ errors: [{ message: "Decision already resolved" }] }),
+    )
+    try {
+      await renderInDom(
+        <QueryClientProvider client={client}>
+          <WorkItemLifecycleStatus
+            compact
+            workItem={{
+              ...waitingForGitHubWorkItem,
+              state: "NEEDS_HUMAN",
+              status: "NEEDS_HUMAN",
+              canResume: true,
+              failureCode: "decision_needed",
+            }}
+          />
+        </QueryClientProvider>,
+        async (card) => {
+          const resume = [...card.querySelectorAll("button")].find(
+            (button) => button.textContent === "Resume",
+          )
+          if (!resume) throw Error("Missing Resume")
+          resume.click()
+          for (let i = 0; i < 100 && !card.querySelector('[role="alert"]'); i++)
+            await Bun.sleep(10)
+          expect(request.mock.calls[0]?.[1]?.body).toContain("resumeWorkItem")
+          expect(card.querySelector('[role="alert"]')?.textContent).toContain(
+            "Decision already resolved",
+          )
+        },
+      )
+    } finally {
+      request.mockRestore()
+      client.clear()
+    }
+  })
+
   test("shows Decision needed and Resume without an answer form or Retry", () => {
     const request = [
       "**High finding fixed.** The regression test passed.",
@@ -634,7 +673,7 @@ async function renderInDom(
   tree: ReactNode,
   inspect?: (
     container: ReturnType<Window["document"]["createElement"]>,
-  ) => void,
+  ) => void | Promise<void>,
 ): Promise<readonly string[]> {
   const previous = new Map<string, { had: boolean; value: unknown }>()
   const g = globalThis as unknown as Record<string, unknown>
@@ -665,7 +704,7 @@ async function renderInDom(
     flushSync(() => {
       root.render(tree)
     })
-    inspect?.(container)
+    await inspect?.(container)
     return warnings
   } finally {
     flushSync(() => {

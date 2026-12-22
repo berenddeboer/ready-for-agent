@@ -1,6 +1,7 @@
 import {
   keepPreviousData,
   useMutation,
+  useMutationState,
   useQuery,
   useQueryClient,
   useSuspenseQuery,
@@ -14,7 +15,6 @@ import {
 import {
   type CSSProperties,
   type FormEvent,
-  Suspense,
   useCallback,
   useEffect,
   useRef,
@@ -93,7 +93,7 @@ import {
   type ProviderRecoveryView,
   providerRecoveryReplacesStatusMessage,
 } from "./provider-recovery-status.js"
-import { followRepositoryIssuesLive } from "./refresh-issues-live.js"
+import { liveReadOptions, refreshLists } from "./refresh-lists.js"
 import {
   type CountObservations,
   countQueryOptions,
@@ -102,12 +102,7 @@ import {
   refreshOpenPullRequestCounts,
 } from "./refresh-open-pull-request-count-live.js"
 import {
-  followRepositoryMembershipLive,
-  liveUpdatesWarningPresentation,
-} from "./refresh-repositories-live.js"
-import {
   completedWorkItemsHistoryQueryKeyPrefix,
-  followRepositoryWorkItemsLive,
   kanbanStatusQueryKeyPrefix,
 } from "./refresh-work-items-live.js"
 import {
@@ -121,6 +116,7 @@ import {
   repositoriesQuery,
 } from "./repositories-query.js"
 import { RepositoryCiGateCardDetails } from "./repository-ci-gate-card.js"
+import { useIssueChanges } from "./repository-live-updates.js"
 import {
   RepositorySettingsCiGateSection,
   ciGateCatalogViewFromQuery,
@@ -160,9 +156,10 @@ const FORGE_TOKEN_SCOPES_DOC_URL =
   "https://github.com/berenddeboer/ready-for-agent/blob/main/docs/forge-token-scopes.md"
 
 const graphql = createHarnessGraphqlClient({ batch: true })
+const reads = createHarnessGraphqlClient({ batch: true, timeoutMs: 10_000 })
 // Forge CI Gate catalog listing must not pin co-batched config/models/backends.
 const graphqlUnbatched = createHarnessGraphqlClient({ batch: false })
-const configQuery = createConfigQuery(graphql)
+export const configQuery = createConfigQuery(reads)
 
 type AgentBackendInfo = {
   id: string
@@ -242,9 +239,10 @@ async function fetchCountObservations(
 }
 
 export const issuesQuery = (repositoryId: string) => ({
+  ...liveReadOptions,
   queryKey: ["issues", repositoryId],
   queryFn: async () => {
-    const result = await graphql.query({
+    const result = await reads.query({
       issues: {
         __args: { repositoryId },
         id: true,
@@ -545,6 +543,7 @@ export const workItemsQuery = (
   const listKind = options.listKind
   const limit = options.limit
   return {
+    ...liveReadOptions,
     queryKey: [
       "work-items",
       repositoryId,
@@ -552,7 +551,7 @@ export const workItemsQuery = (
       limit ?? null,
     ] as const,
     queryFn: async (): Promise<readonly WorkItem[]> => {
-      const result = await graphql.query({
+      const result = await reads.query({
         workItems: {
           __args: {
             repositoryId,
@@ -578,20 +577,26 @@ export type KanbanStatusProjection = {
   }[]
 }
 
-/**
- * Server-owned six-lane Kanban projection. When `repositoryId` is null, covers
- * every configured Repository (filter applied server-side after the shared
- * source windows). Lane membership and ordering are authoritative; the board
- * does not reclassify.
- */
+// The server applies global source windows before filtering. Keep that
+// single projection in the cache and select a view for each observer.
 export const kanbanStatusQuery = (repositoryId: string | null) => ({
-  queryKey: [...kanbanStatusQueryKeyPrefix, repositoryId] as const,
-  // No cross-key placeholder: a repository filter switch must not paint the
-  // previous source set under the new selection while the projection loads.
+  ...liveReadOptions,
+  queryKey: kanbanStatusQueryKeyPrefix,
+  select: (board: KanbanStatusProjection): KanbanStatusProjection => {
+    if (repositoryId === null) return board
+    return {
+      repositoryId,
+      lanes: board.lanes.map((lane) => {
+        const workItems = lane.workItems.filter(
+          (item) => item.repositoryId === repositoryId,
+        )
+        return { ...lane, workItems, count: workItems.length }
+      }),
+    }
+  },
   queryFn: async (): Promise<KanbanStatusProjection> => {
-    const result = await graphql.query({
+    const result = await reads.query({
       kanbanStatus: {
-        __args: repositoryId === null ? {} : { repositoryId },
         repository: { id: true },
         lanes: {
           id: true,
@@ -638,6 +643,7 @@ export type CompletedWorkItemsPage = {
  * Distinct from the Kanban Merged lane (rolling 24 h via `kanbanStatus`).
  */
 export const completedWorkItemsHistoryQuery = (page: number) => ({
+  ...liveReadOptions,
   queryKey: [
     ...completedWorkItemsHistoryQueryKeyPrefix,
     page,
@@ -647,7 +653,7 @@ export const completedWorkItemsHistoryQuery = (page: number) => ({
   // not flash a full-board skeleton (and so live updates stay mounted).
   placeholderData: keepPreviousData,
   queryFn: async (): Promise<CompletedWorkItemsPage> => {
-    const result = await graphql.query({
+    const result = await reads.query({
       completedWorkItems: {
         __args: {
           page,
@@ -665,65 +671,16 @@ export const completedWorkItemsHistoryQuery = (page: number) => ({
   },
 })
 
-const patchWorkItemsCaches = (
-  queryClient: ReturnType<typeof useQueryClient>,
+function refreshWorkItems(
+  client: ReturnType<typeof useQueryClient>,
   repositoryId: string,
-  update: (
-    current: readonly WorkItem[] | undefined,
-  ) => readonly WorkItem[] | undefined,
-) => {
-  for (const [queryKey] of queryClient.getQueriesData<readonly WorkItem[]>({
-    queryKey: ["work-items", repositoryId],
-  })) {
-    queryClient.setQueryData<readonly WorkItem[]>(queryKey, update)
-  }
-
-  // Board tickets come from the server Kanban projection. Keep nested Work
-  // Item rows in sync for pause/start/retry so controls stay responsive without
-  // waiting for the next SSE refresh. Reset (delete) may leave an empty lane
-  // slot until the projection refetches membership.
-  for (const [
-    queryKey,
-    data,
-  ] of queryClient.getQueriesData<KanbanStatusProjection>({
-    queryKey: kanbanStatusQueryKeyPrefix,
-  })) {
-    if (data === undefined) continue
-    let changed = false
-    const lanes = data.lanes.map((lane) => {
-      // Only lanes that already hold this repository's items can change from
-      // pause/start/retry/reset patches scoped by repositoryId.
-      if (!lane.workItems.some((item) => item.repositoryId === repositoryId)) {
-        return lane
-      }
-      const nextItems = update(lane.workItems)
-      if (nextItems === undefined) {
-        return lane
-      }
-      const same =
-        nextItems.length === lane.workItems.length &&
-        nextItems.every((item, index) => item === lane.workItems[index])
-      if (same) {
-        return lane
-      }
-      changed = true
-      return {
-        ...lane,
-        workItems: nextItems,
-        count: nextItems.length,
-      }
-    })
-    if (changed) {
-      queryClient.setQueryData<KanbanStatusProjection>(queryKey, {
-        ...data,
-        lanes,
-      })
-    }
-  }
+) {
+  void refreshLists(client, kanbanStatusQueryKeyPrefix)
+  void refreshLists(client, ["issues", repositoryId])
+  void refreshLists(client, ["work-items", repositoryId])
 }
 
 export function RepositoryCards() {
-  const queryClient = useQueryClient()
   const pathname = useRouterState({ select: (s) => s.location.pathname })
   const { data: repositories } = useSuspenseQuery(repositoriesQuery)
   const { data: addRepositoryCommand } = useSuspenseQuery(
@@ -736,81 +693,16 @@ export function RepositoryCards() {
   const otherCounts = useQuery(
     countQueryOptions(repositories, false, fetchCountObservations),
   )
-  // Populated footer only; empty state uses EmptyRepositoriesBlankSlate.
-  const [liveUpdatesUnavailable, setLiveUpdatesUnavailable] = useState(false)
-  const [issuesChangeCounts, setIssuesChangeCounts] = useState<
-    Readonly<Record<string, number>>
-  >({})
-  const repositoryIdsRef = useRef(repositories.map(({ id }) => id))
-  repositoryIdsRef.current = repositories.map(({ id }) => id)
+  const issuesChangeCounts = useIssueChanges()
   // Stale `/repos/<id>/settings` links: in-dialog not-found over Repos (issue #842).
   const routedRepositoryId = parseRepositorySettingsRepositoryId(pathname)
   const repositoryMissing =
     routedRepositoryId !== undefined &&
     !repositories.some((repository) => repository.id === routedRepositoryId)
 
-  // Repository membership SSE: transport health drives the live-updates
-  // warning; authoritative catch-up and dedicated open-PR counts run
-  // independently and cannot mark a healthy stream unavailable.
-  useEffect(() => {
-    const controller = new AbortController()
-    void followRepositoryMembershipLive({
-      queryClient,
-      repositoriesQuery,
-      signal: controller.signal,
-      onLiveUpdatesUnavailable: setLiveUpdatesUnavailable,
-    })
-    return () => controller.abort()
-  }, [queryClient])
-
-  useEffect(() => {
-    const controller = new AbortController()
-    void followRepositoryIssuesLive({
-      getRepositoryIds: () => repositoryIdsRef.current,
-      onRepositoryChanged: (repositoryId) => {
-        setIssuesChangeCounts((counts) => ({
-          ...counts,
-          [repositoryId]: (counts[repositoryId] ?? 0) + 1,
-        }))
-      },
-      queryClient,
-      queries: {
-        repositories: repositoriesQuery,
-        issues: issuesQuery,
-        workItems: workItemsQuery,
-      },
-      signal: controller.signal,
-    })
-    return () => controller.abort()
-  }, [queryClient])
-
-  useEffect(() => {
-    const controller = new AbortController()
-    void followRepositoryWorkItemsLive({
-      getRepositoryIds: () => repositoryIdsRef.current,
-      queryClient,
-      queries: {
-        workItems: workItemsQuery,
-      },
-      signal: controller.signal,
-    })
-    return () => controller.abort()
-  }, [queryClient])
-
-  const warningPresentation = liveUpdatesWarningPresentation(
-    liveUpdatesUnavailable,
-  )
-  const warning =
-    warningPresentation !== null ? (
-      <Banner className="mb-4" tone="alarm" tag="Live">
-        {warningPresentation.message}
-      </Banner>
-    ) : null
-
   if (repositories.length === 0) {
     return (
       <>
-        {warning}
         <EmptyRepositoriesBlankSlate />
         {repositoryMissing && routedRepositoryId !== undefined && (
           <RepositorySettingsNotFoundDialog repositoryId={routedRepositoryId} />
@@ -821,7 +713,6 @@ export function RepositoryCards() {
 
   return (
     <>
-      {warning}
       <section className={ui.repoCards} aria-label="Configured repositories">
         {repositories.map((repository) => {
           const counts =
@@ -2048,7 +1939,7 @@ function RepositoryCard({
   }, [awaitingRefresh, issuesChangeCount])
 
   const refreshingIssues = refreshIssues.isPending || awaitingRefresh
-  const { data: relevantIssues } = useQuery({
+  const { data: relevantIssues, errorUpdateCount: issueErrors } = useQuery({
     ...issuesQuery(repository.id),
     enabled: repository.issuesReconciledAt !== null,
   })
@@ -2195,12 +2086,7 @@ function RepositoryCard({
       void queryClient.invalidateQueries({
         queryKey: repositoriesQuery.queryKey,
       })
-      void queryClient.invalidateQueries({
-        queryKey: ["work-items", repository.id],
-      })
-      void queryClient.invalidateQueries({
-        queryKey: kanbanStatusQueryKeyPrefix,
-      })
+      refreshWorkItems(queryClient, repository.id)
     },
   })
   const ciRepairStartError = startCiRepair.isError
@@ -3589,13 +3475,16 @@ function RepositoryCard({
                       . Issues may be out of date.
                     </Banner>
                   )}
-                  <Suspense fallback={<RepositoryIssuesSkeleton />}>
+                  {relevantIssues === undefined ? (
+                    <RepositoryIssuesSkeleton failed={issueErrors > 0} />
+                  ) : (
                     <RepositoryIssues
+                      issues={relevantIssues}
                       repository={repository}
                       workItems={workItems}
                       workItemsLoading={workItemsLoading}
                     />
-                  </Suspense>
+                  )}
                 </>
               )}
             </div>
@@ -3617,15 +3506,16 @@ function RepositoryCard({
 }
 
 function RepositoryIssues({
+  issues,
   repository,
   workItems,
   workItemsLoading,
 }: {
+  issues: readonly RepositoryIssue[]
   repository: Repository
   workItems: readonly WorkItem[]
   workItemsLoading: boolean
 }) {
-  const { data: issues } = useSuspenseQuery(issuesQuery(repository.id))
   // Session Telemetry is route-owned at root (`/session/<work-item-id>/telemetry`).
   const navigate = useNavigate()
   const onOpenSession = (workItemId: string, sessionId: string) => {
@@ -3719,16 +3609,42 @@ function RepositoryIssues({
   )
 }
 
-function invalidatePipelineAfterStart(
-  queryClient: ReturnType<typeof useQueryClient>,
-) {
-  const boards = { queryKey: kanbanStatusQueryKeyPrefix }
-  // A pre-action response could otherwise mark an inactive board fresh again.
-  void queryClient.cancelQueries(boards)
-  void queryClient.invalidateQueries(boards)
+// The mutation outlives its row when the operator visits Pipeline.
+function useIssueActions(issue: RepositoryIssue) {
+  const actionKey = [
+    "issue-action",
+    issue.repositoryId,
+    issue.issueTracker,
+    issue.nativeId,
+  ]
+  const cache = useQueryClient().getMutationCache()
+  // Opening a fresh dialog resets the row's shared errors too. Resetting
+  // a mutation observer alone leaves its previous failure in the cache.
+  const clearFailures = () => {
+    for (const failed of cache.findAll({
+      mutationKey: actionKey,
+      status: "error",
+    })) {
+      cache.remove(failed)
+    }
+  }
+  const actions = useMutationState({
+    filters: { mutationKey: actionKey },
+    select: (mutation) => ({
+      action: mutation.options.mutationKey?.at(-1),
+      status: mutation.state.status,
+      error: mutation.state.error,
+    }),
+  })
+  const pendingActions = actions
+    .filter((entry) => entry.status === "pending")
+    .map((entry) => entry.action)
+  const latest = actions.at(-1)
+  const failure = latest?.status === "error" ? latest : undefined
+  return { actionKey, pendingActions, failure, clearFailures }
 }
 
-function ParentIssueGroup({
+export function ParentIssueGroup({
   parent,
   childIssues,
   closedChildren,
@@ -3755,39 +3671,11 @@ function ParentIssueGroup({
       directChildren: childIssues,
       workItemsLoading,
     })
-  const applyCoveredWorkItems = (covered: readonly WorkItem[]) => {
-    invalidatePipelineAfterStart(queryClient)
-    const byId = new Map(covered.map((item) => [item.id, item]))
-    for (const [queryKey] of queryClient.getQueriesData<readonly WorkItem[]>({
-      queryKey: ["work-items", parent.repositoryId],
-    })) {
-      // queryKey: ["work-items", repositoryId, listKind | null, limit | null]
-      const listKind = queryKey[2]
-      const allowAppend = listKind === null || listKind === "WORKING"
-      queryClient.setQueryData<readonly WorkItem[]>(queryKey, (current) => {
-        const next: WorkItem[] = []
-        const seen = new Set<string>()
-        for (const item of current ?? []) {
-          const updated = byId.get(item.id)
-          if (updated !== undefined) {
-            next.push(updated)
-            seen.add(item.id)
-          } else {
-            next.push(item)
-          }
-        }
-        if (allowAppend) {
-          for (const item of covered) {
-            if (!seen.has(item.id)) {
-              next.push(item)
-            }
-          }
-        }
-        return next
-      })
-    }
-  }
+  const refresh = () => refreshWorkItems(queryClient, parent.repositoryId)
+  const { actionKey, pendingActions, failure, clearFailures } =
+    useIssueActions(parent)
   const implementAll = useMutation({
+    mutationKey: [...actionKey, "implementAll"],
     mutationFn: async () => {
       const result = await graphql.mutation({
         implementAllWithAutoMerge: {
@@ -3800,12 +3688,10 @@ function ParentIssueGroup({
       })
       return result.implementAllWithAutoMerge
     },
-    // Covered rows may be newly created or adopted (same id, updated mergeMode).
-    // Update matching ids in every work-items cache; only append missing ids
-    // into the default Issues list and Jobs WORKING (never Failed/Completed).
-    onSuccess: applyCoveredWorkItems,
+    onSuccess: refresh,
   })
   const implementWith = useMutation({
+    mutationKey: [...actionKey, "implementWith"],
     mutationFn: async (input: ImplementWithSubmitInput) => {
       const result = await graphql.mutation({
         implementWith: {
@@ -3820,12 +3706,12 @@ function ParentIssueGroup({
       })
       return result.implementWith
     },
-    onSuccess: (covered) => {
+    onSuccess: () => {
       setImplementWithOpen(false)
-      applyCoveredWorkItems(covered)
       void queryClient.invalidateQueries({
         queryKey: ["agentBackendStatus"],
       })
+      refresh()
     },
   })
 
@@ -3844,6 +3730,9 @@ function ParentIssueGroup({
             >
               {parent.title}
             </a>
+            {pendingActions.length > 0 && (
+              <span role="status">Starting...</span>
+            )}
             {parent.issueAuthor !== null && parent.issueAuthor !== "" && (
               <span className={ui.repoIssueAuthor}>{parent.issueAuthor}</span>
             )}
@@ -3868,8 +3757,7 @@ function ParentIssueGroup({
               <ParentIssueActionsMenu
                 displayId={parent.displayId}
                 menuId={parent.id}
-                implementAllPending={implementAll.isPending}
-                implementWithPending={implementWith.isPending}
+                pending={pendingActions.length > 0}
                 // Error Banner is in-flow under the summary (not under the kebab).
                 errorMessage={null}
                 onImplementAllWithAutoMerge={() => {
@@ -3877,7 +3765,7 @@ function ParentIssueGroup({
                   implementAll.mutate()
                 }}
                 onImplementAllWith={() => {
-                  implementAll.reset()
+                  clearFailures()
                   implementWith.reset()
                   setImplementWithOpen(true)
                 }}
@@ -3885,8 +3773,7 @@ function ParentIssueGroup({
             )}
           </span>
         </summary>
-        {(implementAll.isError ||
-          (implementWith.isError && !implementWithOpen)) && (
+        {failure && !implementWithOpen && (
           <Banner
             className={cx(ui.bannerCompact, ui.parentIssueError)}
             tone="alarm"
@@ -3894,12 +3781,11 @@ function ParentIssueGroup({
             role="alert"
           >
             {startWorkBannerMessage({
-              error: implementAll.isError
-                ? implementAll.error
-                : implementWith.error,
-              fallback: implementAll.isError
-                ? "Could not start Implement all with auto-merge. Refresh the issues and try again."
-                : "Could not start Implement all with... Refresh the issues and try again.",
+              error: failure.error,
+              fallback:
+                failure.action === "implementAll"
+                  ? "Could not start Implement all with auto-merge. Refresh the issues and try again."
+                  : "Could not start Implement all with... Refresh the issues and try again.",
             })}
           </Banner>
         )}
@@ -3929,7 +3815,7 @@ function ParentIssueGroup({
             reviewThinkingLevel: repository.reviewThinkingLevel,
           }}
           initialMergePolicy={repository.mergePolicy}
-          submitPending={implementWith.isPending}
+          submitPending={pendingActions.includes("implementWith")}
           submitError={
             implementWith.isError
               ? startWorkBannerMessage({
@@ -3941,7 +3827,7 @@ function ParentIssueGroup({
           }
           onSubmit={(input) => implementWith.mutate(input)}
           onCancel={() => {
-            if (!implementWith.isPending) {
+            if (!pendingActions.includes("implementWith")) {
               setImplementWithOpen(false)
             }
           }}
@@ -3966,7 +3852,6 @@ export function RepositoryIssueRow({
 }) {
   const [implementWithOpen, setImplementWithOpen] = useState(false)
   const queryClient = useQueryClient()
-  const query = workItemsQuery(issue.repositoryId)
   const issueWorkItems = workItems.filter(
     (workItem) =>
       workItem.origin === "ISSUE" &&
@@ -3982,14 +3867,11 @@ export function RepositoryIssueRow({
   })
   const canImplementNow = canImplement
   const canQueueNow = canQueue
-  const onImplementSuccess = (workItem: WorkItem) => {
-    queryClient.setQueryData<readonly WorkItem[]>(query.queryKey, (current) => [
-      ...(current ?? []),
-      workItem,
-    ])
-    invalidatePipelineAfterStart(queryClient)
-  }
+  const refresh = () => refreshWorkItems(queryClient, issue.repositoryId)
+  const { actionKey, pendingActions, failure, clearFailures } =
+    useIssueActions(issue)
   const implementNow = useMutation({
+    mutationKey: [...actionKey, "implementNow"],
     mutationFn: async () => {
       const result = await graphql.mutation({
         implementNow: {
@@ -4002,9 +3884,10 @@ export function RepositoryIssueRow({
       })
       return result.implementNow
     },
-    onSuccess: onImplementSuccess,
+    onSuccess: refresh,
   })
   const implementCiRepair = useMutation({
+    mutationKey: [...actionKey, "implementCiRepair"],
     mutationFn: async () => {
       const result = await graphql.mutation({
         implementCiRepair: {
@@ -4017,9 +3900,10 @@ export function RepositoryIssueRow({
       })
       return result.implementCiRepair
     },
-    onSuccess: onImplementSuccess,
+    onSuccess: refresh,
   })
   const implementWith = useMutation({
+    mutationKey: [...actionKey, "implementWith"],
     mutationFn: async (input: ImplementWithSubmitInput) => {
       const result = await graphql.mutation({
         implementWith: {
@@ -4034,17 +3918,16 @@ export function RepositoryIssueRow({
       })
       return result.implementWith
     },
-    onSuccess: (workItems) => {
+    onSuccess: () => {
       setImplementWithOpen(false)
-      const [workItem] = workItems
-      if (workItem === undefined) return
-      onImplementSuccess(workItem)
       void queryClient.invalidateQueries({
         queryKey: ["agentBackendStatus"],
       })
+      refresh()
     },
   })
   const implementLocally = useMutation({
+    mutationKey: [...actionKey, "implementLocally"],
     mutationFn: async () => {
       const result = await graphql.mutation({
         implementLocally: {
@@ -4057,9 +3940,10 @@ export function RepositoryIssueRow({
       })
       return result.implementLocally
     },
-    onSuccess: onImplementSuccess,
+    onSuccess: refresh,
   })
   const queueIssue = useMutation({
+    mutationKey: [...actionKey, "queueIssue"],
     mutationFn: async () => {
       const result = await graphql.mutation({
         queue: {
@@ -4072,14 +3956,9 @@ export function RepositoryIssueRow({
       })
       return result.queue
     },
-    onSuccess: onImplementSuccess,
+    onSuccess: refresh,
   })
-  const implementPending =
-    implementNow.isPending ||
-    implementCiRepair.isPending ||
-    implementWith.isPending ||
-    implementLocally.isPending ||
-    queueIssue.isPending
+  const implementPending = pendingActions.length > 0
   const canImplementCiRepair =
     canImplementNow &&
     repository.ciGate.status === "CLOSED" &&
@@ -4099,10 +3978,7 @@ export function RepositoryIssueRow({
     implementCiRepair.mutate()
   }
   const startImplementWith = () => {
-    implementNow.reset()
-    implementCiRepair.reset()
-    implementLocally.reset()
-    queueIssue.reset()
+    clearFailures()
     implementWith.reset()
     setImplementWithOpen(true)
   }
@@ -4153,10 +4029,11 @@ export function RepositoryIssueRow({
                 >
                   <path d="M8 5.14v13.72a1 1 0 0 0 1.53.85l10.12-6.86a1 1 0 0 0 0-1.7L9.53 4.29A1 1 0 0 0 8 5.14Z" />
                 </svg>
-                {implementPending ? "Starting..." : "Implement"}
+                Implement
               </button>
             )}
           </span>
+          {implementPending && <span role="status">Starting...</span>}
           {issue.issueAuthor !== null && issue.issueAuthor !== "" && (
             <span className={ui.repoIssueAuthor}>{issue.issueAuthor}</span>
           )}
@@ -4186,11 +4063,7 @@ export function RepositoryIssueRow({
               onOpenSession={onOpenSession}
             />
           )}
-          {(implementNow.isError ||
-            implementCiRepair.isError ||
-            implementWith.isError ||
-            implementLocally.isError ||
-            queueIssue.isError) && (
+          {failure && !implementWithOpen && (
             <Banner
               className={cx(ui.bannerCompact, ui.repoIssueError)}
               tone="alarm"
@@ -4198,18 +4071,11 @@ export function RepositoryIssueRow({
               role="alert"
             >
               {startWorkBannerMessage({
-                error: queueIssue.isError
-                  ? queueIssue.error
-                  : implementNow.isError
-                    ? implementNow.error
-                    : implementCiRepair.isError
-                      ? implementCiRepair.error
-                      : implementWith.isError
-                        ? implementWith.error
-                        : implementLocally.error,
-                fallback: queueIssue.isError
-                  ? "Could not queue issue. Refresh the issues and try again."
-                  : "Could not start implementation. Refresh the issues and try again.",
+                error: failure.error,
+                fallback:
+                  failure.action === "queueIssue"
+                    ? "Could not queue issue. Refresh the issues and try again."
+                    : "Could not start implementation. Refresh the issues and try again.",
               })}
             </Banner>
           )}
@@ -4241,10 +4107,6 @@ export function RepositoryIssueRow({
             canImplementCiRepair={canImplementCiRepair}
             canQueue={canQueueNow}
             implementPending={implementPending}
-            implementNowPending={implementNow.isPending}
-            implementCiRepairPending={implementCiRepair.isPending}
-            implementLocallyPending={implementLocally.isPending}
-            queuePending={queueIssue.isPending}
             onImplementNow={startImplementNow}
             onImplementCiRepair={startImplementCiRepair}
             onImplementWith={startImplementWith}
@@ -4265,7 +4127,7 @@ export function RepositoryIssueRow({
             reviewThinkingLevel: repository.reviewThinkingLevel,
           }}
           initialMergePolicy={repository.mergePolicy}
-          submitPending={implementWith.isPending}
+          submitPending={pendingActions.includes("implementWith")}
           submitError={
             implementWith.isError
               ? startWorkBannerMessage({
@@ -4277,7 +4139,7 @@ export function RepositoryIssueRow({
           }
           onSubmit={(input) => implementWith.mutate(input)}
           onCancel={() => {
-            if (!implementWith.isPending) {
+            if (!pendingActions.includes("implementWith")) {
               setImplementWithOpen(false)
             }
           }}
@@ -4305,13 +4167,7 @@ export function JobsCardSkeleton() {
 
 export function WorkItemPauseButton({ workItem }: { workItem: WorkItem }) {
   const queryClient = useQueryClient()
-  const updateWorkItem = (updated: WorkItem) => {
-    patchWorkItemsCaches(queryClient, workItem.repositoryId, (current) =>
-      current?.map((candidate) =>
-        candidate.id === updated.id ? updated : candidate,
-      ),
-    )
-  }
+  const refresh = () => refreshWorkItems(queryClient, workItem.repositoryId)
   const pause = useMutation({
     mutationFn: async () => {
       const result = await graphql.mutation({
@@ -4322,7 +4178,7 @@ export function WorkItemPauseButton({ workItem }: { workItem: WorkItem }) {
       })
       return result.pauseWorkItem
     },
-    onSuccess: updateWorkItem,
+    onSuccess: refresh,
   })
   const interrupt = useMutation({
     mutationFn: async () => {
@@ -4334,7 +4190,7 @@ export function WorkItemPauseButton({ workItem }: { workItem: WorkItem }) {
       })
       return result.interruptWorkItem
     },
-    onSuccess: updateWorkItem,
+    onSuccess: refresh,
   })
   const start = useMutation({
     mutationFn: async () => {
@@ -4346,7 +4202,7 @@ export function WorkItemPauseButton({ workItem }: { workItem: WorkItem }) {
       })
       return result.startWorkItem
     },
-    onSuccess: updateWorkItem,
+    onSuccess: refresh,
   })
 
   const control = workItemPauseControl({
@@ -4550,13 +4406,7 @@ export function WorkItemLifecycleStatus({
   const [expandedEarlierLanes, setExpandedEarlierLanes] = useState(
     () => new Set<LifecyclePipelineLaneId>(),
   )
-  const patchWorkItem = (updated: WorkItem) => {
-    patchWorkItemsCaches(queryClient, workItem.repositoryId, (current) =>
-      current?.map((candidate) =>
-        candidate.id === updated.id ? updated : candidate,
-      ),
-    )
-  }
+  const refresh = () => refreshWorkItems(queryClient, workItem.repositoryId)
   const retry = useMutation({
     mutationFn: async () => {
       const result = await graphql.mutation({
@@ -4567,7 +4417,7 @@ export function WorkItemLifecycleStatus({
       })
       return result.retryWorkItem
     },
-    onSuccess: patchWorkItem,
+    onSuccess: refresh,
   })
   const resumeDecision = useMutation({
     mutationFn: async (specWaiver?: {
@@ -4585,7 +4435,7 @@ export function WorkItemLifecycleStatus({
       })
       return result.resumeWorkItem
     },
-    onSuccess: patchWorkItem,
+    onSuccess: refresh,
   })
   const authorizeAsCiRepair = useMutation({
     mutationFn: async () => {
@@ -4597,7 +4447,7 @@ export function WorkItemLifecycleStatus({
       })
       return result.authorizeWorkItemAsCiRepair
     },
-    onSuccess: patchWorkItem,
+    onSuccess: refresh,
   })
   const reset = useMutation({
     mutationFn: async () => {
@@ -4608,11 +4458,7 @@ export function WorkItemLifecycleStatus({
       })
       return result.resetWorkItem
     },
-    onSuccess: (deletedId) => {
-      patchWorkItemsCaches(queryClient, workItem.repositoryId, (current) =>
-        current?.filter((candidate) => candidate.id !== deletedId),
-      )
-    },
+    onSuccess: refresh,
   })
   const actionsPending =
     retry.isPending ||
@@ -5118,6 +4964,19 @@ export function WorkItemLifecycleStatus({
           Could not authorize this Work Item as CI Gate Bypass.
         </Banner>
       )}
+      {resumeDecision.isError && (
+        <Banner
+          className={cx(ui.bannerCompact, "mt-1.5")}
+          tone="alarm"
+          tag="Error"
+          role="alert"
+        >
+          {startWorkBannerMessage({
+            error: resumeDecision.error,
+            fallback: "Could not resume this job.",
+          })}
+        </Banner>
+      )}
       {retry.isError && (
         <Banner
           className={cx(ui.bannerCompact, "mt-1.5")}
@@ -5134,7 +4993,14 @@ export function WorkItemLifecycleStatus({
   )
 }
 
-function RepositoryIssuesSkeleton() {
+export function RepositoryIssuesSkeleton({ failed }: { failed: boolean }) {
+  if (failed) {
+    return (
+      <Banner tone="alarm" tag="Error" role="alert">
+        Could not load issues. Retrying automatically.
+      </Banner>
+    )
+  }
   return (
     <div
       className="grid gap-2"

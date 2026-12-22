@@ -16,7 +16,6 @@ import {
   repositoriesQuery,
 } from "./home-page-content.js"
 import { useJobsRepositoryFilter } from "./jobs-repository-filter.js"
-import { KanbanLiveUpdates } from "./kanban-live.js"
 import {
   formatDuration,
   formatStartedAgo,
@@ -373,10 +372,14 @@ function KanbanJobsBoard() {
   } = useQuery(kanbanStatusQuery(selectedRepositoryId))
   // Issue titles/URLs enrich tickets; membership never comes from this list.
   const issueQueries = useQueries({
-    queries: repositories.map((repository) => issuesQuery(repository.id)),
+    queries: repositories
+      .filter(
+        ({ id }) =>
+          selectedRepositoryId === null || selectedRepositoryId === id,
+      )
+      .map((repository) => issuesQuery(repository.id)),
   })
 
-  const repositoryIds = repositories.map(({ id }) => id)
   const repositoryById = new Map(
     repositories.map((repository) => [repository.id, repository] as const),
   )
@@ -425,18 +428,14 @@ function KanbanJobsBoard() {
 
   if (kanbanFailed && kanbanStatus === undefined) {
     return (
-      <>
-        <KanbanLiveUpdates repositoryIds={repositoryIds} />
-        <Banner tone="alarm" tag="Error" role="alert">
-          Could not load jobs. Please try again.
-        </Banner>
-      </>
+      <Banner tone="alarm" tag="Error" role="alert">
+        Could not load jobs. Please try again.
+      </Banner>
     )
   }
 
   return (
     <article>
-      <KanbanLiveUpdates repositoryIds={repositoryIds} />
       {/* Switcher + filters live in sticky root chrome (JobsViewSwitcher). */}
       <div id="jobs-panel-pipeline">
         <fieldset className={ui.laneSwitcher}>

@@ -913,28 +913,8 @@ describe("ImplementWithDialog interaction", () => {
   })
 })
 
-describe("Implement With leaf dialog caller", () => {
-  test("reads the mutation list's only Work Item", () => {
-    const source = readFileSync(
-      join(import.meta.dir, "../src/home-page-content.tsx"),
-      "utf8",
-    )
-    const rowStart = source.indexOf("function RepositoryIssueRow")
-    expect(rowStart).toBeGreaterThan(-1)
-    const start = source.indexOf("const implementWith = useMutation", rowStart)
-    expect(start).toBeGreaterThan(-1)
-    const caller = source.slice(
-      start,
-      source.indexOf("const implementLocally = useMutation", start),
-    )
-    expect(caller).toContain("return result.implementWith")
-    expect(caller).toContain("const [workItem] = workItems")
-    expect(caller).toContain("onImplementSuccess(workItem)")
-  })
-})
-
 describe("Implement With parent dialog caller", () => {
-  test("forwards the covered list and opens the parent dialog", () => {
+  test("opens the parent dialog", () => {
     const source = readFileSync(
       join(import.meta.dir, "../src/home-page-content.tsx"),
       "utf8",
@@ -944,7 +924,6 @@ describe("Implement With parent dialog caller", () => {
     expect(groupStart).toBeGreaterThan(-1)
     const group = source.slice(groupStart, groupEnd)
     expect(group).toContain("return result.implementWith")
-    expect(group).toContain("applyCoveredWorkItems(covered)")
     expect(group).toContain('target="parent"')
     expect(group).toContain("Implement all with...")
     expect(group).not.toContain("Implement now")

@@ -75,7 +75,9 @@ describe("Repository Work Item live-query coordination", () => {
         return { unfinishedWorkItemCount }
       },
     }
-    await queryClient.fetchQuery({ ...configQuery, staleTime: 0 })
+    observeQuery(queryClient, configQuery)
+    observeQuery(queryClient, queries.workItems(repositoryId))
+    observeQuery(queryClient, queries.workItems(otherRepositoryId))
 
     let releaseInvalidation: (() => void) | undefined
     const invalidation = new Promise<void>((resolve) => {
@@ -89,9 +91,7 @@ describe("Repository Work Item live-query coordination", () => {
 
     const controller = new AbortController()
     const live = followRepositoryWorkItemsLive({
-      getRepositoryIds: () => [repositoryId, otherRepositoryId],
       queryClient,
-      queries,
       signal: controller.signal,
       retryDelayMs: 10,
       stream: async ({ onConnected, onChange: handleChange, signal }) => {
@@ -123,6 +123,7 @@ describe("Repository Work Item live-query coordination", () => {
     const fetchesBeforeInvalidation = {
       selectedWorkItems: selectedWorkItemsFetches,
       config: configFetches,
+      other: otherWorkItemsFetches,
     }
     releaseInvalidation?.()
 
@@ -151,7 +152,7 @@ describe("Repository Work Item live-query coordination", () => {
     expect(configFetches).toBeGreaterThan(fetchesBeforeInvalidation.config)
     // Initial connection refetches both displayed Repositories, but the
     // selected invalidation does not refetch the other Repository again.
-    expect(otherWorkItemsFetches).toBe(1)
+    expect(otherWorkItemsFetches).toBe(fetchesBeforeInvalidation.other)
     const selectedWorkItemsBeforeOtherInvalidation = selectedWorkItemsFetches
     const otherWorkItemsBeforeOtherInvalidation = otherWorkItemsFetches
     await onChange?.(otherRepositoryId)
@@ -191,7 +192,7 @@ describe("Repository Work Item live-query coordination", () => {
       },
     }
     const kanbanStatusQuery = {
-      queryKey: [...kanbanStatusQueryKeyPrefix, null] as const,
+      queryKey: kanbanStatusQueryKeyPrefix,
       queryFn: async (): Promise<KanbanPayload> => {
         kanbanFetches += 1
         return kanbanPayload
@@ -215,11 +216,7 @@ describe("Repository Work Item live-query coordination", () => {
 
     const controller = new AbortController()
     const live = followRepositoryWorkItemsLive({
-      getRepositoryIds: () => [repositoryId],
       queryClient,
-      queries: {
-        workItems: () => workItemsQuery,
-      },
       signal: controller.signal,
       retryDelayMs: 10,
       stream: async ({ onConnected, onChange, signal }) => {
@@ -251,83 +248,9 @@ describe("Repository Work Item live-query coordination", () => {
     ).toEqual({
       lanes: [{ id: "BUILD", count: 1 }],
     })
-    expect(workItemsFetches).toBeGreaterThan(1)
+    expect(workItemsFetches).toBe(1)
 
     unsubscribeKanban()
-    controller.abort()
-    await live
-  })
-
-  test("an invalidation replaces a stale in-flight Work Item fetch", async () => {
-    const repositoryId = "repo-01JSELECTED000000000000000"
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    })
-    let resolveStale:
-      | ((items: readonly { status: string }[]) => void)
-      | undefined
-    const staleResponse = new Promise<readonly { status: string }[]>(
-      (resolve) => {
-        resolveStale = resolve
-      },
-    )
-    let workItemFetches = 0
-    const workItemsQuery = {
-      queryKey: ["work-items", repositoryId] as const,
-      queryFn: async () => {
-        workItemFetches += 1
-        if (workItemFetches === 1) return staleResponse
-        return [{ status: "RUNNING" }]
-      },
-    }
-    let onChange:
-      | ((changedRepositoryId: string) => void | Promise<void>)
-      | undefined
-    let subscribed: (() => void) | undefined
-    const subscribedPromise = new Promise<void>((resolve) => {
-      subscribed = resolve
-    })
-    const controller = new AbortController()
-    const live = followRepositoryWorkItemsLive({
-      getRepositoryIds: () => [repositoryId],
-      queryClient,
-      queries: {
-        workItems: () => workItemsQuery,
-      },
-      signal: controller.signal,
-      stream: async ({ onChange: handleChange, signal }) => {
-        onChange = handleChange
-        subscribed?.()
-        await new Promise<void>((resolve) => {
-          signal.addEventListener("abort", () => resolve(), { once: true })
-        })
-      },
-    })
-
-    await subscribedPromise
-    const staleFetch = queryClient.fetchQuery({
-      ...workItemsQuery,
-      staleTime: 0,
-    })
-    await Bun.sleep(0)
-    expect(workItemFetches).toBe(1)
-
-    await onChange?.(repositoryId)
-    expect(workItemFetches).toBe(2)
-    expect(
-      queryClient.getQueryData<ReadonlyArray<{ status: string }>>(
-        workItemsQuery.queryKey,
-      ),
-    ).toEqual([{ status: "RUNNING" }])
-
-    resolveStale?.([{ status: "QUEUED" }])
-    await staleFetch.catch(() => undefined)
-    expect(
-      queryClient.getQueryData<ReadonlyArray<{ status: string }>>(
-        workItemsQuery.queryKey,
-      ),
-    ).toEqual([{ status: "RUNNING" }])
-
     controller.abort()
     await live
   })
@@ -356,18 +279,15 @@ describe("Repository Work Item live-query coordination", () => {
     }
 
     const controller = new AbortController()
-    const live = followRepositoryWorkItemsLive({
-      getRepositoryIds: () => [repositoryId],
-      queryClient,
-      queries: {
-        workItems: (id: string) => ({
-          queryKey: ["work-items", id],
-          queryFn: async () => {
-            if (id === repositoryId) workItemsFetches += 1
-            return []
-          },
-        }),
+    observeQuery(queryClient, {
+      queryKey: ["work-items", repositoryId],
+      queryFn: async () => {
+        workItemsFetches += 1
+        return []
       },
+    })
+    const live = followRepositoryWorkItemsLive({
+      queryClient,
       signal: controller.signal,
       documentRef,
       stream: async ({ onConnected, signal }) => {
@@ -424,14 +344,7 @@ describe("Repository Work Item live-query coordination", () => {
     })
     const controller = new AbortController()
     const live = followRepositoryWorkItemsLive({
-      getRepositoryIds: () => [repositoryId],
       queryClient,
-      queries: {
-        workItems: (id: string) => ({
-          queryKey: ["work-items", id] as const,
-          queryFn: async () => [],
-        }),
-      },
       signal: controller.signal,
       stream: async ({ onConnected, onChange: handleChange, signal }) => {
         onChange = handleChange
@@ -502,18 +415,15 @@ describe("Repository Work Item live-query coordination", () => {
         connected = resolve
       })
       const controller = new AbortController()
-      const live = followRepositoryWorkItemsLive({
-        getRepositoryIds: () => [repositoryId],
-        queryClient,
-        queries: {
-          workItems: (id: string) => ({
-            queryKey: ["work-items", id] as const,
-            queryFn: async () => {
-              workItemsFetches += 1
-              return []
-            },
-          }),
+      observeQuery(queryClient, {
+        queryKey: ["work-items", repositoryId],
+        queryFn: async () => {
+          workItemsFetches += 1
+          return []
         },
+      })
+      const live = followRepositoryWorkItemsLive({
+        queryClient,
         signal: controller.signal,
         documentRef,
         stream: async ({ onConnected, onChange: handleChange, signal }) => {
@@ -585,14 +495,7 @@ describe("Repository Work Item live-query coordination", () => {
     })
     const controller = new AbortController()
     const live = followRepositoryWorkItemsLive({
-      getRepositoryIds: () => [repositoryId],
       queryClient,
-      queries: {
-        workItems: (id: string) => ({
-          queryKey: ["work-items", id] as const,
-          queryFn: async () => [],
-        }),
-      },
       signal: controller.signal,
       stream: async ({ onConnected, onChange: handleChange, signal }) => {
         onChange = handleChange
@@ -615,7 +518,6 @@ describe("Repository Work Item live-query coordination", () => {
   })
 
   test("tab visibility also refetches active committed pull request counts", async () => {
-    const repositoryId = "repo-01JSELECTED000000000000000"
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     })
@@ -653,14 +555,7 @@ describe("Repository Work Item live-query coordination", () => {
 
     const controller = new AbortController()
     const live = followRepositoryWorkItemsLive({
-      getRepositoryIds: () => [repositoryId],
       queryClient,
-      queries: {
-        workItems: (id: string) => ({
-          queryKey: ["work-items", id],
-          queryFn: async () => [],
-        }),
-      },
       signal: controller.signal,
       documentRef,
       stream: async ({ onConnected, signal }) => {
@@ -725,14 +620,7 @@ describe("Repository Work Item live-query coordination", () => {
     })
     const controller = new AbortController()
     const live = followRepositoryWorkItemsLive({
-      getRepositoryIds: () => [repositoryId, otherRepositoryId],
       queryClient,
-      queries: {
-        workItems: (id: string) => ({
-          queryKey: ["work-items", id] as const,
-          queryFn: async () => [],
-        }),
-      },
       signal: controller.signal,
       // Mirror production: await each onChange before reading the next event.
       stream: async ({ onConnected, onChange, signal }) => {
@@ -815,14 +703,7 @@ describe("Repository Work Item live-query coordination", () => {
     })
     const controller = new AbortController()
     const live = followRepositoryWorkItemsLive({
-      getRepositoryIds: () => [repositoryId],
       queryClient,
-      queries: {
-        workItems: (id: string) => ({
-          queryKey: ["work-items", id] as const,
-          queryFn: async () => [],
-        }),
-      },
       signal: controller.signal,
       retryDelayMs: 15,
       stream: async ({ onConnected, onChange, signal }) => {
@@ -867,7 +748,6 @@ describe("Repository Work Item live-query coordination", () => {
   })
 
   test("a second visibility refresh runs a trailing pass", async () => {
-    const repositoryId = "repo-01JSELECTED000000000000000"
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     })
@@ -912,14 +792,7 @@ describe("Repository Work Item live-query coordination", () => {
 
     const controller = new AbortController()
     const live = followRepositoryWorkItemsLive({
-      getRepositoryIds: () => [repositoryId],
       queryClient,
-      queries: {
-        workItems: (id: string) => ({
-          queryKey: ["work-items", id],
-          queryFn: async () => [],
-        }),
-      },
       signal: controller.signal,
       documentRef,
       stream: async ({ onConnected, signal }) => {
@@ -991,14 +864,7 @@ describe("Repository Work Item live-query coordination", () => {
     })
     const controller = new AbortController()
     const live = followRepositoryWorkItemsLive({
-      getRepositoryIds: () => [repositoryId],
       queryClient,
-      queries: {
-        workItems: (id: string) => ({
-          queryKey: ["work-items", id] as const,
-          queryFn: async () => [],
-        }),
-      },
       signal: controller.signal,
       stream: async ({ onConnected, onChange, signal }) => {
         await onConnected()
@@ -1041,7 +907,6 @@ describe("Repository Work Item live-query coordination", () => {
   })
 
   test("visibility refresh keeps retrying after failure", async () => {
-    const repositoryId = "repo-01JSELECTED000000000000000"
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     })
@@ -1084,14 +949,7 @@ describe("Repository Work Item live-query coordination", () => {
 
     const controller = new AbortController()
     const live = followRepositoryWorkItemsLive({
-      getRepositoryIds: () => [repositoryId],
       queryClient,
-      queries: {
-        workItems: (id: string) => ({
-          queryKey: ["work-items", id],
-          queryFn: async () => [],
-        }),
-      },
       signal: controller.signal,
       documentRef,
       retryDelayMs: 15,
@@ -1161,14 +1019,7 @@ describe("Repository Work Item live-query coordination", () => {
     })
     const controller = new AbortController()
     const live = followRepositoryWorkItemsLive({
-      getRepositoryIds: () => [repositoryId],
       queryClient,
-      queries: {
-        workItems: (id: string) => ({
-          queryKey: ["work-items", id] as const,
-          queryFn: async () => [],
-        }),
-      },
       signal: controller.signal,
       stream: async ({ onConnected, onChange, signal }) => {
         await onConnected()
@@ -1221,71 +1072,6 @@ describe("Repository Work Item live-query coordination", () => {
     stopObserving()
   })
 
-  test("abort cancels in-flight Work Item refreshes", async () => {
-    const repositoryId = "repo-01JSELECTED000000000000000"
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    })
-    let workItemFetches = 0
-    let releaseWorkItemFetch: (() => void) | undefined
-    const workItemsQuery = {
-      queryKey: ["work-items", repositoryId] as const,
-      queryFn: async () => {
-        workItemFetches += 1
-        if (workItemFetches >= 2) {
-          await new Promise<void>((resolve) => {
-            releaseWorkItemFetch = resolve
-          })
-        }
-        return [{ id: `wi-${workItemFetches}` }]
-      },
-    }
-
-    let onChange: ((repositoryId: string) => void | Promise<void>) | undefined
-    let connected: (() => void) | undefined
-    const connectedPromise = new Promise<void>((resolve) => {
-      connected = resolve
-    })
-    const controller = new AbortController()
-    const live = followRepositoryWorkItemsLive({
-      getRepositoryIds: () => [repositoryId],
-      queryClient,
-      queries: {
-        workItems: () => workItemsQuery,
-      },
-      signal: controller.signal,
-      stream: async ({ onConnected, onChange: handleChange, signal }) => {
-        onChange = handleChange
-        await onConnected()
-        connected?.()
-        await new Promise<void>((resolve) => {
-          signal.addEventListener("abort", () => resolve(), { once: true })
-        })
-      },
-    })
-
-    await connectedPromise
-    const fetchesAfterConnect = workItemFetches
-    expect(fetchesAfterConnect).toBeGreaterThan(0)
-
-    const inFlight = onChange?.(repositoryId)
-    await waitFor(() => workItemFetches === fetchesAfterConnect + 1)
-    expect(releaseWorkItemFetch).toBeDefined()
-
-    controller.abort()
-    await live
-    releaseWorkItemFetch?.()
-    await inFlight?.catch(() => undefined)
-    await Bun.sleep(20)
-
-    expect(workItemFetches).toBe(fetchesAfterConnect + 1)
-    expect(
-      queryClient.getQueryData<ReadonlyArray<{ id: string }>>(
-        workItemsQuery.queryKey,
-      ),
-    ).toEqual([{ id: `wi-${fetchesAfterConnect}` }])
-  })
-
   test("an invalidation refetches cached historical completed-work-items pages", async () => {
     const repositoryId = "repo-01JSELECTED000000000000000"
     const queryClient = new QueryClient({
@@ -1323,14 +1109,7 @@ describe("Repository Work Item live-query coordination", () => {
     })
     const controller = new AbortController()
     const live = followRepositoryWorkItemsLive({
-      getRepositoryIds: () => [repositoryId],
       queryClient,
-      queries: {
-        workItems: (id: string) => ({
-          queryKey: ["work-items", id] as const,
-          queryFn: async () => [],
-        }),
-      },
       signal: controller.signal,
       retryDelayMs: 10,
       stream: async ({ onConnected, onChange, signal }) => {

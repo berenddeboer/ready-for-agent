@@ -251,9 +251,7 @@ describe("Completed surface routes", () => {
 
   test("mounts Work Item live updates for the full board lifetime", () => {
     const source = completedSource()
-    const liveIdx = source.indexOf(
-      "const live = <WorkItemsLiveUpdates repositoryIds={repositoryIds} />",
-    )
+    const liveIdx = source.indexOf("const live = <WorkItemsLiveUpdates />")
     const pendingIdx = source.indexOf(
       "completedQuery.isPending && completedQuery.data === undefined",
     )

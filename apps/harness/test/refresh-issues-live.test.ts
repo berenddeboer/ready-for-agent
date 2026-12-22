@@ -1,8 +1,76 @@
-import { QueryClient } from "@tanstack/react-query"
+import { QueryClient, QueryObserver } from "@tanstack/react-query"
+import { streamIssuesChanged } from "../src/issues-live.js"
 import { followRepositoryIssuesLive } from "../src/refresh-issues-live.js"
-import { describe, expect, test } from "bun:test"
+import { repositoriesQuery } from "../src/repositories-query.js"
+import { describe, expect, spyOn, test } from "bun:test"
 
 describe("Repository Issue live-query coordination", () => {
+  test("a stalled Repository read releases catch-up and the queued Issue event at its deadline", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    const controller = new AbortController()
+    const deadline = new AbortController()
+    const timer = spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal)
+    const stalled = Promise.withResolvers<Response>()
+    const started = Promise.withResolvers<AbortSignal | null | undefined>()
+    const request = spyOn(globalThis, "fetch")
+      .mockImplementationOnce(
+        Object.assign(
+          (_url: RequestInfo | URL, init?: RequestInit) => {
+            started.resolve(init?.signal)
+            init?.signal?.addEventListener("abort", () =>
+              stalled.reject(deadline.signal.reason),
+            )
+            return stalled.promise
+          },
+          { preconnect: fetch.preconnect },
+        ),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          data: { repositories: [], repositoryCredentials: [] },
+        }),
+      )
+    const stop = new QueryObserver(queryClient, repositoriesQuery).subscribe(
+      () => {},
+    )
+    const changes: string[] = []
+    const live = followRepositoryIssuesLive({
+      queryClient,
+      signal: controller.signal,
+      stream: (options) =>
+        streamIssuesChanged({
+          ...options,
+          fetch: async () =>
+            new Response(
+              'event: next\ndata: {"data":{"repositoryIssuesChanged":"repo-a"}}\n\n',
+            ),
+        }),
+      onRepositoryChanged: (id) => {
+        changes.push(id)
+        controller.abort()
+      },
+    })
+    try {
+      expect(await started.promise).toBe(deadline.signal)
+      expect(timer).toHaveBeenCalledWith(10_000)
+      expect(changes).toEqual([])
+      deadline.abort()
+      await live
+      expect(changes).toEqual(["repo-a"])
+      expect(queryClient.getQueryData(repositoriesQuery.queryKey)).toEqual([])
+    } finally {
+      controller.abort()
+      stalled.reject(new Error("test cleanup"))
+      stop()
+      await live
+      queryClient.clear()
+      timer.mockRestore()
+      request.mockRestore()
+    }
+  })
+
   test("an invalidation refetches only the affected Repository Issues and metadata", async () => {
     const repositoryId = "repo-01JSELECTED000000000000000"
     const otherRepositoryId = "repo-01JOTHER0000000000000000"
@@ -61,6 +129,17 @@ describe("Repository Issue live-query coordination", () => {
       }),
     }
 
+    new QueryObserver(queryClient, queries.repositories).subscribe(
+      () => undefined,
+    )
+    for (const id of [repositoryId, otherRepositoryId]) {
+      new QueryObserver(queryClient, queries.issues(id)).subscribe(
+        () => undefined,
+      )
+      new QueryObserver(queryClient, queries.workItems(id)).subscribe(
+        () => undefined,
+      )
+    }
     let releaseInvalidation: (() => void) | undefined
     const invalidation = new Promise<void>((resolve) => {
       releaseInvalidation = resolve
@@ -73,12 +152,10 @@ describe("Repository Issue live-query coordination", () => {
 
     const controller = new AbortController()
     const live = followRepositoryIssuesLive({
-      getRepositoryIds: () => [repositoryId, otherRepositoryId],
       onRepositoryChanged: (changedRepositoryId) => {
         changedRepositoryIds.push(changedRepositoryId)
       },
       queryClient,
-      queries,
       signal: controller.signal,
       retryDelayMs: 10,
       stream: async ({ onConnected, onChange: handleChange, signal }) => {
@@ -109,6 +186,8 @@ describe("Repository Issue live-query coordination", () => {
     ]
     const fetchesBeforeInvalidation = {
       repositories: repositoriesFetches,
+      otherIssuesFetches,
+      otherWorkItemsFetches,
       selectedIssues: selectedIssuesFetches,
       selectedWorkItems: selectedWorkItemsFetches,
     }
@@ -145,8 +224,12 @@ describe("Repository Issue live-query coordination", () => {
     expect(changedRepositoryIds).toEqual([repositoryId])
     // Initial connection refetches both displayed Repositories, but the
     // selected invalidation does not refetch the other Repository again.
-    expect(otherIssuesFetches).toBe(1)
-    expect(otherWorkItemsFetches).toBe(1)
+    expect(otherIssuesFetches).toBe(
+      fetchesBeforeInvalidation.otherIssuesFetches,
+    )
+    expect(otherWorkItemsFetches).toBe(
+      fetchesBeforeInvalidation.otherWorkItemsFetches,
+    )
     const selectedFetchesBeforeOtherInvalidation = selectedIssuesFetches
     const selectedWorkItemsBeforeOtherInvalidation = selectedWorkItemsFetches
     const otherFetchesBeforeOtherInvalidation = otherIssuesFetches
@@ -168,85 +251,6 @@ describe("Repository Issue live-query coordination", () => {
     await live
   })
 
-  test("an invalidation replaces a stale in-flight Issue fetch", async () => {
-    const repositoryId = "repo-01JSELECTED000000000000000"
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    })
-    let resolveStale:
-      | ((issues: readonly { title: string }[]) => void)
-      | undefined
-    const staleResponse = new Promise<readonly { title: string }[]>(
-      (resolve) => {
-        resolveStale = resolve
-      },
-    )
-    let issueFetches = 0
-    const issuesQuery = {
-      queryKey: ["issues", repositoryId] as const,
-      queryFn: async () => {
-        issueFetches += 1
-        if (issueFetches === 1) return staleResponse
-        return [{ title: "After reconciliation" }]
-      },
-    }
-    let onChange:
-      | ((changedRepositoryId: string) => void | Promise<void>)
-      | undefined
-    let subscribed: (() => void) | undefined
-    const subscribedPromise = new Promise<void>((resolve) => {
-      subscribed = resolve
-    })
-    const controller = new AbortController()
-    const live = followRepositoryIssuesLive({
-      getRepositoryIds: () => [repositoryId],
-      queryClient,
-      queries: {
-        repositories: {
-          queryKey: ["repositories"],
-          queryFn: async () => [{ id: repositoryId }],
-        },
-        issues: () => issuesQuery,
-        workItems: (id) => ({
-          queryKey: ["work-items", id],
-          queryFn: async () => [],
-        }),
-      },
-      signal: controller.signal,
-      stream: async ({ onChange: handleChange, signal }) => {
-        onChange = handleChange
-        subscribed?.()
-        await new Promise<void>((resolve) => {
-          signal.addEventListener("abort", () => resolve(), { once: true })
-        })
-      },
-    })
-
-    await subscribedPromise
-    const staleFetch = queryClient.fetchQuery({ ...issuesQuery, staleTime: 0 })
-    await Bun.sleep(0)
-    expect(issueFetches).toBe(1)
-
-    await onChange?.(repositoryId)
-    expect(issueFetches).toBe(2)
-    expect(
-      queryClient.getQueryData<ReadonlyArray<{ title: string }>>(
-        issuesQuery.queryKey,
-      ),
-    ).toEqual([{ title: "After reconciliation" }])
-
-    resolveStale?.([{ title: "Before reconciliation" }])
-    await staleFetch.catch(() => undefined)
-    expect(
-      queryClient.getQueryData<ReadonlyArray<{ title: string }>>(
-        issuesQuery.queryKey,
-      ),
-    ).toEqual([{ title: "After reconciliation" }])
-
-    controller.abort()
-    await live
-  })
-
   test("tab visibility refetch is a fallback for missed invalidations", async () => {
     const repositoryId = "repo-01JSELECTED000000000000000"
     const queryClient = new QueryClient({
@@ -254,6 +258,20 @@ describe("Repository Issue live-query coordination", () => {
     })
     let repositoriesFetches = 0
     let issuesFetches = 0
+    new QueryObserver(queryClient, {
+      queryKey: ["repositories"],
+      queryFn: async () => {
+        repositoriesFetches += 1
+        return [{ id: repositoryId, issuesReconciledAt: "t1" }]
+      },
+    }).subscribe(() => undefined)
+    new QueryObserver(queryClient, {
+      queryKey: ["issues", repositoryId],
+      queryFn: async () => {
+        issuesFetches += 1
+        return []
+      },
+    }).subscribe(() => undefined)
     let visibilityState: DocumentVisibilityState = "hidden"
     const listeners = new Map<string, Set<EventListener>>()
 
@@ -273,28 +291,7 @@ describe("Repository Issue live-query coordination", () => {
 
     const controller = new AbortController()
     const live = followRepositoryIssuesLive({
-      getRepositoryIds: () => [repositoryId],
       queryClient,
-      queries: {
-        repositories: {
-          queryKey: ["repositories"],
-          queryFn: async () => {
-            repositoriesFetches += 1
-            return [{ id: repositoryId, issuesReconciledAt: "t1" }]
-          },
-        },
-        issues: (id: string) => ({
-          queryKey: ["issues", id],
-          queryFn: async () => {
-            if (id === repositoryId) issuesFetches += 1
-            return []
-          },
-        }),
-        workItems: (id: string) => ({
-          queryKey: ["work-items", id],
-          queryFn: async () => [],
-        }),
-      },
       signal: controller.signal,
       documentRef,
       stream: async ({ onConnected, signal }) => {

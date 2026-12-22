@@ -2,20 +2,24 @@ import {
   QueryClient,
   QueryClientProvider,
   QueryObserver,
-  isCancelledError,
 } from "@tanstack/react-query"
 import { Window } from "happy-dom"
-import type { ReactNode } from "react"
+import { type ReactNode, act } from "react"
 import { flushSync } from "react-dom"
 import { createRoot } from "react-dom/client"
 import { renderToStaticMarkup } from "react-dom/server"
 import {
+  ParentIssueGroup,
   RepositoryIssueRow,
+  RepositoryIssuesSkeleton,
+  issuesQuery,
   kanbanStatusQuery,
   repositoriesQuery,
   workItemsQuery,
 } from "../src/home-page-content.js"
 import { IssueActionsMenu } from "../src/issue-actions-menu.js"
+import * as membership from "../src/refresh-repositories-live.js"
+import { RepositoryLiveUpdates } from "../src/repository-live-updates.js"
 import { afterEach, describe, expect, spyOn, test } from "bun:test"
 
 const INSTALLED_GLOBAL_KEYS = [
@@ -80,10 +84,6 @@ const defaultProps = {
   displayId: "1034",
   issueId: "issue-1034",
   implementPending: false,
-  implementNowPending: false,
-  implementCiRepairPending: false,
-  implementLocallyPending: false,
-  queuePending: false,
   canImplementCiRepair: false,
   onImplementNow: () => undefined,
   onImplementCiRepair: () => undefined,
@@ -91,6 +91,33 @@ const defaultProps = {
   onImplementLocally: () => undefined,
   onQueue: () => undefined,
 }
+
+test("a failed first Issues read replaces loading feedback while retrying", async () => {
+  const client = new QueryClient()
+  const observer = new QueryObserver(client, {
+    ...issuesQuery("r"),
+    queryFn: async () => {
+      throw new Error("offline")
+    },
+  })
+  const feedback = () =>
+    renderToStaticMarkup(
+      <RepositoryIssuesSkeleton
+        failed={observer.getCurrentResult().errorUpdateCount > 0}
+      />,
+    )
+  const stop = observer.subscribe(() => {})
+  try {
+    expect(feedback()).toContain("Loading issues")
+    await observer.refetch({ cancelRefetch: false })
+    expect(feedback()).toContain('role="alert"')
+    expect(feedback()).toContain("Retrying automatically")
+    expect(feedback()).not.toContain("Loading issues")
+  } finally {
+    stop()
+    client.clear()
+  }
+})
 
 describe("IssueActionsMenu", () => {
   test("actionable Issues offer Implement now, Implement with..., Implement locally in that order", () => {
@@ -134,7 +161,7 @@ describe("IssueActionsMenu interaction", () => {
 
   afterEach(async () => {
     if (root !== undefined && container !== undefined) {
-      flushSync(() => root?.unmount())
+      await act(async () => root?.unmount())
     }
     await restore?.()
     restore = undefined
@@ -150,7 +177,7 @@ describe("IssueActionsMenu interaction", () => {
     container = installed.document.createElement("div")
     installed.document.body.appendChild(container)
     root = createRoot(container)
-    flushSync(() => {
+    act(() => {
       root?.render(tree)
     })
     return container
@@ -163,111 +190,233 @@ describe("IssueActionsMenu interaction", () => {
     fireEvent(target, type)
   }
 
-  for (const action of ["implementNow", "queue"] as const) {
-    for (const succeeds of [true, false]) {
-      test(`${action} ${succeeds ? "refreshes Pipeline on remount" : "failure keeps Pipeline fresh"}`, async () => {
-        const client = new QueryClient({
-          defaultOptions: { queries: { staleTime: 30_000, retry: false } },
-        })
-        const repositoryId = "repo-1"
-        const workItem = { id: "wi-1", repositoryId }
-        const boards = [
-          kanbanStatusQuery(null),
-          kanbanStatusQuery(repositoryId),
+  test("a recovered subscription starts without the previous outage warning after Completed", async () => {
+    const client = new QueryClient()
+    const responses = Promise.withResolvers<Response>()
+    const fetchSpy = spyOn(globalThis, "fetch").mockReturnValue(
+      responses.promise,
+    )
+    const follow = membership.followRepositoryMembershipLive
+    const warned = Promise.withResolvers<void>()
+    const connected = Promise.withResolvers<void>()
+    let healthy = false
+    const follower = spyOn(
+      membership,
+      "followRepositoryMembershipLive",
+    ).mockImplementation((options) =>
+      follow({
+        ...options,
+        repositoriesQuery: {
+          ...options.repositoriesQuery,
+          queryFn: async () => [],
+        },
+        warningGraceMs: 0,
+        onLiveUpdatesUnavailable: (value) => {
+          options.onLiveUpdatesUnavailable?.(value)
+          if (value) warned.resolve()
+        },
+        stream: async ({ signal, onConnected }) => {
+          if (healthy) {
+            await onConnected()
+            connected.resolve()
+          }
+          await new Promise<void>((resolve) =>
+            signal.addEventListener("abort", () => resolve(), { once: true }),
+          )
+          return undefined
+        },
+      }),
+    )
+    const view = (enabled: boolean) => (
+      <QueryClientProvider client={client}>
+        <RepositoryLiveUpdates enabled={enabled}>
+          {enabled ? "Pipeline" : "Completed"}
+        </RepositoryLiveUpdates>
+      </QueryClientProvider>
+    )
+    try {
+      const node = render(view(true))
+      await act(async () => {
+        await warned.promise
+      })
+      expect(node.textContent).toContain(
+        membership.LIVE_UPDATES_UNAVAILABLE_MESSAGE,
+      )
+      act(() => root?.render(view(false)))
+      healthy = true
+      act(() => root?.render(view(true)))
+      await connected.promise
+      expect(node.textContent).toBe("Pipeline")
+    } finally {
+      act(() => root?.render(null))
+      responses.resolve(new Response(null, { status: 503 }))
+      follower.mockRestore()
+      fetchSpy.mockRestore()
+      client.clear()
+    }
+  })
+
+  const repositoryId = "repo-1"
+  const issue = {
+    id: "issue-1",
+    repositoryId,
+    issueNumber: 1,
+    issueTracker: "github",
+    nativeId: "1",
+    displayId: "1",
+    title: "Test",
+    url: "",
+    state: "OPEN" as const,
+    issueAuthor: null,
+    parent: null,
+    hasChildren: false,
+    blockedBy: [],
+  }
+  const repositoryData = {
+    id: repositoryId,
+    forge: "github",
+    issueTracker: "github",
+    effectiveAgentBackend: "opencode",
+    mergePolicy: "OFF",
+    ciGate: { status: "OPEN" },
+  }
+  const repositoryResponse = () =>
+    Response.json({
+      data: {
+        repositories: [repositoryData],
+        repositoryCredentials: [{ repositoryId }],
+      },
+    })
+
+  test("each pending start shows one status on its row, even with hidden controls", async () => {
+    const client = new QueryClient()
+    const request = spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      repositoryResponse(),
+    )
+    try {
+      const [repository] = await repositoriesQuery.queryFn()
+      if (!repository) throw new Error("Missing test repository")
+      const parent = {
+        ...issue,
+        id: "parent",
+        nativeId: "2",
+        displayId: "2",
+        issueNumber: 2,
+        hasChildren: true,
+      }
+      const renderGroup = (hidden: boolean) =>
+        renderToStaticMarkup(
+          <QueryClientProvider client={client}>
+            <ParentIssueGroup
+              parent={parent}
+              repository={repository}
+              childIssues={[issue]}
+              closedChildren={0}
+              workItems={[]}
+              workItemsLoading={hidden}
+              onOpenSession={() => undefined}
+            />
+          </QueryClientProvider>,
+        )
+      for (const [target, action] of [
+        [parent, "implementAll"],
+        [parent, "implementWith"],
+        [issue, "implementNow"],
+        [issue, "implementWith"],
+        [issue, "implementLocally"],
+        [issue, "queueIssue"],
+        [issue, "implementCiRepair"],
+      ] as const) {
+        const mutationKey = [
+          "issue-action",
+          repositoryId,
+          target.issueTracker,
+          target.nativeId,
+          action,
         ]
-        const repositoryData = {
-          id: repositoryId,
-          forge: "github",
-          ciGate: { status: "OPEN" },
+        const mutation = client
+          .getMutationCache()
+          .build(client, { mutationKey, mutationFn: async () => undefined })
+        const pending = mutation.execute(undefined)
+        for (const hidden of [false, true]) {
+          const html = renderGroup(hidden)
+          expect(html.match(/Starting\.\.\./g)).toHaveLength(1)
+          expect(html.split("</summary>")[target === parent ? 0 : 1]).toContain(
+            '<span role="status">Starting...</span>',
+          )
         }
-        const lane = {
-          id: "ATTENTION",
-          label: "Attention",
-          count: 1,
-          workItems: [{ workItem }],
+        await pending
+        expect(renderGroup(false)).not.toContain("Starting...")
+      }
+    } finally {
+      request.mockRestore()
+      client.clear()
+    }
+  })
+
+  for (const succeeds of [true, false]) {
+    test(
+      succeeds
+        ? "successful Implement refreshes the list and invalidates the inactive board without waiting"
+        : "Implement pending and error feedback survive navigation",
+      async () => {
+        const client = new QueryClient({
+          defaultOptions: { queries: { staleTime: 30000, retry: false } },
+        })
+        const workItem = {
+          id: "wi-1",
+          repositoryId,
+          status: "QUEUED",
         }
+        const board = kanbanStatusQuery(repositoryId)
+
+        const mutation = Promise.withResolvers<Response>()
         const fetchSpy = spyOn(globalThis, "fetch")
-          .mockResolvedValueOnce(
-            Response.json({
-              data: {
-                repositories: [repositoryData],
-                repositoryCredentials: [{ repositoryId }],
-              },
-            }),
-          )
-          .mockResolvedValueOnce(
-            Response.json(
-              succeeds
-                ? { data: { [action]: workItem } }
-                : { errors: [{ message: "Rejected" }] },
-            ),
-          )
-        for (const board of boards) {
-          const repository = board.queryKey[1] === null ? null : repositoryData
-          fetchSpy.mockResolvedValueOnce(
-            Response.json({
-              data: { kanbanStatus: { repository, lanes: [lane] } },
-            }),
-          )
-        }
+          .mockResolvedValueOnce(repositoryResponse())
+          .mockReturnValueOnce(mutation.promise)
         try {
           const [repository] = await repositoriesQuery.queryFn()
           if (!repository) throw new Error("Missing test repository")
-          // Leave All Sources during its first load, before live updates mount.
-          // The repository board already has a fresh, settled snapshot.
-          const pending = Promise.withResolvers<{
-            repositoryId: null
-            lanes: []
-          }>()
-          const earlierRequest = client
-            .fetchQuery({
-              ...kanbanStatusQuery(null),
-              queryFn: () => pending.promise,
-            })
-            .catch((error: unknown) => {
-              if (!isCancelledError(error)) throw error
-            })
-          const initial = new QueryObserver(client, {
-            ...kanbanStatusQuery(repositoryId),
-            initialData: { repositoryId, lanes: [] },
+          client.setQueryData(board.queryKey, { repositoryId: null, lanes: [] })
+          const list = Promise.withResolvers<(typeof workItem)[]>()
+          const reading = Promise.withResolvers<void>()
+          const listKey = workItemsQuery(repositoryId).queryKey
+          const observer = new QueryObserver(client, {
+            queryKey: listKey,
+            initialData: [],
+            queryFn: () => {
+              reading.resolve()
+              return list.promise
+            },
           })
-          const leaveBoard = initial.subscribe(() => {})
-          leaveBoard()
-          const node = render(
+          const stopList = observer.subscribe(() => {})
+
+          const row = (blocked = false) => (
             <QueryClientProvider client={client}>
               <RepositoryIssueRow
                 repository={repository}
-                issue={{
-                  id: "issue-1",
-                  repositoryId,
-                  issueNumber: 1,
-                  issueTracker: "github",
-                  nativeId: "1",
-                  displayId: "1",
-                  title: "Test",
-                  url: "",
-                  state: "OPEN",
-                  issueAuthor: null,
-                  parent: null,
-                  hasChildren: false,
-                  blockedBy:
-                    action === "queue"
-                      ? [
+                workItems={[]}
+                workItemsLoading={false}
+                onOpenSession={() => undefined}
+                issue={
+                  blocked
+                    ? {
+                        ...issue,
+                        blockedBy: [
                           {
                             issueNumber: 2,
                             issueUrl: "/2",
                             nativeId: "2",
                             displayId: "2",
                           },
-                        ]
-                      : [],
-                }}
-                workItems={[]}
-                workItemsLoading={false}
-                onOpenSession={() => undefined}
+                        ],
+                      }
+                    : issue
+                }
               />
-            </QueryClientProvider>,
+            </QueryClientProvider>
           )
+          const node = render(row())
           const settled = new Promise<string>((resolve) => {
             client.getMutationCache().subscribe((event) => {
               if (
@@ -278,46 +427,99 @@ describe("IssueActionsMenu interaction", () => {
               }
             })
           })
-          flushSync(() =>
+          act(() =>
             fire(node.querySelector("button[aria-haspopup='menu']"), "click"),
           )
-          fire(node.querySelector("[role='menuitem']"), "click")
-          expect(await settled).toBe(succeeds ? "success" : "error")
-          expect(
-            client.getQueryData(workItemsQuery(repositoryId).queryKey),
-          ).toEqual(succeeds ? [workItem] : undefined)
-          pending.resolve({ repositoryId: null, lanes: [] })
-          await earlierRequest
-          expect(fetchSpy).toHaveBeenCalledTimes(2)
-          expect(fetchSpy.mock.calls[1]?.[1]?.body).toContain(action)
-          for (const board of boards) {
-            expect(client.getQueryState(board.queryKey)?.isInvalidated).toBe(
-              succeeds,
+          await act(async () => {
+            fire(
+              node.querySelectorAll("[role='menuitem']").item(succeeds ? 0 : 2),
+              "click",
             )
-            const observer = new QueryObserver(client, board)
-            const settledBoard = Promise.withResolvers<void>()
-            const unsubscribe = observer.subscribe((result) => {
-              if (!result.isFetching) settledBoard.resolve()
-            })
-            try {
-              expect(observer.getCurrentResult().isFetching).toBe(succeeds)
-              if (succeeds) {
-                await settledBoard.promise
-                expect(observer.getCurrentResult().data?.lanes).toMatchObject([
-                  { id: "attention", workItems: [workItem] },
-                ])
-              }
-            } finally {
-              unsubscribe()
-            }
+            // TanStack batches observer notifications into the next task.
+            await new Promise<void>((resolve) => setTimeout(resolve, 0))
+          })
+          act(() => root?.render(null))
+          if (succeeds) {
+            act(() => root?.render(row(true)))
+            const button = node.querySelector(
+              "[aria-label='Implement issue #1']",
+            )
+            expect(button).toBeNull()
+            expect(node.querySelector("[role='status']")?.textContent).toBe(
+              "Starting...",
+            )
+            act(() => root?.render(null))
+          } else {
+            act(() => root?.render(row()))
+            act(() =>
+              fire(node.querySelector("button[aria-haspopup='menu']"), "click"),
+            )
+            expect(
+              node.querySelector("[role='menuitem']")?.hasAttribute("disabled"),
+            ).toBe(true)
+
+            expect(
+              node.querySelector("[aria-label='Implement issue #1']")
+                ?.textContent,
+            ).toBe("Implement")
+            expect(node.querySelector("[role='status']")?.textContent).toBe(
+              "Starting...",
+            )
+            expect(
+              node.querySelectorAll("[role='menuitem']").item(2).textContent,
+            ).toBe("Implement locally")
+            act(() => root?.render(null))
           }
-          expect(fetchSpy).toHaveBeenCalledTimes(succeeds ? 4 : 2)
+          mutation.resolve(
+            Response.json(
+              succeeds
+                ? { data: { implementNow: workItem } }
+                : { errors: [{ message: "Rejected" }] },
+            ),
+          )
+          expect(await settled).toBe(succeeds ? "success" : "error")
+          if (succeeds) {
+            await reading.promise
+            act(() => root?.render(row(true)))
+            expect(node.querySelector("[role='status']")).toBeNull()
+            expect(
+              node.querySelector("[aria-label='Implement issue #1']"),
+            ).toBeNull()
+            act(() => root?.render(null))
+            expect(client.getQueryState(board.queryKey)?.isInvalidated).toBe(
+              true,
+            )
+            expect(client.getQueryState(listKey)?.fetchStatus).toBe("fetching")
+            list.resolve([workItem])
+          } else {
+            act(() => root?.render(row()))
+            expect(node.querySelector('[role="alert"]')?.textContent).toContain(
+              "Rejected",
+            )
+            fetchSpy.mockResolvedValue(
+              Response.json({ errors: [{ message: "Catalog offline" }] }),
+            )
+            act(() =>
+              fire(node.querySelector("button[aria-haspopup='menu']"), "click"),
+            )
+            act(() =>
+              fire(node.querySelectorAll("[role='menuitem']").item(1), "click"),
+            )
+            const cancel = Array.from(
+              node.querySelectorAll("dialog button"),
+            ).find((button) => button.textContent === "Cancel")
+            act(() => fire(cancel ?? null, "click"))
+            expect(node.querySelector("dialog")).toBeNull()
+            expect(node.textContent).not.toContain("Rejected")
+            act(() => root?.render(null))
+          }
+          stopList()
         } finally {
           fetchSpy.mockRestore()
           client.clear()
         }
-      })
-    }
+      },
+    )
   }
 
   test("opens Implement now, Implement with..., Implement locally in that order", () => {

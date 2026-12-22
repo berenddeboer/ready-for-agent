@@ -76,8 +76,7 @@ describe("ParentIssueActionsMenu", () => {
       <ParentIssueActionsMenu
         displayId="42"
         menuId="issue-parent-42"
-        implementAllPending={false}
-        implementWithPending={false}
+        pending={false}
         errorMessage={null}
         onImplementAllWithAutoMerge={() => undefined}
         onImplementAllWith={() => undefined}
@@ -97,8 +96,7 @@ describe("ParentIssueActionsMenu", () => {
       <ParentIssueActionsMenu
         displayId="7"
         menuId="issue-parent-7"
-        implementAllPending={true}
-        implementWithPending={false}
+        pending={true}
         errorMessage="Could not start Implement all with auto-merge. Refresh the issues and try again."
         onImplementAllWithAutoMerge={() => undefined}
         onImplementAllWith={() => undefined}
@@ -130,7 +128,7 @@ describe("ParentIssueActionsMenu", () => {
     expect(source).not.toContain("Implement locally")
     expect(source.match(/role="menuitem"/g)?.length).toBe(2)
     const autoMerge = source.indexOf("Implement all with auto-merge")
-    const implementWith = source.indexOf('"Implement all with..."')
+    const implementWith = source.indexOf("Implement all with...")
     expect(autoMerge).toBeGreaterThan(0)
     expect(implementWith).toBeGreaterThan(autoMerge)
   })

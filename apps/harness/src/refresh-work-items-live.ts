@@ -1,5 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query"
 import { configQueryKey } from "./config-query.js"
+import { kanbanStatusQueryKeyPrefix, refreshLists } from "./refresh-lists.js"
 import {
   countQueryKey,
   refreshOpenPullRequestCounts,
@@ -15,11 +16,7 @@ export const completedWorkItemsHistoryQueryKeyPrefix = [
   "completed-work-items",
 ] as const
 
-/**
- * Server-owned six-lane Kanban projection (`kanbanStatus`). Optional repository
- * filter is the second key segment (`null` = all sources).
- */
-export const kanbanStatusQueryKeyPrefix = ["kanban-status"] as const
+export { kanbanStatusQueryKeyPrefix }
 
 /**
  * Per-repo unfinished gate (`blockingUnfinishedWorkItemCount`) lives here.
@@ -31,13 +28,6 @@ export const kanbanStatusQueryKeyPrefix = ["kanban-status"] as const
  */
 const repositoriesQueryKey = ["repositories"] as const
 
-export type RepositoryWorkItemsLiveQueries = {
-  workItems: (repositoryId: string) => {
-    queryKey: readonly unknown[]
-    queryFn: () => Promise<unknown>
-  }
-}
-
 /**
  * Keeps Work Items fresh via the Work-Items-changed invalidation subscription,
  * with reconnect and tab-visibility refetch as fallback for missed ephemeral
@@ -48,24 +38,18 @@ export type RepositoryWorkItemsLiveQueries = {
  * repositories) so the top strip stays live without polling. Refetches config
  * and repositories so unfinished / scoped backend-change gates stay current.
  *
- * Per-event Work Item handling does not await count refresh, so the serial SSE
+ * Per-event Work Item handling does not await count refresh, so the SSE
  * loop can process the next notification while a coalesced trailing count
  * refresh is still in flight. Connect and visibility still await counts.
- * Callers supply current Repository IDs via `getRepositoryIds` so reconnect
- * races still refresh newly added repositories.
  */
 export const followRepositoryWorkItemsLive = async ({
-  getRepositoryIds,
   queryClient,
-  queries,
   signal,
   stream = streamWorkItemsChanged,
   documentRef = typeof document === "undefined" ? undefined : document,
   retryDelayMs = 1_000,
 }: {
-  getRepositoryIds: () => readonly string[]
   queryClient: QueryClient
-  queries: RepositoryWorkItemsLiveQueries
   signal: AbortSignal
   stream?: typeof streamWorkItemsChanged
   documentRef?: Pick<
@@ -74,39 +58,15 @@ export const followRepositoryWorkItemsLive = async ({
   >
   retryDelayMs?: number
 }): Promise<void> => {
-  const fetchFresh = async (query: {
-    queryKey: readonly unknown[]
-    queryFn: () => Promise<unknown>
-  }) => {
-    if (signal.aborted) return
-    await queryClient.cancelQueries({ queryKey: query.queryKey, exact: true })
-    if (signal.aborted) return
-    return queryClient.fetchQuery({ ...query, staleTime: 0 })
-  }
-
-  const refreshCachedQueries = async (
-    queryKey: readonly unknown[],
-    { activeOnly = false }: { activeOnly?: boolean } = {},
-  ) => {
-    if (signal.aborted) return
-    await queryClient.cancelQueries({ queryKey })
-    if (signal.aborted) return
-    const cached = queryClient.getQueryCache().findAll({ queryKey })
-    const targets = activeOnly
-      ? cached.filter((query) => query.isActive())
-      : cached
-    await Promise.all(
-      targets.map(async (query) => {
-        if (signal.aborted) return
-        const queryFn = query.options.queryFn
-        if (typeof queryFn !== "function") return
-        await queryClient.fetchQuery({
-          queryKey: query.queryKey,
-          queryFn: queryFn as (context: unknown) => Promise<unknown>,
-          staleTime: 0,
-        })
-      }),
-    )
+  const refreshCachedQueries = (queryKey: readonly unknown[]) => {
+    const active = { queryKey, type: "active" as const }
+    // refetchQueries replaces background reads but joins a pending first
+    // load. That initial snapshot may predate the Work Item notification.
+    void queryClient.cancelQueries({
+      ...active,
+      predicate: (query) => query.state.data === undefined,
+    })
+    return queryClient.refetchQueries(active, { throwOnError: true })
   }
 
   let committedCountsRefresh: Promise<void> | undefined
@@ -153,10 +113,7 @@ export const followRepositoryWorkItemsLive = async ({
         while (committedCountsRefreshPending && !signal.aborted) {
           committedCountsRefreshPending = false
           try {
-            await refreshCachedQueries(
-              committedPullRequestsCountQueryKeyPrefix,
-              { activeOnly: true },
-            )
+            await refreshCachedQueries(committedPullRequestsCountQueryKeyPrefix)
             lastError = undefined
           } catch (error) {
             lastError = error
@@ -212,45 +169,8 @@ export const followRepositoryWorkItemsLive = async ({
     })()
   }
 
-  /**
-   * Refetch every work-items cache for the repository (default list plus any
-   * listKind variants already in the query cache, e.g. repository cards).
-   */
-  const refreshWorkItems = async (repositoryId: string) => {
-    if (signal.aborted) return
-    const defaultQuery = queries.workItems(repositoryId)
-    const queryKey = ["work-items", repositoryId] as const
-    const cached = queryClient.getQueryCache().findAll({ queryKey })
-    if (cached.length === 0) {
-      await fetchFresh(defaultQuery)
-      return
-    }
-    await refreshCachedQueries(queryKey)
-  }
-
-  /**
-   * Keep the historical Completed archive fresh when Work Items change.
-   * Only active observers (the page the operator is viewing) — inactive
-   * cached pages stay stale until remounted, avoiding multi-page serial
-   * refetches on every lifecycle SSE event.
-   */
-  const refreshCompletedWorkItemsHistory = async () => {
-    if (signal.aborted) return
-    await refreshCachedQueries(completedWorkItemsHistoryQueryKeyPrefix, {
-      activeOnly: true,
-    })
-  }
-
-  /**
-   * Refresh active server Kanban projections (all-sources and filtered).
-   * Inactive filter variants stay cached until remounted.
-   */
-  const refreshKanbanStatus = async () => {
-    if (signal.aborted) return
-    await refreshCachedQueries(kanbanStatusQueryKeyPrefix, {
-      activeOnly: true,
-    })
-  }
+  const refreshCompletedWorkItemsHistory = () =>
+    refreshLists(queryClient, completedWorkItemsHistoryQueryKeyPrefix)
 
   // A live GitLab response can predate a Work Item event. Schedule one
   // trailing read per pending request, independent of GitHub's cached counts.
@@ -270,39 +190,39 @@ export const followRepositoryWorkItemsLive = async ({
     void pending.then(refetch, refetch)
   }
 
-  const refresh = async (repositoryId: string) => {
-    // Do not await counts here: the SSE subscriber awaits each onChange, so
+  const refresh = async (id: string) => {
+    if (signal.aborted) return
+    void refreshLists(queryClient, kanbanStatusQueryKeyPrefix)
+    // Do not await counts here: notifications can arrive in bursts, so
     // awaiting aggregates would serialize one full count refresh per event and
     // defeat coalescing under bursty lifecycle notifications.
     scheduleCommittedPullRequestsCounts()
     catchUpLiveCounts()
     void refreshOpenPullRequestCounts(queryClient)
     // History is fire-and-forget: do not gate the SSE loop on archive latency.
-    void refreshCompletedWorkItemsHistory()
+    void refreshCompletedWorkItemsHistory().catch(() => undefined)
     await Promise.all([
-      refreshWorkItems(repositoryId),
-      refreshKanbanStatus(),
+      refreshLists(queryClient, ["work-items", id]),
       // Harness Settings includes the global unfinished Work Item count.
-      refreshCachedQueries(configQueryKey),
+      refreshLists(queryClient, configQueryKey),
       // Repository settings backend gate uses per-repo blocking counts.
-      refreshCachedQueries(repositoriesQueryKey),
+      refreshLists(queryClient, repositoriesQueryKey),
     ])
   }
 
   const refreshAll = async () => {
     if (signal.aborted) return
-    const repositoryIds = getRepositoryIds()
+    void refreshLists(queryClient, kanbanStatusQueryKeyPrefix)
     // Open PR counts: schedule only — do not await so SSE reconnect catch-up
     // cannot couple to Keymaxxer-backed GitHub counting.
     void refreshOpenPullRequestCounts(queryClient)
     await Promise.all([
-      ...repositoryIds.map((repositoryId) => refreshWorkItems(repositoryId)),
-      refreshKanbanStatus(),
+      refreshLists(queryClient, ["work-items"]),
       // Connect/visibility still await active history so the open archive is current.
       refreshCompletedWorkItemsHistory(),
       refreshCommittedPullRequestsCounts(),
-      refreshCachedQueries(configQueryKey),
-      refreshCachedQueries(repositoriesQueryKey),
+      refreshLists(queryClient, configQueryKey),
+      refreshLists(queryClient, repositoriesQueryKey),
     ])
   }
 
@@ -346,13 +266,10 @@ export const followRepositoryWorkItemsLive = async ({
     void queryClient.cancelQueries({
       queryKey: committedPullRequestsCountQueryKeyPrefix,
     })
-    void queryClient.cancelQueries({ queryKey: ["work-items"] })
     void queryClient.cancelQueries({
       queryKey: completedWorkItemsHistoryQueryKeyPrefix,
     })
-    void queryClient.cancelQueries({
-      queryKey: kanbanStatusQueryKeyPrefix,
-    })
+
     // The Repos queries own count polling; this follower only schedules invalidation.
   }
   signal.addEventListener("abort", cancelOwnedQueries, { once: true })
@@ -371,7 +288,9 @@ export const followRepositoryWorkItemsLive = async ({
             connectedOnce = true
             return refreshAll()
           },
-          onChange: refresh,
+          onChange: (id) => {
+            void refresh(id)
+          },
         })
       } catch {
         if (signal.aborted) return

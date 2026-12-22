@@ -95,7 +95,6 @@ function CompletedBoard() {
   const { page: searchPage } = Route.useSearch()
   const page = searchPage ?? 1
   const { data: repositories } = useSuspenseQuery(repositoriesQuery)
-  const repositoryIds = repositories.map(({ id }) => id)
   const completedQuery = useQuery(completedWorkItemsHistoryQuery(page))
   const issueQueries = useQueries({
     queries: repositories.map((repository) => issuesQuery(repository.id)),
@@ -144,7 +143,7 @@ function CompletedBoard() {
 
   // Live updates must outlive pending/error UI. Unmounting on skeleton aborts
   // the follower and cancels the completed-work-items query prefix mid-fetch.
-  const live = <WorkItemsLiveUpdates repositoryIds={repositoryIds} />
+  const live = <WorkItemsLiveUpdates />
 
   if (completedQuery.isPending && completedQuery.data === undefined) {
     return (

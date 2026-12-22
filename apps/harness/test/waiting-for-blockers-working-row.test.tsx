@@ -158,13 +158,22 @@ describe("Waiting for blockers Working-row polish", () => {
     expect(source).toContain("onImplementWith={startImplementWith}")
     expect(source).toContain("implementLocally.mutate()")
     expect(source).toContain("setImplementWithOpen(true)")
-    expect(source).toMatch(
-      /implementNow\.isPending \|\|\s*implementCiRepair\.isPending \|\|\s*implementWith\.isPending \|\|\s*implementLocally\.isPending \|\|\s*queueIssue\.isPending/,
+    const row = source.slice(
+      source.indexOf("export function RepositoryIssueRow"),
     )
-    expect(source).toContain("implementLocally.isError")
+    for (const action of [
+      "implementNow",
+      "implementCiRepair",
+      "implementWith",
+      "implementLocally",
+      "queueIssue",
+    ]) {
+      expect(row).toContain(`mutationKey: [...actionKey, "${action}"]`)
+    }
+    expect(row).toContain("const implementPending = pendingActions.length > 0")
+    expect(row).toContain("error: failure.error")
     // Pending disables the primary cue (styles + behavior stay aligned).
     expect(source).toContain("disabled={implementPending}")
-    expect(source).toContain('implementPending ? "Starting..." : "Implement"')
     // No prominent Queue cue — blocked Queue remains under kebab only.
     expect(source).not.toContain('"Queue >"')
     expect(source).not.toContain('"Implement >"')

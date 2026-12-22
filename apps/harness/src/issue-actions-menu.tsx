@@ -8,10 +8,6 @@ export type IssueActionsMenuProps = {
   readonly canImplement: boolean
   readonly canQueue: boolean
   readonly implementPending: boolean
-  readonly implementNowPending: boolean
-  readonly implementCiRepairPending: boolean
-  readonly implementLocallyPending: boolean
-  readonly queuePending: boolean
   readonly canImplementCiRepair: boolean
   readonly onImplementNow: () => void
   readonly onImplementCiRepair: () => void
@@ -32,10 +28,6 @@ export function IssueActionsMenu({
   canImplement,
   canQueue,
   implementPending,
-  implementNowPending,
-  implementCiRepairPending,
-  implementLocallyPending,
-  queuePending,
   canImplementCiRepair,
   onImplementNow,
   onImplementCiRepair,
@@ -100,7 +92,7 @@ export function IssueActionsMenu({
                 disabled={implementPending}
                 onClick={() => runMenuAction(onImplementNow)}
               >
-                {implementNowPending ? "Starting..." : "Implement now"}
+                Implement now
               </button>
               {canImplementCiRepair && (
                 <button
@@ -110,9 +102,7 @@ export function IssueActionsMenu({
                   disabled={implementPending}
                   onClick={() => runMenuAction(onImplementCiRepair)}
                 >
-                  {implementCiRepairPending
-                    ? "Starting..."
-                    : "Implement CI Gate Bypass"}
+                  Implement CI Gate Bypass
                 </button>
               )}
               <button
@@ -131,7 +121,7 @@ export function IssueActionsMenu({
                 disabled={implementPending}
                 onClick={() => runMenuAction(onImplementLocally)}
               >
-                {implementLocallyPending ? "Starting..." : "Implement locally"}
+                Implement locally
               </button>
             </>
           )}
@@ -143,7 +133,7 @@ export function IssueActionsMenu({
               disabled={implementPending}
               onClick={() => runMenuAction(onQueue)}
             >
-              {queuePending ? "Queueing..." : "Queue"}
+              Queue
             </button>
           )}
         </div>

@@ -69,6 +69,7 @@ export default defineConfig({
   },
   test: {
     include: [
+      "test/live-navigation.vitest.tsx",
       "test/job-worker.test.ts",
       "test/keymaxxer-github-layer.test.ts",
       "test/keymaxxer-gitlab-layer.test.ts",

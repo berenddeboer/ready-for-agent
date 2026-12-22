@@ -3,6 +3,8 @@ import { join } from "node:path"
 import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { MetalLaneHeader } from "../src/metal-lane-header.js"
+import { usesSharedLiveUpdates } from "../src/repository-live-updates.js"
+import { getRouter } from "../src/router.js"
 import { describe, expect, test } from "bun:test"
 
 const boardSource = () =>
@@ -30,6 +32,16 @@ const stylesSource = () =>
   readFileSync(join(import.meta.dir, "../src/styles.css"), "utf8")
 
 describe("kanban home board", () => {
+  test("the matched page owns live updates regardless of URL case", () => {
+    const router = getRouter()
+    for (const path of ["/completed", "/COMPLETED", "/Statistics"]) {
+      expect(usesSharedLiveUpdates(router.matchRoutes(path))).toBe(false)
+    }
+    for (const path of ["/", "/repos", "/REPOS"]) {
+      expect(usesSharedLiveUpdates(router.matchRoutes(path))).toBe(true)
+    }
+  })
+
   test("home route renders the board when repositories exist", () => {
     const route = homeSource()
     const pipeline = pipelinePageSource()
@@ -40,10 +52,7 @@ describe("kanban home board", () => {
     expect(pipeline).toContain("<EmptyRepositoriesBlankSlate />")
     expect(pipeline).toContain("<KanbanBoard />")
     expect(pipeline).toContain('from "./kanban-board.js"')
-    // Membership SSE covers both blank slate and board without `/repos`.
-    expect(pipeline).toContain("function HomeRepositoryMembershipLive()")
-    expect(pipeline).toContain("followRepositoryMembershipLive")
-    expect(pipeline).toContain("liveUpdatesWarningPresentation")
+    expect(rootSource()).toContain("<RepositoryLiveUpdates")
   })
 
   test("/kanban redirects to home", () => {
@@ -551,7 +560,7 @@ describe("kanban home board", () => {
     expect(source).not.toContain("sortCompletedNewestFirst")
     expect(source).toContain("issuesQuery")
     expect(source).toContain("repositoriesQuery")
-    expect(source).toContain("<KanbanLiveUpdates")
+    expect(source).not.toContain("<KanbanLiveUpdates")
     // No Working/Failed tab selection that isolates those query sets for a list.
     expect(source).not.toContain("selectedListTab")
     expect(source).not.toMatch(
@@ -575,19 +584,11 @@ describe("kanban home board", () => {
     expect(board).not.toContain("slice(0, JOBS_FAILED_LIMIT)")
   })
 
-  test("starts live invalidation after the initial board queries settle", () => {
-    const source = boardSource()
-    const loadingBranch = source.slice(
-      source.indexOf("if (kanbanLoading && kanbanStatus === undefined)"),
-      source.indexOf("if (kanbanFailed && kanbanStatus === undefined)"),
+  test("live updates surround the outlet across loading and filter changes", () => {
+    expect(rootSource()).toMatch(
+      /<RepositoryLiveUpdates[\s\S]*<Outlet \/>\s*<\/RepositoryLiveUpdates>/,
     )
-    expect(loadingBranch).toContain("<JobsCardSkeleton />")
-    expect(loadingBranch).not.toContain("<KanbanLiveUpdates")
-
-    const settledBranch = source.slice(
-      source.indexOf("return (\n    <article>"),
-    )
-    expect(settledBranch).toContain("<KanbanLiveUpdates")
+    expect(boardSource()).toContain("<JobsCardSkeleton />")
   })
 
   test("renders an accessible mobile lane selector controlling one selected lane", () => {
