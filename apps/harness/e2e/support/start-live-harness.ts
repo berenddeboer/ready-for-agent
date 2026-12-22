@@ -191,6 +191,10 @@ ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
 '
 fi
 for arg in "$@"; do
+  if [ "$arg" = "/api/plugin" ]; then
+    echo '{"data":[{"id":"opencode.config.provider","state":{"status":"active"}}]}'
+    exit 0
+  fi
   if [ "$arg" = "/api/model" ]; then
     cat ${JSON.stringify(controlFile(CONTROL_FILES.opencodeModels))}
     exit 0

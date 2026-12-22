@@ -147,19 +147,16 @@ const commandApiBody = (input: {
 const directoryHeader = (directory: string): string =>
   `x-opencode-directory:${encodeURIComponent(directory)}`
 
-/**
- * Model catalog read for a harness-owned server. The directory header keeps
- * the catalog on the worktree. Callers attach `--server` after `api`. This
- * is not the disabled-Keymaxxer `--standalone` catalog read.
- */
+/** Keep readiness and model discovery on the same worktree. */
 export const buildModelCatalogApiArgs = (input: {
+  readonly path?: "/api/model" | "/api/plugin"
   readonly directory: string
 }): ReadonlyArray<string> => [
   "api",
   "--header",
   directoryHeader(input.directory),
   "get",
-  "/api/model",
+  input.path ?? "/api/model",
 ]
 
 const resolvedModel = (

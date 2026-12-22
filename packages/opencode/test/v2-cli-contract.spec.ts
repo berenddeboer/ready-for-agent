@@ -593,6 +593,7 @@ const openFixture = async (): Promise<Fixture> => {
           models: {
             "gpt-machine": { name: "Patch" },
             machine: { name: "Machine" },
+            excluded: { name: "Excluded", disabled: true },
             blocked: { name: "Blocked contract model" },
             reply: { name: "Reply contract model" },
           },
@@ -611,7 +612,7 @@ const openFixture = async (): Promise<Fixture> => {
   }
   const owned = await startOwnedOpenCodeServer({
     keymaxxerMcpUrl: KEYMAXXER_URL,
-    environment: env,
+    environment: { ...env, OPENCODE_PASSWORD: "unrelated-client-password" },
     cwd,
     readyTimeoutMs: 15_000,
   }).catch(async (error) => {
@@ -678,6 +679,7 @@ const requireFixture = (): Fixture => {
 const runOwned = <A>(
   mode:
     | "default"
+    | "keymaxxer-off"
     | "explicit"
     | "non-owned-explicit"
     | "standalone"
@@ -696,7 +698,9 @@ const runOwned = <A>(
       }).pipe(
         Effect.provide(
           Opencode.layer({
-            keymaxxerMcpUrl: KEYMAXXER_URL,
+            ...(mode === "keymaxxer-off"
+              ? {}
+              : { keymaxxerMcpUrl: KEYMAXXER_URL }),
             environment:
               mode === "explicit" || typeof mode === "object"
                 ? current.explicitEnv
@@ -1175,8 +1179,11 @@ describe("installed OpenCode V2 production CLI contract", () => {
       await exclusive(async () => {
         const current = requireFixture()
         const defaultRecords: LaunchRecord[] = []
-        const inspected = await runOwned("default", defaultRecords, (backend) =>
-          backend.inspect({ cwd: current.otherCwd, timeout: "20 seconds" }),
+        const inspected = await runOwned(
+          "keymaxxer-off",
+          defaultRecords,
+          (backend) =>
+            backend.inspect({ cwd: current.otherCwd, timeout: "20 seconds" }),
         )
         expect(inspected.models.length).toBeGreaterThan(0)
         const versionLaunch = defaultRecords.find(
@@ -1187,13 +1194,21 @@ describe("installed OpenCode V2 production CLI contract", () => {
           diagnostic(defaultRecords, current.secrets),
         ).toBeDefined()
         expect(versionLaunch?.stdout ?? versionLaunch?.stderr).toContain("2.")
-        const standalone = catalogRecord(defaultRecords)
-        expect(standalone.args).toContain("--standalone")
-        expect(standalone.args).not.toContain("--server")
-        expect(locationDirectory(standalone.stdout)).toBe(current.otherCwd)
-        assertNoArgumentError(
-          `${standalone.stdout}\n${standalone.stderr}`,
-          diagnostic(defaultRecords, current.secrets),
+        const temporary = catalogRecord(defaultRecords)
+        expect(temporary.args[1]).toBe("--server")
+        expect(temporary.args[2]).not.toBe(current.owned.baseUrl)
+
+        // Even with credentials for a different server in the environment,
+        // catalog discovery must authenticate to its own private server.
+        const inheritedRecords: LaunchRecord[] = []
+        const inherited = await runOwned(
+          "non-owned-explicit",
+          inheritedRecords,
+          (backend) =>
+            backend.inspect({ cwd: current.otherCwd, timeout: "20 seconds" }),
+        )
+        expect(catalogRecord(inheritedRecords).args[2]).not.toBe(
+          current.owned.baseUrl,
         )
 
         const explicitRecords: LaunchRecord[] = []
@@ -1207,14 +1222,36 @@ describe("installed OpenCode V2 production CLI contract", () => {
         const serverCatalog = catalogRecord(explicitRecords)
         expect(serverCatalog.args[0]).toBe("api")
         expect(serverCatalog.args[1]).toBe("--server")
-        expect(serverCatalog.args).toContain(current.owned.baseUrl)
+        expect(serverCatalog.args[2]).not.toBe(current.owned.baseUrl)
         expect(locationDirectory(serverCatalog.stdout)).toBe(current.otherCwd)
         expect(locationDirectory(serverCatalog.stdout)).not.toBe(current.cwd)
         assertNoArgumentError(
           `${serverCatalog.stdout}\n${serverCatalog.stderr}`,
           diagnostic(explicitRecords, current.secrets),
         )
-        logCase("catalog", [...defaultRecords, ...explicitRecords])
+        for (const [records, result] of [
+          [defaultRecords, inspected],
+          [inheritedRecords, inherited],
+          [explicitRecords, explicit],
+        ] as const) {
+          const models = catalogRecord(records)
+          const plugins = records.findLast((record) =>
+            record.args.includes("/api/plugin"),
+          )
+          expect(plugins?.args[2]).toBe(models.args[2])
+          expect(locationDirectory(plugins?.stdout ?? "")).toBe(
+            current.otherCwd,
+          )
+          expect(locationDirectory(models.stdout)).toBe(current.otherCwd)
+          const ids = result.models.map((model) => model.id)
+          expect(ids).toContain("contract-loopback/machine")
+          expect(ids).not.toContain("contract-loopback/excluded")
+        }
+        logCase("catalog", [
+          ...defaultRecords,
+          ...inheritedRecords,
+          ...explicitRecords,
+        ])
       })
     },
     CASE_TIMEOUT_MS,

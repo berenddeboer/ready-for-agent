@@ -17,8 +17,8 @@ export interface OpencodeLayerOptions {
   readonly server?: OpencodeExplicitServer
   /**
    * Harness-owned OpenCode server started because Keymaxxer is enabled.
-   * Every operation, including model discovery, uses this server. There is
-   * no fallback to the shared service.
+   * Catalog inspections check availability, then use a fresh private server.
+   * Other operations use this server without fallback to the shared service.
    */
   readonly dedicatedServer?: Omit<OwnedOpenCodeServer, "dispose">
   /**
