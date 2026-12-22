@@ -18,7 +18,7 @@ export type IssueActionsMenuProps = {
 
 /**
  * Actionable Issue kebab: Implement now, Implement CI Gate Bypass (Closed
- * only), Implement with..., Implement locally.
+ * only), Implement with..., Build only.
  * Blocked Issues show Queue only. Presentational so menu order and eligibility
  * can be tested without the Repos list.
  */
@@ -121,7 +121,7 @@ export function IssueActionsMenu({
                 disabled={implementPending}
                 onClick={() => runMenuAction(onImplementLocally)}
               >
-                Implement locally
+                Build only
               </button>
             </>
           )}

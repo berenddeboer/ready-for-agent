@@ -202,7 +202,7 @@ describe("kanban home board", () => {
     expect(source).toContain("ui.queueHintImplementIcon")
     expect(source).toContain("click Implement.")
     expect(source).not.toContain("Implement now")
-    expect(source).not.toContain("Implement locally")
+    expect(source).not.toContain("Build only")
     expect(source).not.toContain("ui.queueHintMenuKebab")
     // Issue #742: no redundant Queue tag; blue Implement control teaches
     // the repos path; "your repos" links to the Repos view.

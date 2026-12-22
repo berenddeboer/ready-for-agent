@@ -88,7 +88,7 @@ describe("ParentIssueActionsMenu", () => {
     // Closed by default; actions are parent bulk starts only.
     expect(html).not.toContain("Implement now")
     expect(html).not.toContain("Queue")
-    expect(html).not.toContain("Implement locally")
+    expect(html).not.toContain("Build only")
   })
 
   test("shows parent-level error alert without partial-success copy", () => {
@@ -125,7 +125,7 @@ describe("ParentIssueActionsMenu", () => {
     expect(source).toContain("Implement all with...")
     expect(source).not.toContain("Implement now")
     expect(source).not.toContain('"Queue"')
-    expect(source).not.toContain("Implement locally")
+    expect(source).not.toContain("Build only")
     expect(source.match(/role="menuitem"/g)?.length).toBe(2)
     const autoMerge = source.indexOf("Implement all with auto-merge")
     const implementWith = source.indexOf("Implement all with...")

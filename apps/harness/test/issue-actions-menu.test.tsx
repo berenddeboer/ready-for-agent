@@ -153,7 +153,7 @@ test("a failed first Issues read replaces loading feedback while retrying", asyn
 })
 
 describe("IssueActionsMenu", () => {
-  test("actionable Issues offer Implement now, Implement with..., Implement locally in that order", () => {
+  test("actionable Issues offer Implement now, Implement with..., Build only in that order", () => {
     const html = renderToStaticMarkup(
       <IssueActionsMenu {...defaultProps} canImplement canQueue={false} />,
     )
@@ -170,7 +170,7 @@ describe("IssueActionsMenu", () => {
     expect(html).toContain('aria-label="Actions for issue #1034"')
     expect(html).not.toContain("Implement now")
     expect(html).not.toContain("Implement with...")
-    expect(html).not.toContain("Implement locally")
+    expect(html).not.toContain("Build only")
     expect(html).not.toContain("Queue")
   })
 
@@ -721,7 +721,7 @@ describe("IssueActionsMenu interaction", () => {
             )
             expect(
               node.querySelectorAll("[role='menuitem']").item(2).textContent,
-            ).toBe("Implement locally")
+            ).toBe("Build only")
             act(() => root?.render(null))
           }
           mutation.resolve(
@@ -779,7 +779,7 @@ describe("IssueActionsMenu interaction", () => {
     )
   }
 
-  test("opens Implement now, Implement with..., Implement locally in that order", () => {
+  test("opens Implement now, Implement with..., Build only in that order", () => {
     const calls: string[] = []
     const node = render(
       <IssueActionsMenu
@@ -799,11 +799,7 @@ describe("IssueActionsMenu interaction", () => {
     const items = [...node.querySelectorAll("[role='menuitem']")].map(
       (item) => item.textContent,
     )
-    expect(items).toEqual([
-      "Implement now",
-      "Implement with...",
-      "Implement locally",
-    ])
+    expect(items).toEqual(["Implement now", "Implement with...", "Build only"])
   })
 
   test("offers Implement CI Gate Bypass beside Implement now only while Closed", () => {
@@ -829,7 +825,7 @@ describe("IssueActionsMenu interaction", () => {
       "Implement now",
       "Implement CI Gate Bypass",
       "Implement with...",
-      "Implement locally",
+      "Build only",
     ])
     expect(items.join(" ")).not.toContain("Skip CI")
     expect(items.join(" ")).not.toContain("Force merge")

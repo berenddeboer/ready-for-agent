@@ -2,7 +2,7 @@
 
 Status: proposed for the proof of concept
 
-Show **Implement remotely** after **Implement locally** in the actions
+Show **Implement remotely** after **Build only** in the actions
 menu for an Actionable Issue only when all three conditions hold:
 
 - The Harness has a remote execution configuration.
