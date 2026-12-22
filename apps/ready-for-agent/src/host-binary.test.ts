@@ -196,6 +196,26 @@ describe("compiled host binary ambient-auth smoke", () => {
     expect(haystack.includes("Install AWS CLI")).toBe(false)
   })
 
+  test("loads bunfig.toml from a working directory outside the checkout", () => {
+    const cwd = join(fixtureRoot, "with-bunfig")
+    mkdirSync(cwd)
+    writeFileSync(join(cwd, "bunfig.toml"), 'preload = ["./preload.js"]\n')
+    writeFileSync(
+      join(cwd, "preload.js"),
+      'console.error("bunfig preload ran")',
+    )
+
+    const version = Bun.spawnSync([binaryPath, "--version"], {
+      cwd,
+      env: { HOME: process.env.HOME, PATH: restrictedBin },
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    expect(version.exitCode).toBe(0)
+    expect(version.stderr.toString()).toContain("bunfig preload ran")
+    expect(version.stdout.toString()).toContain(packageVersion)
+  })
+
   test("emits the embedded Usage contract without starting the Harness", () => {
     const usageSpec = readFileSync(
       join(appRoot, "ready-for-agent.usage.kdl"),

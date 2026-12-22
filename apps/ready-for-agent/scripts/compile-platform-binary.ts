@@ -7,6 +7,7 @@ import {
   bunCompileTarget,
   selectPlatformPackage,
 } from "../bin/select-platform.js"
+import { platformCompileArgs } from "./platform-compile-args.ts"
 
 const appRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const workspaceRoot = resolve(appRoot, "../..")
@@ -89,14 +90,7 @@ const outfile = join(
 mkdirSync(dirname(outfile), { recursive: true })
 
 const compileWithTarget = (target: string) => {
-  const args = [
-    "build",
-    "--compile",
-    `--target=${target}`,
-    `--outfile=${outfile}`,
-    "--conditions=@ready-for-agent/source",
-    entrypoint,
-  ]
+  const args = platformCompileArgs({ target, outfile, entrypoint })
   console.log(`Compiling ${platformKey} (${target}) → ${outfile}`)
   return Bun.spawnSync([process.execPath, ...args], {
     cwd: workspaceRoot,

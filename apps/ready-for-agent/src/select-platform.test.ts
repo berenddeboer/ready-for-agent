@@ -21,6 +21,7 @@ import {
   selectPlatformPackage,
   unsupportedPlatformMessage,
 } from "../bin/select-platform.js"
+import { platformCompileArgs } from "../scripts/platform-compile-args.ts"
 import { describe, expect, test } from "bun:test"
 
 const binDir = dirname(fileURLToPath(import.meta.url))
@@ -184,6 +185,29 @@ describe("selectPlatformPackage", () => {
     expect(bunCompileTarget("darwin-arm64")).toBe("bun-darwin-arm64")
     expect(bunCompileTarget("win32-x64")).toBe("bun-windows-x64")
     expect(bunCompileTarget("win32-arm64")).toBe("bun-windows-arm64")
+  })
+
+  test("compiles ESM bytecode with trimming and bunfig for every target and the Linux fallback", () => {
+    const targets = SUPPORTED_PLATFORM_KEYS.map(bunCompileTarget)
+    for (const target of [...targets, "bun-linux-x64"]) {
+      const args = platformCompileArgs({
+        target,
+        outfile: "bin/ready-for-agent",
+        entrypoint: "src/main.ts",
+      })
+      expect(args).toEqual([
+        "build",
+        "--compile",
+        "--bytecode",
+        "--format=esm",
+        "--trim",
+        "--compile-autoload-bunfig",
+        `--target=${target}`,
+        "--outfile=bin/ready-for-agent",
+        "--conditions=@ready-for-agent/source",
+        "src/main.ts",
+      ])
+    }
   })
 
   test("binarySpawnFailureMessage names SIGILL and the linux-x64 baseline target", () => {

@@ -31,6 +31,18 @@ bunx nx run ready-for-agent:compile
 bunx nx run ready-for-agent:compile --args=--platform=linux-x64
 ```
 
+Host and release builds use Bun's [ESM bytecode](https://bun.com/docs/compiler/bytecode#esm-bytecode)
+to speed up startup. The CLI uses top-level `await`, so `--bytecode` needs
+`--format=esm`. Bun's experimental [`--trim`](https://bun.com/docs/compiler/size)
+removes unused runtime APIs to shrink the binary. Trimming disables automatic
+loading of `bunfig.toml` by default, so we explicitly enable it with
+`--compile-autoload-bunfig`.
+
+To restore the previous build, remove `--bytecode`, `--format=esm`, `--trim` and
+`--compile-autoload-bunfig` from `scripts/platform-compile-args.ts` and the
+expected arguments in `src/select-platform.test.ts`. Rerun the compile command
+above for each affected platform.
+
 The compiled binary boots the production Harness in-process (no monorepo, Nx,
 Vite, or external Bun). With Keymaxxer unavailable or `KEYMAXXER_ENABLED=false`,
 it uses ambient Forge authentication.
