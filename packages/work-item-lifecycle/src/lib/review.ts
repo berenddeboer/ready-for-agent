@@ -1,3 +1,4 @@
+import { dirname } from "node:path"
 import { Clock, Duration, Effect, FileSystem } from "effect"
 import { SqlClient } from "effect/sql"
 import {
@@ -10,7 +11,7 @@ import { DbService } from "@ready-for-agent/db-service"
 import { CurrentStepRun } from "./agent-turn-limiter.js"
 import { runGitInWorktree } from "./checkout-execution.js"
 import {
-  decisionNeededPromptSection,
+  DECISION_NEEDED_RESULT_LINE,
   parseDecisionNeeded,
 } from "./decision-needed.js"
 import type { LifecycleStepContext } from "./lifecycle-steps.js"
@@ -27,7 +28,8 @@ import {
   ReviewSessionContextMissingError,
   ReviewWorktreeContextMissingError,
 } from "./review-errors.js"
-import { loadScopeHandoff } from "./scope-handoff.js"
+import { promptUserContentSection } from "./sanitize-prompt-user-content.js"
+import { readScopeHandoff, scopeGuidance } from "./scope-handoff.js"
 import {
   DEFAULT_LIFECYCLE_MAX_DURATIONS,
   REVIEW_APPLYING_FINDINGS_MESSAGE,
@@ -223,10 +225,15 @@ export const formatAcceptedReviewSummary = (
     ? reason
     : `${reason} (deferred ${deferred.severity}: ${deferred.reason})`
 
+const decisionOption = [
+  "Or, only for an unresolved operator decision, stop without expanding scope. Give the concrete question, context, options and a recommendation where possible before this sole final line:",
+  DECISION_NEEDED_RESULT_LINE,
+].join("\n")
+
 export const buildReviewingPrompt = () =>
   [
     "Review uncommitted worktree changes.",
-    "Review product changes; exclude `.ready-for-agent/` harness metadata from the product diff.",
+    "Reassess the entire current product diff, including fixes and new regressions, for a fresh verdict; exclude `.ready-for-agent/` harness metadata from the product diff.",
     "Do not edit product files, commit, push, open pull requests, or apply findings in this turn. Only the harness scope handoff may be updated to record existing scope decisions.",
     FINDING_VALIDITY,
     SEVERITY_RUBRIC,
@@ -235,7 +242,7 @@ export const buildReviewingPrompt = () =>
     "when there are no in-scope, evidenced Review Findings (follow-up observations do not prevent CLEAN), or",
     "READY_FOR_AGENT_RESULT: REVIEW_HAS_FINDINGS: <low|medium|high>",
     "using the highest Review Severity among the findings.",
-    decisionNeededPromptSection(),
+    decisionOption,
   ].join("\n")
 
 export const buildReviewVerdictPrompt = () =>
@@ -251,10 +258,9 @@ export const buildReviewVerdictPrompt = () =>
     "READY_FOR_AGENT_RESULT: REVIEW_CLEAN",
   ].join("\n")
 
-const buildApplyFindingsPrompt = (severity: ReviewSeverity) =>
+const buildApplyFindingsPrompt = () =>
   [
-    `The previous reviewing pass reported Review Findings at severity ${severity} (REVIEW_HAS_FINDINGS: ${severity}).`,
-    "Interpret those findings. Fix only what should be fixed now.",
+    "Address the latest review. Interpret those findings. Fix only what should be fixed now.",
     FINDING_VALIDITY,
     "A severity label is not proof. Findings of any reported severity may be cleared with evidence that they are disproven, pre-existing and outside the agreed scope, or covered by an explicit operator-accepted limitation. Cite the code evidence or operator decision for every clearance; uncertainty or implementation cost alone is not a clearance.",
     "Valid low- and medium-severity findings may be deferred with a reason. Valid unresolved high-severity findings require a fix within the agreed scope or a human decision; do not silently defer them or expand scope to satisfy them.",
@@ -265,7 +271,7 @@ const buildApplyFindingsPrompt = (severity: ReviewSeverity) =>
     "READY_FOR_AGENT_RESULT: REVIEW_FIXED",
     "when you changed the worktree and no findings remain deferred,",
     "READY_FOR_AGENT_RESULT: REVIEW_FIXED_AND_DEFERRED: <low|medium>: <short reason>",
-    "when you changed the worktree and also deferred remaining low/medium findings,",
+    "when you changed the worktree and also deferred remaining low/medium findings (identify the issue and why in the reason),",
     "READY_FOR_AGENT_RESULT: REVIEW_DEFERRED: <low|medium>: <short reason>",
     "when you did not change the worktree and only low/medium findings remain (defer them),",
     "READY_FOR_AGENT_RESULT: REVIEW_CLEARED: <short reason>",
@@ -273,7 +279,7 @@ const buildApplyFindingsPrompt = (severity: ReviewSeverity) =>
     "or",
     "READY_FOR_AGENT_RESULT: REVIEW_UNRESOLVED_HIGH: <short reason>",
     "when high-severity findings remain unresolved or disputed without a fix.",
-    decisionNeededPromptSection(),
+    decisionOption,
   ].join("\n")
 
 export const buildApplyFindingsVerdictPrompt = () =>
@@ -293,7 +299,7 @@ export const buildRerunAssessmentPrompt = () =>
   [
     "A prior build-model pass applied low-severity Review Findings, then nested Pre-Commit ran in this Session.",
     "Using only this Session's account of those apply and Pre-Commit changes, decide whether another full reviewing pass is required.",
-    "Do not edit files, commit, push, open pull requests, re-review the whole worktree, capture repository snapshots, or compute diffs.",
+    "Do not edit product files, commit, push, open pull requests, re-review the whole worktree, capture repository snapshots, or compute diffs.",
     "Accept without rerun only when remediation was direct, localized, and semantics-preserving relative to the low-severity findings.",
     "Require a full reviewing pass when remediation changed behavior, contracts, schemas, dependencies, security posture, concurrency, broad generated files, expanded beyond the findings, or when you are uncertain.",
     "End your final response with exactly one machine-readable result line:",
@@ -301,7 +307,7 @@ export const buildRerunAssessmentPrompt = () =>
     "when the remediation may advance without another reviewing pass, or",
     "READY_FOR_AGENT_RESULT: REVIEW_RERUN_REQUIRED: <short reason>",
     "when a full reviewing pass is required.",
-    decisionNeededPromptSection(),
+    decisionOption,
   ].join("\n")
 
 const REVIEWING_RESULT_NAMES = new Set(["REVIEW_CLEAN", "REVIEW_HAS_FINDINGS"])
@@ -315,6 +321,117 @@ const APPLY_RESULT_NAMES = new Set([
 ])
 
 const HARNESS_ARTIFACT_PATHSPEC = ":(exclude).ready-for-agent"
+
+type MixedDeferral = Extract<ApplyReviewResult, { _tag: "fixed_and_deferred" }>
+
+const deferredContext = (deferred: MixedDeferral | null) =>
+  deferred === null
+    ? ""
+    : [
+        "Previous repair deferred (agent report, neither operator acceptance nor evidence of a clean review):",
+        promptUserContentSection(
+          "diagnostics",
+          formatDeferredReviewSummary(deferred.severity, deferred.reason),
+        ),
+        "Apply explicit operator decisions. Investigate new or materially changed findings normally; unresolved high findings still block. If the same deferred issue alone remains, evidence is materially unchanged and only the operator can resolve it, ask for the scope decision now, even on the final review. Ordinary low/medium deferrals need no decision.",
+      ].join("\n")
+
+type ReviewTurn =
+  | { role: "reviewer"; deferred: MixedDeferral | null }
+  | { role: "builder"; severity: ReviewSeverity }
+  | { role: "assessment"; deferred: MixedDeferral | null }
+
+const continuation = (role: ReviewTurn["role"]) => {
+  switch (role) {
+    case "reviewer":
+      return [
+        "Review the entire current product diff afresh, including fixes and new regressions. Exclude .ready-for-agent/. Apply the retained evidence and severity rules. Only scope records may be updated. No product edits, commit, push or PR.",
+        "End with exactly one result line:\nREADY_FOR_AGENT_RESULT: REVIEW_CLEAN\nor, for evidenced findings at the highest impact:\nREADY_FOR_AGENT_RESULT: REVIEW_HAS_FINDINGS: <low|medium|high>",
+        decisionOption,
+      ].join("\n")
+    case "builder":
+      return [
+        "Repair the latest findings within scope under the retained evidence and clearance rules. Verify fixes and regressions. Never defer unresolved high findings. No full review, review subagents, commit, push or PR.",
+        "End with one READY_FOR_AGENT_RESULT: followed by REVIEW_FIXED, REVIEW_FIXED_AND_DEFERRED: <low|medium>: <issue and reason>, REVIEW_DEFERRED: <low|medium>: <reason>, REVIEW_CLEARED: <evidence> or REVIEW_UNRESOLVED_HIGH: <reason>.",
+        decisionOption,
+      ].join("\n")
+    case "assessment":
+      return buildRerunAssessmentPrompt()
+  }
+}
+
+const reviewTurnPrompt = (
+  context: LifecycleStepContext,
+  worktreePath: string,
+  turn: ReviewTurn,
+) =>
+  Effect.gen(function* () {
+    const { path, section } = yield* readScopeHandoff(context, worktreePath)
+    const task =
+      turn.role === "reviewer"
+        ? buildReviewingPrompt()
+        : turn.role === "builder"
+          ? buildApplyFindingsPrompt()
+          : buildRerunAssessmentPrompt()
+    const instructions = `${task}\n\nLocal Review ${turn.role} for ${context.workItemId}\n${scopeGuidance(path, false)}\n`
+    const current =
+      turn.role === "builder"
+        ? `The latest reviewing pass reported severity ${turn.severity} (REVIEW_HAS_FINDINGS: ${turn.severity}).`
+        : deferredContext(turn.deferred)
+    const prompt = instructions + (current ? `${current}\n` : "") + section
+    // OpenCode may compact after session export, before the first model request.
+    // Keep the exact role guidance accessible until this turn settles.
+    if (context.agentBackend !== "opencode") return { prompt }
+    const fs = yield* FileSystem.FileSystem
+    const fallback = yield* fs
+      .makeTempFileScoped({
+        directory: dirname(path),
+        prefix: "review-",
+        suffix: ".md",
+      })
+      .pipe(
+        Effect.tap((file) => fs.writeFileString(file, instructions)),
+        Effect.tapError((error) =>
+          Effect.logDebug(
+            "Review guidance file unavailable; sending full prompt",
+            {
+              workItemId: context.workItemId,
+              role: turn.role,
+              reason: error.message,
+            },
+          ),
+        ),
+        Effect.orElseSucceed(() => null),
+      )
+    if (!fallback) return { prompt }
+    return {
+      prompt,
+      promptFromHistory: (history: readonly string[]) => {
+        // A continuation left behind by compaction cannot authorize reuse.
+        if (
+          !history.some(
+            (p) =>
+              p.startsWith(instructions) &&
+              p.includes("\n<scope_handoff>") &&
+              p.endsWith("</scope_handoff>"),
+          )
+        )
+          return prompt
+        const latestScope = [...history]
+          .reverse()
+          .find((p) => p.includes("<scope_handoff>"))
+        return [
+          `If the full ${turn.role} instructions are missing or uncertain (including after compaction), read them from "${fallback}" before acting.`,
+          continuation(turn.role),
+          `Read ${path} now. Reconcile with the Issue and explicit operator decisions (which override it); record changes and pass the complete reconciled handoff to every delegate. Never infer acceptance.`,
+          current,
+          latestScope?.endsWith(`\n${section}`) ? "" : section,
+        ]
+          .filter(Boolean)
+          .join("\n")
+      },
+    }
+  })
 
 const parseSeverity = (raw: string): ReviewSeverity | null => {
   const value = unwrapSentinelArgument(raw).toLowerCase()
@@ -686,42 +803,51 @@ export const review = (context: LifecycleStepContext) =>
     const timeout =
       context.maxDuration ?? DEFAULT_LIFECYCLE_MAX_DURATIONS.review
     const agentBackend = yield* AgentBackend
+    const runTurn = (turn: ReviewTurn) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const reviewing = turn.role === "reviewer"
+          return yield* agentBackend.continueTurn({
+            sessionId,
+            replyToPromptOnly: "verbatim",
+            ...(yield* reviewTurnPrompt(context, worktreePath, turn)),
+            cwd: worktreePath,
+            model: reviewing ? context.reviewModel : context.model,
+            thinkingLevel: reviewing
+              ? context.reviewThinkingLevel
+              : context.thinkingLevel,
+            timeout,
+          })
+        }),
+      )
     let fixRoundsUsed = 0
+    let deferred: MixedDeferral | null = null
 
     for (;;) {
       yield* markReviewingPhase
 
-      const reviewingScope = yield* loadScopeHandoff(context, worktreePath)
-
-      const reviewing = yield* agentBackend
-        .continueTurn({
-          sessionId,
-          replyToPromptOnly: "verbatim",
-          prompt: `${buildReviewingPrompt()}\n\n${reviewingScope}`,
-          cwd: worktreePath,
-          model: context.reviewModel,
-          thinkingLevel: context.reviewThinkingLevel,
-          timeout,
-        })
-        .pipe(
-          Effect.mapError(
-            (cause) =>
-              new ReviewOpenCodeError({
-                message: reviewAgentFailureMessage(
-                  agentBackendLabel(context.agentBackend),
-                  "to review the Work Item",
-                  cause,
-                  {
-                    model: context.reviewModel,
-                    phase: STEP_RUN_REASON.reviewReviewing,
-                  },
-                ),
-                worktreePath,
-                sessionId,
+      const reviewing = yield* runTurn({
+        role: "reviewer",
+        deferred,
+      }).pipe(
+        Effect.mapError(
+          (cause) =>
+            new ReviewOpenCodeError({
+              message: reviewAgentFailureMessage(
+                agentBackendLabel(context.agentBackend),
+                "to review the Work Item",
                 cause,
-              }),
-          ),
-        )
+                {
+                  model: context.reviewModel,
+                  phase: STEP_RUN_REASON.reviewReviewing,
+                },
+              ),
+              worktreePath,
+              sessionId,
+              cause,
+            }),
+        ),
+      )
 
       const takeDecision = (output: string) =>
         Effect.gen(function* () {
@@ -816,6 +942,7 @@ export const review = (context: LifecycleStepContext) =>
         return { _tag: "clean" as const }
       }
 
+      deferred = null
       const originalSeverity = reviewingParsed.severity
 
       if (fixRoundsUsed >= MAX_REVIEW_FIX_ROUNDS) {
@@ -828,37 +955,29 @@ export const review = (context: LifecycleStepContext) =>
       yield* markApplyingFindingsPhase
 
       const fingerprintBefore = yield* worktreeFingerprint(worktreePath)
-      const applyingScope = yield* loadScopeHandoff(context, worktreePath)
 
-      const applying = yield* agentBackend
-        .continueTurn({
-          sessionId,
-          replyToPromptOnly: "verbatim",
-          prompt: `${buildApplyFindingsPrompt(originalSeverity)}\n\n${applyingScope}`,
-          cwd: worktreePath,
-          model: context.model,
-          thinkingLevel: context.thinkingLevel,
-          timeout,
-        })
-        .pipe(
-          Effect.mapError(
-            (cause) =>
-              new ReviewOpenCodeError({
-                message: reviewAgentFailureMessage(
-                  agentBackendLabel(context.agentBackend),
-                  "while applying Review Findings",
-                  cause,
-                  {
-                    model: context.model,
-                    phase: STEP_RUN_REASON.reviewApplyingFindings,
-                  },
-                ),
-                worktreePath,
-                sessionId,
+      const applying = yield* runTurn({
+        role: "builder",
+        severity: originalSeverity,
+      }).pipe(
+        Effect.mapError(
+          (cause) =>
+            new ReviewOpenCodeError({
+              message: reviewAgentFailureMessage(
+                agentBackendLabel(context.agentBackend),
+                "while applying Review Findings",
                 cause,
-              }),
-          ),
-        )
+                {
+                  model: context.model,
+                  phase: STEP_RUN_REASON.reviewApplyingFindings,
+                },
+              ),
+              worktreePath,
+              sessionId,
+              cause,
+            }),
+        ),
+      )
 
       const fingerprintAfter = yield* worktreeFingerprint(worktreePath)
       const worktreeChanged = applyChangedWorktree(
@@ -1008,13 +1127,7 @@ export const review = (context: LifecycleStepContext) =>
 
       // fixed | fixed_and_deferred — changed work: Pre-Commit then severity policy
       fixRoundsUsed += 1
-      const deferredFromApply =
-        applyParsed._tag === "fixed_and_deferred"
-          ? {
-              severity: applyParsed.severity,
-              reason: applyParsed.reason,
-            }
-          : null
+      deferred = applyParsed._tag === "fixed_and_deferred" ? applyParsed : null
 
       yield* markReviewPreCommitPhase
       const nestedPreCommit = yield* preCommit(context)
@@ -1031,35 +1144,28 @@ export const review = (context: LifecycleStepContext) =>
 
       if (originalSeverity === "low") {
         yield* markAssessingRerunPhase
-        const assessment = yield* agentBackend
-          .continueTurn({
-            sessionId,
-            replyToPromptOnly: "verbatim",
-            prompt: buildRerunAssessmentPrompt(),
-            cwd: worktreePath,
-            model: context.model,
-            thinkingLevel: context.thinkingLevel,
-            timeout,
-          })
-          .pipe(
-            Effect.mapError(
-              (cause) =>
-                new ReviewOpenCodeError({
-                  message: reviewAgentFailureMessage(
-                    agentBackendLabel(context.agentBackend),
-                    "during Review Rerun Assessment",
-                    cause,
-                    {
-                      model: context.model,
-                      phase: STEP_RUN_REASON.reviewAssessingRerun,
-                    },
-                  ),
-                  worktreePath,
-                  sessionId,
+        const assessment = yield* runTurn({
+          role: "assessment",
+          deferred,
+        }).pipe(
+          Effect.mapError(
+            (cause) =>
+              new ReviewOpenCodeError({
+                message: reviewAgentFailureMessage(
+                  agentBackendLabel(context.agentBackend),
+                  "during Review Rerun Assessment",
                   cause,
-                }),
-            ),
-          )
+                  {
+                    model: context.model,
+                    phase: STEP_RUN_REASON.reviewAssessingRerun,
+                  },
+                ),
+                worktreePath,
+                sessionId,
+                cause,
+              }),
+          ),
+        )
 
         const assessmentDecision = yield* takeDecision(assessment.assistantText)
         if (assessmentDecision !== null) {
@@ -1073,7 +1179,10 @@ export const review = (context: LifecycleStepContext) =>
           return {
             _tag: "accepted" as const,
             reason: assessmentParsed.reason,
-            deferred: deferredFromApply,
+            deferred: deferred && {
+              severity: deferred.severity,
+              reason: deferred.reason,
+            },
           }
         }
       }
