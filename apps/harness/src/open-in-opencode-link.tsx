@@ -8,6 +8,7 @@ import { cx, ui } from "./ui.js"
 
 const graphql = createHarnessGraphqlClient()
 
+/** Render in a wrapping flex footer so the full-width link sits above Connect and Close. */
 export function OpenCodeSessionActions({
   workItemId,
   sessionUrl,

@@ -366,7 +366,6 @@ export function SessionUsageDialog({
         className={cx(
           ui.dialogFooter,
           ui.dialogFooterCompact,
-          // Give the full-width Open in OpenCode link its own row above Connect and Close.
           showOpenInOpenCode && "flex-wrap",
           (showTailAction || showOpenInOpenCode || claudeUrl) &&
             "justify-between",
