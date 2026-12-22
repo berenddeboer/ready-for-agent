@@ -47,6 +47,7 @@ import {
   isUnavailableCatalogModel,
   reconcileVariantForModel,
   thinkingLevelsForModel,
+  unavailableAgentModelMessage,
 } from "../agent-model-settings.js"
 import { Banner, BannerActionButton } from "../banner.js"
 import { CommittedPullRequestsDashboard } from "../committed-pr-dashboard.js"
@@ -1710,9 +1711,15 @@ function SettingsChrome() {
                       tag="Model"
                       role="alert"
                     >
-                      Build effort (thinking) is unavailable — the selected
-                      model is not in the Agent Model catalog. Choose another
-                      build model.
+                      {unavailableAgentModelMessage({
+                        field: "build",
+                        modelId: defaultModel,
+                        inherited: false,
+                        backendId: modelBackendId,
+                        configurationMode: claudeConfigurationModeUnresolved
+                          ? undefined
+                          : modelConfigurationMode,
+                      })}
                     </Banner>
                   )}
                   <label className={ui.dialogField}>
@@ -1780,19 +1787,24 @@ function SettingsChrome() {
                     }}
                   />
 
-                  {reviewThinkingLevelSourceModel.length > 0 &&
-                    reviewEffortSourceUnavailable && (
-                      <Banner
-                        className={ui.bannerCompact}
-                        tone="alarm"
-                        tag="Model"
-                        role="alert"
-                      >
-                        Review effort (thinking) is unavailable — the selected
-                        model is not in the Agent Model catalog. Choose another
-                        model or use the build model.
-                      </Banner>
-                    )}
+                  {reviewModel.length > 0 && reviewEffortSourceUnavailable && (
+                    <Banner
+                      className={ui.bannerCompact}
+                      tone="alarm"
+                      tag="Model"
+                      role="alert"
+                    >
+                      {unavailableAgentModelMessage({
+                        field: "review",
+                        modelId: reviewModel,
+                        inherited: false,
+                        backendId: modelBackendId,
+                        configurationMode: claudeConfigurationModeUnresolved
+                          ? undefined
+                          : modelConfigurationMode,
+                      })}
+                    </Banner>
+                  )}
                   <label className={ui.dialogField}>
                     Review effort (thinking)
                     <select

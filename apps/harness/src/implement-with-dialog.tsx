@@ -17,6 +17,7 @@ import {
   isUnavailableCatalogModel,
   reconcileVariantForModel,
   thinkingLevelsForModel,
+  unavailableAgentModelMessage,
 } from "./agent-model-settings.js"
 import { Banner } from "./banner.js"
 import {
@@ -423,8 +424,13 @@ export function ImplementWithDialog({
                   tag="Model"
                   role="alert"
                 >
-                  Build effort (thinking) is unavailable — the selected model is
-                  not in the Agent Model catalog. Choose another build model.
+                  {unavailableAgentModelMessage({
+                    field: "build",
+                    modelId: draft.buildModel,
+                    inherited: false,
+                    backendId,
+                    configurationMode,
+                  })}
                 </Banner>
               ) : draft.buildModel.length > 0 &&
                 catalogLoaded &&
@@ -516,9 +522,13 @@ export function ImplementWithDialog({
                   tag="Model"
                   role="alert"
                 >
-                  Review effort (thinking) is unavailable — the selected model
-                  is not in the Agent Model catalog. Choose another model or use
-                  Same as build.
+                  {unavailableAgentModelMessage({
+                    field: "review",
+                    modelId: reviewModel,
+                    inherited: false,
+                    backendId,
+                    configurationMode,
+                  })}
                 </Banner>
               ) : reviewModel.length > 0 &&
                 catalogLoaded &&

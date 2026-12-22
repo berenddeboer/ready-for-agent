@@ -167,12 +167,9 @@ describe("Claude AgentBackend adapter (readiness inspection)", () => {
             thinkingLevels: [...model.thinkingLevels],
           })),
         )
-        expect(result.models.map((m) => m.id)).toEqual([
-          "haiku",
-          "sonnet",
-          "opus",
-          "fable",
-        ])
+        expect(result.models.map((m) => m.id)).toEqual(
+          CLAUDE_STATIC_CATALOG.map((model) => model.id),
+        )
         for (const model of result.models) {
           expect(model.thinkingLevels).toEqual([
             "low",
@@ -284,7 +281,7 @@ describe("Claude AgentBackend adapter (readiness inspection)", () => {
     )
   })
 
-  it("first-party Ready never calls Bedrock discovery and keeps static aliases", async () => {
+  it("first-party Ready never calls Bedrock discovery and keeps the static catalog", async () => {
     let discoveryCalls = 0
     await withExecutable(
       [
@@ -314,19 +311,16 @@ describe("Claude AgentBackend adapter (readiness inspection)", () => {
           id: "firstParty",
           label: "First-party",
         })
-        expect(result.models.map((m) => m.id)).toEqual([
-          "haiku",
-          "sonnet",
-          "opus",
-          "fable",
-        ])
+        expect(result.models.map((m) => m.id)).toEqual(
+          CLAUDE_STATIC_CATALOG.map((model) => model.id),
+        )
         expect(discoveryCalls).toBe(0)
         expect(result.warnings).toEqual([])
       },
     )
   })
 
-  it("Foundry Ready never calls Bedrock discovery and keeps static aliases (issue #8)", async () => {
+  it("Foundry Ready never calls Bedrock discovery and keeps the static catalog (issue #8)", async () => {
     let discoveryCalls = 0
     await withExecutable(
       [
@@ -356,12 +350,9 @@ describe("Claude AgentBackend adapter (readiness inspection)", () => {
           id: "foundry",
           label: "Azure AI Foundry",
         })
-        expect(result.models.map((m) => m.id)).toEqual([
-          "haiku",
-          "sonnet",
-          "opus",
-          "fable",
-        ])
+        expect(result.models.map((m) => m.id)).toEqual(
+          CLAUDE_STATIC_CATALOG.map((model) => model.id),
+        )
         expect(discoveryCalls).toBe(0)
         expect(result.warnings).toEqual([])
       },
