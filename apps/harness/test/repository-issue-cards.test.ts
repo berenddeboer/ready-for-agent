@@ -113,6 +113,35 @@ test("Repos reads unfinished attempts and the latest per Issue, independent of a
   }
 })
 
+test("tied legacy and current attempts keep unfinished work and put the latest row last", async () => {
+  const { runtime, repositoryId, fetch: request } = await issueCardFixture()
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(request)
+  try {
+    await runtime.runPromise(
+      SqlClient.SqlClient.use(
+        (sql) => sql`INSERT INTO work_item
+          (id, repository_id, issue_number, issue_tracker, issue_native_id,
+           state, state_ready_at, created_at, updated_at)
+          VALUES
+          ('legacy-open', ${repositoryId}, 2, NULL, NULL, 'needs_human', 6, 6, 6),
+          ('legacy-done', ${repositoryId}, 2, 'github', '', 'complete', 6, 6, 6),
+          ('current', ${repositoryId}, 2, 'github', '2', 'complete', 6, 6, 6)`,
+      ),
+    )
+    const { workItems } =
+      await repositoryIssueCardsQuery(repositoryId).queryFn()
+    const attempts = workItems.filter((item) => item.issueNumber === 2)
+    expect(attempts.map((item) => item.id)).toEqual(["legacy-open", "current"])
+    expect(attempts.map((item) => item.issueSource?.nativeId)).toEqual([
+      "2",
+      "2",
+    ])
+  } finally {
+    fetch.mockRestore()
+    await runtime.dispose()
+  }
+})
+
 test("fresh cards reflect a queued blocked Issue and restore eligibility after Reset", async () => {
   const { runtime, repositoryId, fetch: request } = await issueCardFixture()
   const fetch = spyOn(globalThis, "fetch").mockImplementation(request)

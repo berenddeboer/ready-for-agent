@@ -403,6 +403,8 @@ type RepositoryIssueCards = {
 
 // Both Issue and Work Item notifications invalidate this key. Read the rows
 // together so a newly reconciled Issue never renders against an older list.
+// Keep the server's oldest-first order (created_at, then rowid): each Issue
+// row uses the last matching attempt for its current status.
 export const repositoryIssueCardsQuery = (repositoryId: string) => ({
   ...liveReadOptions,
   queryKey: ["work-items", repositoryId, "issue-cards"] as const,

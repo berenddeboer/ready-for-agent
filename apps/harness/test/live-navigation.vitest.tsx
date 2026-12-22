@@ -7,6 +7,7 @@ import {
   createRouter,
 } from "@tanstack/react-router"
 import { createRoot } from "react-dom/client"
+import { renderToStaticMarkup } from "react-dom/server"
 import { expect, test, vi } from "vitest"
 import {
   repositoryCardCollapseId,
@@ -291,11 +292,16 @@ test("collapsed repositories skip card reads until expansion and keep settings a
   const invalidate = () => refreshLists(client, ["work-items", id])
   try {
     await router.load()
-    root.render(
+    const view = (
       <QueryClientProvider client={client}>
         <RouterProvider router={router} />
-      </QueryClientProvider>,
+      </QueryClientProvider>
     )
+    // Before effects restore the saved preference, there is no card data yet.
+    const initial = renderToStaticMarkup(view)
+    expect(initial).toContain('aria-label="Loading issues"')
+    expect(initial).not.toContain("No relevant issues")
+    root.render(view)
     await waitForCollapsed()
     expect(node.querySelector('[title="0 open pull requests"]')).not.toBeNull()
     await invalidate()
