@@ -21,6 +21,7 @@ action.
 
 - [Quick start](#quick-start)
 - [Requirements](#requirements)
+- [Upgrade notes](docs/upgrading.md)
 - [Features](#features)
 - [How it works](#how-it-works)
 - [Configuration](#configuration)
@@ -298,7 +299,7 @@ READY_FOR_AGENT_GRAPHQL_URL=http://<reachable-host>:<port>/graphql \
 ### MCP
 
 Connect your AI assistant to `http://127.0.0.1:6056/mcp` to start work,
-check progress, or retry failed tasks.
+check progress, or retry failed tasks. [Command reference](docs/command-reference.md#pause-and-unpause-a-work-item).
 
 ### Per-repo settings
 
@@ -311,7 +312,7 @@ no-CI Azure DevOps repo, Always is the unattended merge setting — see
 
 ### Grok Bot triggers
 
-Ready for Agent supports [Grok Bot triggers](https://docs.grok.com/grok-bot/routine-triggers#webhooks).
+Ready for Agent supports [Grok Bot triggers](docs/grok-bot-triggers.md).
 Ask Grok Bot to help you set them up for new work, items that need your
 attention, or merged pull requests.
 
@@ -624,6 +625,7 @@ database is book-keeping. The backend serves a GraphQL API at
 driven by a machine-readable ontology rather than ad-hoc enums.
 Details in [ARCHITECTURE.md](ARCHITECTURE.md),
 [GLOSSARY.md](GLOSSARY.md), [ontology/README.md](ontology/README.md),
+[AWS MicroVM setup](docs/aws-microvm.md),
 [Forge token scopes](docs/forge-token-scopes.md), and
 [docs/why-agentic-systems-need-ontologies.md](docs/why-agentic-systems-need-ontologies.md).
 
