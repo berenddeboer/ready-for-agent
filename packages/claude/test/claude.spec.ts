@@ -15,6 +15,7 @@ import {
 } from "@ready-for-agent/agent-backend"
 import {
   CLAUDE_BEDROCK_UNAVAILABLE_MESSAGE,
+  CLAUDE_BUILT_IN_MODELS_WARNING,
   CLAUDE_STATIC_CATALOG,
   CLAUDE_THINKING_LEVELS,
   CLAUDE_UNAUTHENTICATED_MESSAGE,
@@ -281,7 +282,7 @@ describe("Claude AgentBackend adapter (readiness inspection)", () => {
     )
   })
 
-  it("first-party Ready never calls Bedrock discovery and keeps the static catalog", async () => {
+  it("first-party Ready never calls Bedrock discovery", async () => {
     let discoveryCalls = 0
     await withExecutable(
       [
@@ -315,7 +316,7 @@ describe("Claude AgentBackend adapter (readiness inspection)", () => {
           CLAUDE_STATIC_CATALOG.map((model) => model.id),
         )
         expect(discoveryCalls).toBe(0)
-        expect(result.warnings).toEqual([])
+        expect(result.warnings).toEqual([CLAUDE_BUILT_IN_MODELS_WARNING])
       },
     )
   })
@@ -626,6 +627,168 @@ describe("Claude AgentBackend adapter (readiness inspection)", () => {
       expect(error.message).toContain("restart the Harness")
     }
   })
+})
+
+describe("Claude AgentBackend adapter (reported models)", () => {
+  const efforts = [...CLAUDE_THINKING_LEVELS]
+  const reply = (models: unknown) =>
+    JSON.stringify({
+      type: "control_response",
+      response: {
+        subtype: "success",
+        request_id: "r1",
+        response: { models },
+      },
+    })
+
+  /** Fake CLI: signed in to `provider`, then `onInitialize` for the model request. */
+  const fakeClaude = (onInitialize: string, provider = "firstParty") =>
+    [
+      'if [ "$1 $2" = "auth status" ]; then',
+      `  echo '{"loggedIn":true,"apiProvider":"${provider}"}'`,
+      "  exit 0",
+      "fi",
+      onInitialize,
+    ].join("\n")
+
+  const inspectReply = (stdout: string) =>
+    withExecutable(
+      fakeClaude(`cat > /dev/null\ncat <<'REPLY'\n${stdout}\nREPLY`),
+      (binary) => Effect.runPromise(inspect(binary)),
+    )
+
+  const builtIn = CLAUDE_STATIC_CATALOG.map((model) => ({
+    id: model.id,
+    thinkingLevels: [...model.thinkingLevels],
+  }))
+
+  it("offers each reported value and resolved model once", async () => {
+    const result = await inspectReply(
+      [
+        '{"type":"system","subtype":"other"}',
+        reply([
+          {
+            value: "default",
+            resolvedModel: "claude-opus-5-6",
+            displayName: "Default (recommended)",
+            supportedEffortLevels: efforts,
+          },
+          {
+            value: "opus",
+            resolvedModel: "claude-opus-5-6",
+            displayName: "Opus 5.6",
+            supportedEffortLevels: [...efforts, "ultracode"],
+          },
+          {
+            value: "claude-opus-9",
+            resolvedModel: "claude-opus-9",
+            displayName: "Opus 9",
+            supportedEffortLevels: ["low", "high"],
+          },
+          {
+            value: "claude-haiku-4-5-20251001",
+            resolvedModel: "claude-haiku-4-5-20251001",
+            displayName: "Haiku 4.5",
+          },
+        ]),
+      ].join("\n"),
+    )
+    expect(result.models).toEqual([
+      { id: "opus", name: "Opus 5.6", thinkingLevels: efforts },
+      { id: "claude-opus-5-6", name: "Opus 5.6", thinkingLevels: efforts },
+      { id: "claude-opus-9", name: "Opus 9", thinkingLevels: ["low", "high"] },
+      {
+        id: "claude-haiku-4-5-20251001",
+        name: "Haiku 4.5",
+        thinkingLevels: [],
+      },
+    ])
+    expect(result.warnings).toEqual([])
+  })
+
+  it("leaves out default, best, opusplan and context-window variants", async () => {
+    const result = await inspectReply(
+      reply([
+        {
+          value: "default",
+          resolvedModel: "claude-sonnet-9",
+          displayName: "Default (recommended)",
+        },
+        { value: "best", resolvedModel: "best" },
+        { value: "opusplan" },
+        { value: "sonnet[1m]", resolvedModel: "claude-sonnet-9[1m]" },
+        { value: "haiku", displayName: "Haiku" },
+      ]),
+    )
+    // The model behind `default` stays selectable, without the misleading name.
+    expect(result.models).toEqual([
+      { id: "haiku", name: "Haiku", thinkingLevels: [] },
+      { id: "claude-sonnet-9", thinkingLevels: [] },
+    ])
+  })
+
+  it("sends one initialize request and no prompt", async () => {
+    await withExecutable(
+      fakeClaude(
+        [
+          'printf "%s\\n" "$*" > "$0.args"',
+          'cat > "$0.stdin"',
+          `echo '${reply([{ value: "opus" }])}'`,
+        ].join("\n"),
+      ),
+      async (binary) => {
+        const result = await Effect.runPromise(inspect(binary))
+        expect(result.warnings).toEqual([])
+        expect(await Bun.file(`${binary}.args`).text()).toBe(
+          "-p --input-format stream-json --output-format stream-json --verbose --no-session-persistence --safe-mode\n",
+        )
+        expect(await Bun.file(`${binary}.stdin`).json()).toEqual({
+          type: "control_request",
+          request_id: "r1",
+          request: { subtype: "initialize" },
+        })
+      },
+    )
+  })
+
+  it.each([
+    ["an unreadable reply", "not json"],
+    ["a reply without models", reply(undefined)],
+    ["an empty list", reply([])],
+    ["only excluded models", reply([{ value: "default" }])],
+  ])("stays Ready on the built-in list for %s", async (_label, stdout) => {
+    const result = await inspectReply(stdout)
+    expect(result.models).toEqual(builtIn)
+    expect(result.warnings).toEqual([CLAUDE_BUILT_IN_MODELS_WARNING])
+  })
+
+  it("stays Ready on the built-in list when the reply times out", async () => {
+    await withExecutable(fakeClaude("exec sleep 30"), async (binary) => {
+      const result = await Effect.runPromise(inspect(binary, "1 second"))
+      expect(result.models).toEqual(builtIn)
+      expect(result.warnings).toEqual([CLAUDE_BUILT_IN_MODELS_WARNING])
+    })
+  }, 15_000)
+
+  it.each(["bedrock", "foundry"])(
+    "never asks for models on %s",
+    async (provider) => {
+      await withExecutable(
+        fakeClaude('touch "$0.asked"', provider),
+        async (binary) => {
+          await Effect.runPromise(
+            inspect(binary, "2 seconds", {
+              discoverBedrockModels: fakeDiscover({
+                models: [],
+                warning: null,
+              }),
+            }),
+          )
+          expect(await Bun.file(`${binary}.asked`).exists()).toBe(false)
+        },
+      )
+    },
+  )
 })
 
 describe("Claude AgentBackend adapter (Agent Turns)", () => {
