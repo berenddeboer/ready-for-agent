@@ -1,0 +1,199 @@
+path	bytes	sha256_12	kind	conditions
+.agents/skills/audit-opencode-session-tokens/BASELINE.md	2868	163bf72d6bc5	skill support file	A
+.agents/skills/audit-opencode-session-tokens/SKILL.md	4817	c4424af33a2c	skill	A
+.agents/skills/audit-opencode-session-tokens/scripts/audit.ts	29321	9811dea7870b	skill support file	A
+.agents/skills/claroview/SKILL.md	1395	25873e7ec201	skill	A
+.agents/skills/code-review/SKILL.md	6731	7b2611d766ed	skill	A
+.agents/skills/code-review/agents/openai.yaml	100	8229ca854e11	skill support file	A
+.agents/skills/codebase-design/DEEPENING.md	2559	125e6b77413a	skill support file	A
+.agents/skills/codebase-design/DESIGN-IT-TWICE.md	2713	5c83603e5ec1	skill support file	A
+.agents/skills/codebase-design/SKILL.md	6488	a8d50abac5a4	skill	A
+.agents/skills/codebase-design/agents/openai.yaml	102	edebc9e4fcfe	skill support file	A
+.agents/skills/diagnosing-bugs/SKILL.md	8537	2027fdf9ac0e	skill	A
+.agents/skills/diagnosing-bugs/agents/openai.yaml	103	3e430dbe4334	skill support file	A
+.agents/skills/diagnosing-bugs/scripts/hitl-loop.template.sh	1164	b2932630950e	skill support file	A
+.agents/skills/improve-codebase-architecture/HTML-REPORT.md	6685	0b0936104158	skill support file	A
+.agents/skills/improve-codebase-architecture/SKILL.md	6046	cc521d8ac22a	skill	A
+.agents/skills/improve-codebase-architecture/agents/openai.yaml	166	c8cb20f68ebf	skill support file	A
+.agents/skills/ontology-change/SKILL.md	4290	1b0265728361	skill	A
+.agents/skills/principle-boundary-discipline/SKILL.md	1919	ab3c690ce361	skill	A
+.agents/skills/principle-encode-lessons-in-structure/SKILL.md	2243	4acdb3f466ef	skill	A
+.agents/skills/principle-guard-the-context-window/SKILL.md	1152	291d0125125e	skill	A
+.agents/skills/principle-type-system-discipline/SKILL.md	4776	667e6ad6d4c1	skill	A
+.agents/skills/ready-for-agent/SKILL.md	2000	2005d3e7cb6b	published skill stub	A B C
+.agents/skills/ready-for-agent/agents/openai.yaml	118	d82f154945fc	published skill stub	A B C
+.agents/skills/ready-for-agent/scripts/rfa_report.py	14944	95cd31c48d27	published skill stub	A B C
+.agents/skills/research/SKILL.md	799	af378829f015	skill	A
+.agents/skills/research/agents/openai.yaml	94	9b4c470d6322	skill support file	A
+.agents/skills/tdd/SKILL.md	3569	b9e2bc9382f1	skill	A
+.agents/skills/tdd/agents/openai.yaml	87	ea6f01cf1b8c	skill support file	A
+.agents/skills/tdd/mocking.md	1481	3ceb807fdf4a	skill support file	A
+.agents/skills/tdd/tests.md	2214	859f9e592c18	skill support file	A
+.agents/skills/typescript-best-practices/SKILL.md	2355	f8196fb55dc3	skill	A
+.agents/skills/typescript-best-practices/references/patterns.md	8872	f3ffb0112422	skill support file	A
+.agents/skills/vendor-update/SKILL.md	3539	970e4a58d552	skill	A
+.agents/skills/wait-what/SKILL.md	326	172294352bf1	skill	A
+.agents/skills/wait-what/agents/openai.yaml	161	3ec661af8fc7	skill support file	A
+.claude/skills/audit-opencode-session-tokens	50	-	skill link	A
+.claude/skills/claroview	30	-	skill link	A
+.claude/skills/code-review	32	-	skill link	A
+.claude/skills/codebase-design	36	-	skill link	A
+.claude/skills/diagnosing-bugs	36	-	skill link	A
+.claude/skills/improve-codebase-architecture	50	-	skill link	A
+.claude/skills/ontology-change	36	-	skill link	A
+.claude/skills/principle-boundary-discipline	50	-	skill link	A
+.claude/skills/principle-encode-lessons-in-structure	58	-	skill link	A
+.claude/skills/principle-guard-the-context-window	55	-	skill link	A
+.claude/skills/principle-type-system-discipline	53	-	skill link	A
+.claude/skills/ready-for-agent	36	-	skill link	A
+.claude/skills/research	29	-	skill link	A
+.claude/skills/tdd	24	-	skill link	A
+.claude/skills/typescript-best-practices	46	-	skill link	A
+.claude/skills/vendor-update	34	-	skill link	A
+.claude/skills/wait-what	30	-	skill link	A
+.opencode/plugin/stop-dumb-tool-calls.js	2597	f6d7b6e20337	executable tool guard	A B C
+.opencode/skills/link-workspace-packages/SKILL.md	3046	f1f4a8dfc3e6	skill	A
+.opencode/skills/nx-generate/SKILL.md	7766	152bfeae5403	skill	A
+.opencode/skills/nx-import/SKILL.md	13914	bc9a0fdfcf92	skill	A
+.opencode/skills/nx-import/references/ESLINT.md	4307	3d51eafdd6c0	skill support file	A
+.opencode/skills/nx-import/references/GRADLE.md	895	26ed7000fc8e	skill support file	A
+.opencode/skills/nx-import/references/JEST.md	6867	a2eed651cb72	skill support file	A
+.opencode/skills/nx-import/references/NEXT.md	11647	ce1a79c7269b	skill support file	A
+.opencode/skills/nx-import/references/TURBOREPO.md	4399	baab687323bb	skill support file	A
+.opencode/skills/nx-import/references/VITE.md	18691	d5dd8b418aa5	skill support file	A
+.opencode/skills/nx-plugins/SKILL.md	355	96659fc0ea92	skill	A
+.opencode/skills/nx-run-tasks/SKILL.md	2468	544e773afd7e	skill	A
+.opencode/skills/nx-workspace/SKILL.md	7669	e1a0c99a3f45	skill	A
+.opencode/skills/nx-workspace/references/AFFECTED.md	661	5c3243ced18c	skill support file	A
+AGENTS.md	5259	0c0aed2b3577	root instructions	A
+ARCHITECTURE.md	3976	770b8e5600e1	architecture doc	A B
+CONTRIBUTING.md	9062	2125c548247b	product or contributor doc	A B C
+GLOSSARY.md	99289	c2d9f410dc42	glossary (parity test input)	A B C
+README.md	30706	4330011082f7	product or contributor doc	A B C
+_sokrates/README.md	3783	be605336be3e	product or contributor doc	A B C
+apps/harness/README.md	7594	4c8c47844a5b	product or contributor doc	A B C
+apps/keymaxxer-sidecar/README.md	413	51bb34ea4557	product or contributor doc	A B C
+apps/ready-for-agent/README.md	7327	025c7202caf2	product or contributor doc	A B C
+apps/ready-for-agent/src/skills/content/core.md	4304	6ffb3089de05	shipped product text	A B C
+apps/ready-for-agent/src/skills/content/operating.md	6266	803382b9ba69	shipped product text	A B C
+apps/ready-for-agent/src/skills/content/recovery.md	4720	2b2d36f8c67d	shipped product text	A B C
+apps/ready-for-agent/src/skills/content/reporting.md	5154	b7a83a3b28ee	shipped product text	A B C
+docs/adr/0001-drizzle-for-db-schema.md	489	d753338556bc	decision record	A B
+docs/adr/0002-branded-entity-ids.md	747	5e148108937c	decision record	A B
+docs/adr/0004-development-keymaxxer-sidecar.md	4178	2655699af70d	decision record	A B
+docs/adr/0005-github-authoritative-issue-projection.md	2235	b7010f322c47	decision record	A B
+docs/adr/0005-tanstack-start-single-application-server.md	3329	3e13ca9b9715	decision record	A B
+docs/adr/0006-only-leaf-issues-are-work-units.md	535	f87babc55f09	decision record	A B
+docs/adr/0007-host-job-worker-in-harness.md	1069	ca971e99100e	decision record	A B
+docs/adr/0008-durable-work-item-lifecycle.md	1488	c23a378fd979	decision record	A B
+docs/adr/0009-work-items-reference-live-issues.md	1111	d64b17253b0b	decision record	A B
+docs/adr/0010-pre-commit-validation-before-local-review.md	1502	1c0c25ba87a2	decision record	A B
+docs/adr/0011-commit-after-local-review.md	4655	c7b2983e2fc2	decision record	A B
+docs/adr/0012-create-pr-after-commit.md	2328	acbecce1b372	decision record	A B
+docs/adr/0014-mark-pr-ready-for-review.md	1111	038ee04528d1	decision record	A B
+docs/adr/0015-decide-pr-merge.md	2154	6fd8e5eb42b0	decision record	A B
+docs/adr/0017-merge-pr.md	3384	7b205dd56c0e	decision record	A B
+docs/adr/0018-resolve-pr-merge-conflicts-first.md	1745	2106f9a06a04	decision record	A B
+docs/adr/0019-serialize-issue-polling-with-keyed-recurring-jobs.md	1185	2e5b36f0ae11	decision record	A B
+docs/adr/0020-resume-needs-human-after-human-merge.md	1558	2d32bf9412c7	decision record	A B
+docs/adr/0021-live-harness-end-to-end-test.md	7227	7ddd7a72ea78	decision record	A B
+docs/adr/0022-limit-concurrent-work-items.md	1787	24e8203d4617	decision record	A B
+docs/adr/0023-public-npm-binary-distribution.md	1549	25aac5d96284	decision record	A B
+docs/adr/0024-manual-oidc-npm-release.md	1642	440fc6fc8bfd	decision record	A B
+docs/adr/0025-complete-issues-without-repository-changes.md	2039	fed35ab3b7e7	decision record	A B
+docs/adr/0026-issue-author-scope-default-own.md	1168	f8e3638bbe89	decision record	A B
+docs/adr/0027-bound-automated-review-reruns.md	5465	0274fbf99c52	decision record	A B
+docs/adr/0028-bound-pr-status-check-startup.md	5525	b383d3325dc0	decision record	A B
+docs/adr/0029-actionable-local-review-fix-loop.md	1990	b11e30ad5860	decision record	A B
+docs/adr/0031-built-in-headless-agent-backends.md	3844	0d0e8b0b6b2b	decision record	A B
+docs/adr/0033-backend-scoped-optional-session-telemetry.md	1501	aabe004f72b9	decision record	A B
+docs/adr/0034-risk-based-local-review-reruns.md	1210	dabefd6f11c2	decision record	A B
+docs/adr/0035-hot-activate-agent-backend.md	1453	5f2d21bf77dd	decision record	A B
+docs/adr/0036-report-agent-outcomes-in-work-turns.md	1637	b3cf1d488512	decision record	A B
+docs/adr/0037-per-repository-agent-backend.md	3727	dbd55721de43	decision record	A B
+docs/adr/0038-queue-blocked-issues-as-work-items.md	1120	1cb4e75806b8	decision record	A B
+docs/adr/0039-merged-pr-supersedes-operational-steps.md	3021	5d0801b7900e	decision record	A B
+docs/adr/0040-atomic-parent-implementation-with-work-item-merge-mode.md	1145	467c0a78997e	decision record	A B
+docs/adr/0040-parent-implement-all-merge-mode-always.md	1833	893232f14274	decision record	A B
+docs/adr/0041-codex-build-agent-backend.md	5191	bde7fedabb8d	decision record	A B
+docs/adr/0042-forge-identity-model.md	1843	1307c65495c0	decision record	A B
+docs/adr/0043-gitlab-domain-mapping.md	3240	88e78c76ba8c	decision record	A B
+docs/adr/0044-ontology-derived-lifecycle-model.md	6023	a70aecf7860e	decision record	A B
+docs/adr/0045-production-lifecycle-effect-scope.md	1599	94da32ec7206	decision record	A B
+docs/adr/0046-refresh-merge-conflict-from-needs-human.md	1457	94116984a2f2	decision record	A B
+docs/adr/0047-claude-code-agent-backend.md	13047	19af1aab9cb9	decision record	A B
+docs/adr/0048-browser-addressable-dialog-routes.md	1485	5228ab4d9e75	decision record	A B
+docs/adr/0049-claude-code-file-backed-session-telemetry.md	3859	1559e9661e0e	decision record	A B
+docs/adr/0050-harness-github-operation-coordinator.md	2331	9ef6aa006600	decision record	A B
+docs/adr/0051-harness-owned-intake-and-kanban-automation.md	1626	24d7b5b2d631	decision record	A B
+docs/adr/0052-explicit-work-item-execution-profile.md	3095	3b9f99bf093f	decision record	A B
+docs/adr/0053-competing-issue-closing-pr-quarantine.md	2110	1bcb77825d46	decision record	A B
+docs/adr/0054-implement-with-auto-merge-and-local-inspection.md	1983	3aad2f1f7d0b	decision record	A B
+docs/adr/0055-autonomous-merge-requires-successful-checks.md	3307	9275f7ebf7f8	decision record	A B
+docs/adr/0056-grok-acp-agent-turns.md	849	3f7f6de00d0e	decision record	A B
+docs/adr/0057-interrupt-work-item.md	647	0308ec55b515	decision record	A B
+docs/adr/0058-ontology-owns-step-run-reason-codes.md	1288	4cddae738be7	decision record	A B
+docs/adr/0059-three-state-merge-policy.md	1866	f8402d76bf58	decision record	A B
+docs/adr/0060-hold-draft-pr-until-status-checks-are-green.md	2310	095a954a8dbf	decision record	A B
+docs/adr/0061-azure-devops-merge-and-status-mapping.md	10348	3f09cb37f4b9	decision record	A B
+docs/adr/0062-fail-fast-on-stale-binary-schema-drift.md	2458	c89f1a6385ca	decision record	A B
+docs/adr/0063-mark-pr-ready-for-review-repair-fallback.md	1874	f3e1b312566c	decision record	A B
+docs/adr/0064-shared-repair-fallback-helper.md	1383	b93e7dfc0253	decision record	A B
+docs/adr/0065-fair-share-agent-turn-admission.md	5115	8eaa3f308afe	decision record	A B
+docs/adr/0066-azure-devops-queued-pr-completion.md	1363	ed658a609981	decision record	A B
+docs/adr/0067-implement-with-on-parent-issues.md	1600	7241a65de091	decision record	A B
+docs/adr/0068-repository-ci-failure-circuit-breaker.md	3061	f80c7ba521b4	decision record	A B
+docs/adr/0069-review-no-progress-timeout.md	1251	02d819b7ac08	decision record	A B
+docs/adr/0070-independent-issue-tracker.md	5013	9c740aa711b2	decision record	A B
+docs/adr/0071-scope-aware-local-review.md	4672	2de697e31b3c	decision record	A B
+docs/adr/0072-issue-hierarchies-of-any-depth.md	5537	e043639eb427	decision record	A B
+docs/adr/0073-jump-worktree-shell-environment.md	4895	651bca69b4d5	decision record	A B
+docs/adr/0074-agent-owned-ci-repair.md	5776	f8fbbc1b48ac	decision record	A B
+docs/adr/0075-ci-repair-work-item.md	4953	5fe4b95ca091	decision record	A B
+docs/adr/0076-opencode-v2-session-telemetry.md	2816	46f85b752a32	decision record	A B
+docs/adr/0077-durable-provider-recovery.md	2008	1c6644ab0c76	decision record	A B
+docs/adr/0077-open-opencode-session-in-web-ui.md	3342	3f70c41589df	decision record	A B
+docs/adr/0078-harness-owned-opencode-server.md	3143	56d697055db2	decision record	A B
+docs/adr/0079-provider-recovery-cooldown.md	1464	9eb27592f18b	decision record	A B
+docs/adr/0080-shorten-healthy-issue-polling-to-a-45-second-base.md	1244	4baaa246230c	decision record	A B
+docs/adr/0081-automatic-ci-repair-ignores-repository-pause.md	1171	033c50c769bd	decision record	A B
+docs/adr/0082-ci-gate-freshness-versus-coverage.md	1249	4478a4b0ab90	decision record	A B
+docs/adr/0083-ci-repair-observes-failed-job-retry.md	2283	ee6741ce7a89	decision record	A B
+docs/adr/0084-shorten-healthy-issue-polling-to-a-30-second-base.md	1087	4d74b7642ef5	decision record	A B
+docs/adr/0085-validate-spec-delivery-after-all-children-close.md	7381	8ad1a5c8bc1e	decision record	A B
+docs/adr/0086-implement-remotely.md	9309	fac0952e22e7	decision record	A B
+docs/adr/0087-shared-model-and-local-machine-capacity-gate.md	4181	75b2af705dcf	decision record	A B
+docs/adr/0088-show-saved-repository-status.md	1517	403c588106e1	decision record	A B
+docs/agents/domain.md	2054	1d970996ac19	agent guidance	A B
+docs/agents/issue-tracker.md	4647	8b8f63c96b6e	agent guidance	A
+docs/agents/triage-labels.md	1819	240145ed9e57	agent guidance	A
+docs/aws-microvm.md	11672	9aa5d5b7e28f	product or contributor doc	A B C
+docs/azure-devops.md	2955	060b329d0c79	product or contributor doc	A B C
+docs/claude-code-amazon-bedrock.md	2305	735bfc834f86	product or contributor doc	A B C
+docs/command-reference.md	16370	57bc34e0edbd	product or contributor doc	A B C
+docs/e2e-fixture.md	12817	008a3f27543d	product or contributor doc	A B C
+docs/forge-token-scopes.md	5252	11b535212298	product or contributor doc	A B C
+docs/harness-design-system.md	41226	325fe7dbd7d2	design spec	A
+docs/kanban.md	12000	c49bc4568a21	product or contributor doc	A B C
+docs/manual-worktree-edits.md	3449	82bc825cd04e	product or contributor doc	A B C
+docs/prd/interactive-session-jump.md	16337	56cc19a7c6ed	spec	A
+docs/prd/per-repository-agent-backend.md	14973	009349540a8a	spec	A
+docs/prd/repository-intake-cli.md	18232	f44c2aad91bc	spec	A
+docs/process-ownership.md	6022	2fac63df0a73	product or contributor doc	A B C
+docs/research/109-keymaxxer-mcp-facade-contract.md	12058	cabd4a6e0d63	research note	A
+docs/research/110-multi-client-broker-concurrency.md	18824	073f57328a1d	research note	A
+docs/research/111-sidecar-vault-session-lifecycles.md	7322	c1aa530493db	research note	A
+docs/research/112-direct-opencode-launch-contract.md	8674	ab0d3ecded6b	research note	A
+docs/research/113-shared-broker-security-model.md	7220	4323a06a50d5	research note	A
+docs/timing-statistics.md	7002	3b33c2904cdc	product or contributor doc	A B C
+docs/why-agentic-systems-need-ontologies.md	17848	de94d07b0acb	product or contributor doc	A B C
+ontology/README.md	12926	560a39b77c50	domain model doc	A B
+packages/db-schema/README.md	4474	5dee59c6ebc0	product or contributor doc	A B C
+packages/keymaxxer-service/README.md	3279	f3221c4003b6	product or contributor doc	A B C
+packages/opencode/CLI-CONTRACT.md	27087	2efa595c0579	product or contributor doc	A B C
+packages/ready-for-agent-darwin-arm64/README.md	466	50deb7eaed6a	product or contributor doc	A B C
+packages/ready-for-agent-darwin-x64/README.md	466	50deb7eaed6a	product or contributor doc	A B C
+packages/ready-for-agent-linux-arm64/README.md	466	50deb7eaed6a	product or contributor doc	A B C
+packages/ready-for-agent-linux-x64/README.md	466	50deb7eaed6a	product or contributor doc	A B C
+packages/ready-for-agent-win32-arm64/README.md	466	50deb7eaed6a	product or contributor doc	A B C
+packages/ready-for-agent-win32-x64/README.md	466	50deb7eaed6a	product or contributor doc	A B C

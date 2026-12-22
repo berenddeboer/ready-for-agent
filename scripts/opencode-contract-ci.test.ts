@@ -93,6 +93,42 @@ describe("OpenCode contract CI wiring", () => {
     expect(cases).toBe(EXPECTED_OPENCODE_CLI_CONTRACT_CASES)
   })
 
+  it("inventories every flag and API path production passes to OpenCode", () => {
+    const adapter = "packages/opencode/src/lib"
+    // The jump command. Later cases build other backends' commands.
+    const jump = read("apps/ready-for-agent/src/interactive-resume.ts").split(
+      'case "grok":',
+    )[0]
+    expect(jump?.match(/executableName: "\w+"/g)).toEqual([
+      'executableName: "opencode"',
+    ])
+    const sources = [
+      ...readdirSync(join(workspaceRoot, adapter)).map((name) =>
+        read(`${adapter}/${name}`),
+      ),
+      jump ?? "",
+    ]
+    const documented = read("packages/opencode/CLI-CONTRACT.md").replace(
+      /\{[^}]*\}|<[^>]*>/g,
+      "*",
+    )
+    const used = sources.flatMap((source) => {
+      const code = source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "")
+      return [
+        ...code.matchAll(/["'`](--[a-z][a-z-]*)/g),
+        ...code
+          .replace(/\$\{(?:[^{}]|\{[^}]*\})*\}/g, "*")
+          .matchAll(/["'`](\/api\/[^"'`?]*)/g),
+      ].flatMap((match) => match[1] ?? [])
+    })
+    expect(used).toContain("--standalone")
+    expect(used).toContain("/api/session/*/interrupt")
+    expect(
+      [...new Set(used)].filter((token) => !documented.includes(token)),
+      "Add the invocation to packages/opencode/CLI-CONTRACT.md with a contract case",
+    ).toEqual([])
+  })
+
   it("documents the baseline and does not leave contract CI as a follow-up", () => {
     const doc = read("packages/opencode/CLI-CONTRACT.md")
     const baseline = readOpenCodeBaseline(mise)

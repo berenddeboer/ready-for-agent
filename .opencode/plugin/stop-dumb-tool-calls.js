@@ -1,7 +1,19 @@
 const gitCommandSegment = /(^|[;&|]\s*)git\b[^|;&\n]*/g
 const gitWithLeadingOptions = String.raw`git\s+(?:-\S+\s+\S+\s+)*`
 
+/** Runs until it is stopped, so a foreground call never returns. */
+const startsHarnessServer = (command) =>
+  /\bnx\s+(?:run\s+harness:(?:dev|start|serve)|(?:dev|start|serve)\s+harness)(?![\w:-])/.test(
+    command,
+  )
+
 const bashCommandRules = [
+  {
+    matches: (command, input) =>
+      startsHarnessServer(command) && input?.background !== true,
+    message:
+      "BLOCKED: The harness server does not exit. Start it with `background: true` and no timeout, then check the port or an HTTP response.",
+  },
   {
     matches: (command) => /--skip(?:-)?nx(?:-)?cache\b/i.test(command),
     message:
@@ -67,7 +79,7 @@ export default {
               : ""
 
       for (const rule of bashCommandRules) {
-        if (rule.matches(command)) {
+        if (rule.matches(command, input?.args ?? input)) {
           const error = new Error(
             typeof rule.message === "function"
               ? rule.message(command)

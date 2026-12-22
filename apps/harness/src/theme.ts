@@ -1,4 +1,4 @@
-/** Theme plumbing for Interchange (`docs/harness-design-system.md` §3). */
+/** Theme plumbing for Interchange. */
 
 export type ThemeMode = "light" | "dark"
 

@@ -3,11 +3,11 @@
 /* ==========================================================================
    Interchange tokens + base only.
    Component look lives in Tailwind utilities on elements / apps/harness/src/ui.ts.
-   Policy: ARCHITECTURE.md + docs/harness-design-system.md §9.
+   test/interchange-phase5.test.ts rejects new component classes.
    ========================================================================== */
 
 :root {
-  /* §2.1 Lane colors (theme-invariant) */
+  /* Lane colors (theme-invariant) */
   --lane-queue: #ffd21c;
   --lane-build: #1976d2;
   --lane-review: #7654b5;
@@ -21,7 +21,7 @@
   --lane-attention-ink: #151515;
   --lane-merged-ink: #ffffff;
 
-  /* §2.6 Typography stacks (theme-invariant) */
+  /* Typography stacks (theme-invariant) */
   --font-display: "Inter Tight", "Helvetica Neue", Helvetica, Arial, sans-serif;
   --font-mono:
     "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;

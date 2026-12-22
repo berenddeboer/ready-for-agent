@@ -1,6 +1,5 @@
 /**
- * Archive journey-leg planning for the Completed page
- * (`docs/harness-design-system.md` §4.5 / §5.2, wayfinder #698 prototype).
+ * Archive journey-leg planning for the Completed page.
  *
  * The archive is terminal Complete / Abandoned only. Legs are a condensed
  * BUILD → REVIEW → PR|MR (or NO PR|MR NEEDED) view — not the full fine-grained

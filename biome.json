@@ -40,9 +40,9 @@
         "noAsyncPromiseExecutor": "error"
       },
       "style": {
-        "useImportType": "warn",
-        "useConst": "warn",
-        "useNodejsImportProtocol": "warn",
+        "useImportType": "error",
+        "useConst": "error",
+        "useNodejsImportProtocol": "error",
         "noNonNullAssertion": "error"
       },
       "correctness": {
@@ -108,6 +108,26 @@
     }
   },
   "overrides": [
+    {
+      "includes": [
+        "apps/*/src/**",
+        "packages/*/src/**",
+        "!apps/ready-for-agent/src/main.ts",
+        "!apps/ready-for-agent/src/skills/run.ts",
+        "!packages/*/src/bin/**",
+        "!**/*.test.ts"
+      ],
+      "linter": {
+        "rules": {
+          "suspicious": {
+            "noConsole": {
+              "level": "error",
+              "options": { "allow": ["error", "info", "warn"] }
+            }
+          }
+        }
+      }
+    },
     {
       "includes": ["apps/harness/src/server/**"],
       "linter": {

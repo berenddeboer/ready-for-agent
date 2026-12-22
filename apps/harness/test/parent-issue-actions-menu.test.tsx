@@ -138,7 +138,7 @@ describe("ParentIssueActionsMenu", () => {
       join(import.meta.dir, "../src/parent-issue-actions-menu.tsx"),
       "utf8",
     )
-    // §4.10: icon-btn trigger; shared menu-panel / menu-item (no Ledger shadow).
+    // icon-btn trigger; shared menu-panel / menu-item (no Ledger shadow).
     expect(source).toContain("className={ui.iconBtn}")
     expect(source).toMatch(
       /role="menu"[\s\S]*?ui\.menuPanel[\s\S]*?role="menuitem"/,

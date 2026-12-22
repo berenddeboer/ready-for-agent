@@ -17,7 +17,7 @@ Read `ontology/README.md` for the full model and diagrams before editing.
   (state space, transition relation, and the complete `STEP_RUN_REASON` table)
 - `packages/lifecycle-model/src/generated/forge.ts`
   (the three supported Forge kinds and `isForge`)
-- `packages/graphql-schema/src/type-defs.gen.ts`
+- `packages/graphql-schema/src/type-defs.gen.ts` (built locally, not committed)
 - Any state enum in `db-schema` or SDL that lists Work Item states — they
   import from `@ready-for-agent/lifecycle-model`.
 

@@ -60,7 +60,7 @@ const lifecycleLegRowClasses = "flex flex-wrap items-start gap-[0.35rem]"
 const archiveFootClasses = "flex flex-wrap items-center gap-[0.35rem]"
 
 export const ui = {
-  /* ---------- Nav shell (§4.1) ---------- */
+  /* ---------- Nav shell ---------- */
 
   // bg-mast-bg (not bg-[var(--mast-bg)]) so styles.css mast focus-ring selector matches.
   // overflow-hidden clips the mobile-wide scrollwork ornament (165% width) so it
@@ -166,7 +166,7 @@ export const ui = {
   /** Banner as direct child of page-shell */
   pageShellBanner: "mb-4",
 
-  /* ---------- Banner pattern (§4.8) ---------- */
+  /* ---------- Banner pattern ---------- */
 
   banner:
     "flex flex-wrap items-center gap-x-[0.9rem] gap-y-[0.6rem] border-2 border-ink bg-panel px-[0.7rem] py-2 text-ink",
@@ -225,7 +225,7 @@ export const ui = {
   /** Body text size when inside compact banner (optional direct apply) */
   bannerBodyCompact: "text-[0.88rem]",
 
-  /* ---------- Completed archive surface (§4.5) ---------- */
+  /* ---------- Completed archive surface ---------- */
 
   pagehead:
     "mb-[1.7rem] flex flex-wrap items-end justify-between gap-x-8 gap-y-[0.8rem]",
@@ -409,7 +409,7 @@ export const ui = {
 
   pagerBtns: "flex gap-2",
 
-  /* ---------- Dialogs (§4.9) ---------- */
+  /* ---------- Dialogs ---------- */
 
   /**
    * Dialog panel shell. Backdrop uses the `dialog-backdrop` @utility in
@@ -594,7 +594,7 @@ export const ui = {
   notFoundPanel:
     "mx-auto mt-12 max-w-[36rem] border-2 border-ink bg-panel p-8 text-center",
 
-  /* ---------- Menus (§4.10) ---------- */
+  /* ---------- Menus ---------- */
 
   menuPanel:
     "absolute top-full right-0 z-10 mt-1 min-w-[10rem] border-2 border-ink bg-panel py-1 shadow-none",
@@ -612,12 +612,12 @@ export const ui = {
 
   menuSep: "my-1 border-0 border-t border-line-ghost",
 
-  /* ---------- Skeletons (§4.11) ---------- */
+  /* ---------- Skeletons ---------- */
 
   skeleton:
     "block bg-line-ghost animate-[skeleton-pulse_1.2s_ease-in-out_infinite] motion-reduce:animate-none",
 
-  /* ---------- Board shell + merged-PR stats (§4.2–4.4) ---------- */
+  /* ---------- Board shell + merged-PR stats ---------- */
 
   industrialShell: "mx-auto",
 
@@ -1018,7 +1018,7 @@ export const ui = {
    */
   laneSwitchSwatchPressed: "border-paper",
 
-  /* ---------- Status tags (§5.1) ---------- */
+  /* ---------- Status tags ---------- */
 
   // Base is layout/type only — each tone owns border/fill/ink so Tailwind
   // cascade does not leave plain `bg-transparent` winning over alarm fill.
@@ -1050,7 +1050,7 @@ export const ui = {
 
   statusMessageDetailCode: "mt-[0.25rem] mb-0",
 
-  /* ---------- Journey-leg chips (board §5.2) — see also `leg*` above ---------- */
+  /* ---------- Journey-leg chips — see also `leg*` above ---------- */
 
   legSummary: cx(
     "inline-flex max-w-full min-w-0 cursor-pointer items-center gap-[0.35rem]",
@@ -1068,7 +1068,7 @@ export const ui = {
    */
   lifecycleLegBlocks: "mt-2 flex min-w-0 max-w-full flex-col gap-1",
 
-  /* ---------- Icon buttons (§5.4) ---------- */
+  /* ---------- Icon buttons ---------- */
 
   /**
    * Default rest state is full ink (not faint) so kebabs / collapse / refresh
@@ -1106,7 +1106,7 @@ export const ui = {
 
   iconBtnSvg: "h-[0.9rem] w-[0.9rem]",
 
-  /* ---------- PR badge board chrome (§5.5) ---------- */
+  /* ---------- PR badge board chrome ---------- */
 
   /** Outline stamp — ink border, transparent fill (less loud than solid black). */
   prBadge: cx(
@@ -1116,7 +1116,7 @@ export const ui = {
     "hover:border-lane-pr hover:bg-lane-pr hover:text-white",
   ),
 
-  /* ---------- Primary + ready plates (§5.3) ---------- */
+  /* ---------- Primary + ready plates ---------- */
 
   /**
    * Riveted stamped-plate twin of plateMini (not solid-ink fill). Hierarchy is
@@ -1156,7 +1156,7 @@ export const ui = {
     "disabled:aria-busy:cursor-wait",
   ),
 
-  /* ---------- Stamps (§5.6) ---------- */
+  /* ---------- Stamps ---------- */
 
   stamp:
     "inline-flex items-center whitespace-nowrap border-[1.5px] border-ink-faint bg-transparent px-[0.45rem] py-[0.2rem] font-mono text-[0.56rem] font-bold leading-[1.2] tracking-[0.12em] uppercase text-ink-2",
@@ -1167,14 +1167,14 @@ export const ui = {
 
   stampBlocked: "border-solid border-lane-queue bg-lane-queue text-[#151515]",
 
-  /* ---------- Repos page + blank slate (§4.6–4.7) ---------- */
+  /* ---------- Repos page + blank slate ---------- */
 
   repoCards: "grid grid-cols-1 gap-6",
 
   /**
    * Forged repo-card frame: strong ink border + dark metal casing so every
    * Repository reads as a Pipeline assembly rather than a thinly outlined
-   * neutral panel (§4.6). The dark casing shows through the small padding and
+   * neutral panel. The dark casing shows through the small padding and
    * around the six-color top rail; the body panel sits inside `repoCardInner`.
    */
   repoCard: cx(

@@ -624,8 +624,8 @@ Issues in the configured issue tracker remain the source of truth; the local SQL
 database is book-keeping. The backend serves a GraphQL API at
 `http://127.0.0.1:6056/graphql`, and the Work Item lifecycle is
 driven by a machine-readable ontology rather than ad-hoc enums.
-Details in [ARCHITECTURE.md](ARCHITECTURE.md),
-[GLOSSARY.md](GLOSSARY.md), [ontology/README.md](ontology/README.md),
+Details in [GLOSSARY.md](GLOSSARY.md),
+[ontology/README.md](ontology/README.md),
 [AWS MicroVM setup](docs/aws-microvm.md),
 [Forge token scopes](docs/forge-token-scopes.md), and
 [docs/why-agentic-systems-need-ontologies.md](docs/why-agentic-systems-need-ontologies.md).

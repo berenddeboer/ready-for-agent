@@ -1,116 +1,21 @@
-## Harness preview server
+# Agent instructions
 
-When a task needs the harness UI running, start the preview server as a
-background shell command (`background: true`). Leave the timeout unset.
-Continue from the returned shell id, then confirm readiness with a short port
-or HTTP check.
+Lint, type checks and tests enforce this repository's rules, and their failure
+messages say how to fix a problem. This file holds only what they cannot check.
 
-A foreground command with the timeout disabled waits until the process exits.
-A server started that way blocks the session until the host evicts the tool.
-
-## Communication style
-
-Talk to the user like a product owner: decisions, outcomes, and trade-offs, not
-implementation mechanics. Skip file paths, function names, and generated-code
-internals unless the user asks for them directly — save that detail for the
-code and commit messages, not the conversation.
-
-## Agent skills
-
-Use the globally installed Matt Pocock skills for shared workflows. Keep
-Ready for Agent rules in the repo instructions below rather than copying
-global skill definitions here.
-
-Repo-local skill content lives under `.agents/skills/<name>/SKILL.md`.
-When adding a repo-local skill, add the matching symlink for Claude Code:
-`ln -s ../../.agents/skills/<name> .claude/skills/<name>`.
-
-### Issue tracker
-
-Specs and tickets live in Linear; pull requests live on GitHub. Before creating,
-reading, or updating tickets (including `/to-spec` and `/to-tickets`), follow
-`docs/agents/issue-tracker.md` for Linear routing and relationships. Apply the
-`spec` label to published Specs (see `docs/agents/triage-labels.md`).
-
-### Forge token scopes
-
-Minimum token scopes per Forge and lifecycle step (poll, push, Create
-PR, Mark PR Ready for Review, Watch, Merge PR, close-out) live in
-[docs/forge-token-scopes.md](docs/forge-token-scopes.md).
-
-### GitHub API notes
-
-Fine-grained GitHub PATs cannot call the Checks API (including GraphQL
-`statusCheckRollup.contexts`). That 403 is expected: the harness falls back to
-Actions jobs for terminal PR Status Check identity and downloads Actions job
-logs for Status Check Handoff diagnostics (`actions=write` for workflow
-reruns and job-log reads, `statuses=read`). Pushing or updating
-`.github/workflows/**` needs `workflows=write` (distinct from Actions write).
-
-### Triage labels
-
-Default labels: needs-triage, needs-info, ready-for-agent, ready-for-human, wontfix. See `docs/agents/triage-labels.md`.
-
-### Domain docs
-
-Single-context layout (root `GLOSSARY.md` + `docs/adr/`). See `docs/agents/domain.md`.
-
-### OpenCode CLI contract
-
-Any added or changed production OpenCode subprocess invocation, or a change
-to the OpenCode baseline pin, must update `packages/opencode/CLI-CONTRACT.md`
-and pass `bunx nx run opencode:cli-contract`. Argv unit tests are not a
-substitute. Required CI runs that same target and does not skip it.
-
-### Domain ontology
-
-Use the `ontology-change` skill when changing lifecycle states, transitions,
-Step Run reason codes, Forge kinds, or glossary terms. Keep edits to
-`GLOSSARY.md` in parity with `ontology/context.ttl`, including when
-`domain-modeling` records a term. See `ontology/README.md`.
-
-Domain model changes start in the ontology. Regenerate runtime artifacts
-rather than editing `packages/lifecycle-model/src/generated/work-item-state.ts`,
-`packages/lifecycle-model/src/generated/forge.ts`, or the state enums directly.
-
-<!-- effect-solutions:start -->
-
-## Effect
-
-- Before writing Effect code, run `bunx effect-solutions list` and then
-  `bunx effect-solutions <topic>...` for the relevant pattern.
-- Real Effect implementations are available under
-  `~/.local/share/effect-solutions/effect`; use them instead of guessing APIs.
-- Common topics: `services-and-layers`, `data-modeling`, `error-handling`,
-  `config`, `testing`, `cli`.
-
-<!-- effect-solutions:end -->
-
-<!-- nx configuration start-->
-<!-- Leave the start & end comments to automatically receive updates. -->
-
-# General Guidelines for working with Nx
-
-- For navigating/exploring the workspace, invoke the `nx-workspace` skill first - it has patterns for querying projects, targets, and dependencies
-- When running tasks (for example build, lint, test, e2e, etc.), always prefer running the task through `nx` (i.e. `nx affected` ideally) instead of using the underlying tooling directly
-- Prefix nx commands with the workspace's package manager (e.g., `bunx nx build`) - avoids using globally installed CLI
-- For Nx plugin best practices, check `node_modules/@nx/<plugin>/PLUGIN.md`. Not all plugins have this file - proceed without it if unavailable.
-- NEVER guess CLI flags - always check nx_docs or `--help` first when unsure
-
-## Scaffolding & Generators
-
-- For scaffolding tasks (creating apps, libs, project structure, setup), ALWAYS invoke the `nx-generate` skill FIRST before exploring or calling MCP tools
-
-## When to use nx_docs
-
-- USE for: advanced config options, unfamiliar flags, migration guides, plugin configuration, edge cases
-- DON'T USE for: basic generator syntax (`nx g @nx/react:app`), standard commands, things you already know
-- The `nx-generate` skill handles generator discovery internally - don't call nx_docs just to look up generator syntax
-
-
-<!-- nx configuration end-->
-
-## Nx project config
-
-Put Nx-specific config (`name`, custom targets like `test`/`migrate`/`serve`) in
-each package's `project.json`, not under an `"nx"` key in `package.json`.
+- **Talk to the user like a product owner:** decisions, outcomes and
+  trade-offs. Keep file paths, function names and other internals for the code
+  and commits unless the user asks.
+- **Run the checks CI runs, through Nx:**
+  `bunx nx affected -t lint knip typecheck test`.
+- **Domain model changes start in `ontology/*.ttl`.** Then run
+  `bunx nx run lifecycle-model:generate`; never edit generated files.
+- **Effect:** read the real source in `~/.local/share/effect-solutions/effect`
+  instead of guessing an API.
+- **Tickets and specs live in Linear:** workspace `berenddeboer`, team `BER`,
+  project `ready-for-agent`. Use `$LINEAR_API_KEY` if no Linear tool is
+  available, and never create GitHub issues instead. Code and pull requests
+  live on GitHub.
+- **Linear labels:** `ready-for-agent` marks work the Harness should implement.
+  When work is split, put `spec` on the parent and `ready-for-agent` on each
+  child. An issue labelled `spec` with no children is ignored.

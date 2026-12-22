@@ -12,7 +12,7 @@
   "workspaces": {
     ".": {
       "entry": [
-        "scripts/*.test.ts",
+        "scripts/**/*.test.ts",
         "scripts/provision-aws.ts",
         "scripts/microvm/aws.fixture.ts",
         "scripts/run-opencode-cli-contract.ts"

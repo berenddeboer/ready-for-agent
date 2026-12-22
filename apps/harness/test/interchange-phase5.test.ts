@@ -23,6 +23,26 @@ const outcomeSource = () =>
     "utf8",
   )
 
+/** Component classes already in styles.css that utilities cannot express. */
+const CSS_CLASS_EXCEPTIONS: ReadonlySet<string> = new Set([
+  ".bg-mast-bg",
+  ".cog-body",
+  ".core",
+  ".cradle",
+  ".handle",
+  ".label-ring",
+  ".lane-furnace",
+  ".lane-furnace-ember",
+  ".lane-furnace-flame",
+  ".lane-furnace-smoke-puff",
+  ".mast-settings-cog",
+  ".mast-theme-lever",
+  ".slot",
+  ".stem",
+  ".tag",
+  ".teeth",
+])
+
 const kanbanDoc = () =>
   readFileSync(join(import.meta.dir, "../../../docs/kanban.md"), "utf8")
 
@@ -246,15 +266,24 @@ describe("Interchange phase 5: dialogs, menus, chrome + Ledger teardown", () => 
     expect(components).not.toContain("--paper-2")
     // Component markup must not reintroduce raw shadow utilities.
     expect(components).not.toContain("shadow-[")
-    // Interchange exception stamps remain as recipes (§5.6).
+    // Interchange exception stamps remain as recipes.
     expect(ui).toContain("stampClosed:")
     expect(ui).toContain("stampBlocked:")
     expect(outcome).toContain("ui.completionSummary")
   })
 
-  test("kanban.md points at harness-design-system.md", () => {
-    const doc = kanbanDoc()
-    expect(doc).toContain("docs/harness-design-system.md")
-    expect(doc).toContain("Interchange")
+  test("styles.css gains no component classes: use Tailwind utilities in className", () => {
+    const classes = new Set(
+      stylesSource()
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        // Selectors only: drop declarations, which end in `;`.
+        .replace(/[^{};]+;/g, "")
+        .match(/\.[a-zA-Z][\w-]*/g),
+    )
+    expect([...classes].sort()).toEqual([...CSS_CLASS_EXCEPTIONS].sort())
+  })
+
+  test("kanban.md describes the Interchange treatment", () => {
+    expect(kanbanDoc()).toContain("Interchange")
   })
 })

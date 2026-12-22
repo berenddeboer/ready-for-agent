@@ -25,7 +25,7 @@
         "{projectRoot}/tool-pins.test.ts",
         "{projectRoot}/provision-aws*.ts",
         "{projectRoot}/microvm/**/*",
-        "{workspaceRoot}/packages/opencode/src/lib/machine-*.ts",
+        "{workspaceRoot}/packages/opencode/src/lib/*.ts",
         "{workspaceRoot}/bun.lock",
         "{projectRoot}/run-pinned-usage.sh",
         "{projectRoot}/fix-bun-typescript-for-nx.mjs",
@@ -40,6 +40,7 @@
         "{workspaceRoot}/packages/opencode/CLI-CONTRACT.md",
         "{workspaceRoot}/packages/opencode/test/v2-cli-contract.spec.ts",
         "{workspaceRoot}/apps/ready-for-agent/src/interactive-resume-v2-contract.test.ts",
+        "{workspaceRoot}/apps/ready-for-agent/src/interactive-resume.ts",
         "{workspaceRoot}/docs/e2e-fixture.md"
       ],
       "cache": true

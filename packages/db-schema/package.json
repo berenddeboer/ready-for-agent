@@ -19,9 +19,6 @@
     "generate": "drizzle-kit generate",
     "typecheck": "tsc --noEmit -p tsconfig.lib.json"
   },
-  "nx": {
-    "name": "db-schema"
-  },
   "dependencies": {
     "@ready-for-agent/lifecycle-model": "workspace:*",
     "drizzle-orm": "1.0.0-rc.4-5d5b77c",
