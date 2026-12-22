@@ -27,6 +27,7 @@ import { describe, expect, test } from "bun:test"
 // A real PTY child exercises argv, authentication, HTTP and process teardown.
 // No installed Claude, account, workspace trust or network access is needed.
 const fakeClaude = `#!${process.execPath}
+import {appendFileSync} from "node:fs"
 const argv = process.argv.slice(2)
 const arg = flag => argv[argv.indexOf(flag)+1]
 if (argv[0] === "--version") {
@@ -38,6 +39,7 @@ if (argv[0] === "auth") {
   process.exit()
 }
 const session_id = arg(argv.includes("--resume")?"--resume":"--session-id")
+appendFileSync("submissions",session_id+"\\n")
 if (argv.includes("-p")) {
   if (!argv.includes("--")) await Bun.stdin.text()
   console.log(JSON.stringify({type:"result",session_id,result:"headless"}))
@@ -248,6 +250,32 @@ interactive("Claude interactive turns", () => {
         expect(remote.sessionUrl(error.sessionId)).toBeNull()
     })
   })
+  test("an ambiguous continuation is submitted once and cannot trigger automatic provider recovery", async () => {
+    await withAgent(async ({ dir, layer }) => {
+      const error = await Effect.runPromise(
+        Effect.gen(function* () {
+          const backend = yield* AgentBackend
+          return yield* backend
+            .continueTurn({
+              ...input,
+              cwd: dir,
+              sessionId: "existing",
+              prompt: "lost-final",
+            })
+            .pipe(Effect.flip)
+        }).pipe(Effect.provide(layer)),
+      )
+      expect(error).toBeInstanceOf(AgentBackendExitError)
+      if (error instanceof AgentBackendExitError) {
+        expect(error.classification).toBeUndefined()
+        expect(error.message).toContain("not retried")
+      }
+      expect(await readFile(join(dir, "submissions"), "utf8")).toBe(
+        "existing\n",
+      )
+    })
+  })
+
   test("timeout closes the PTY and removes the live link", async () => {
     await withAgent(async ({ dir, remote, layer }) => {
       const error = await Effect.runPromise(
@@ -700,4 +728,6 @@ test("loopback callbacks require a live launch token and a matching session ID",
   } finally {
     await hooks.dispose()
   }
+  expect(() => hooks.endpoint()).toThrow("disposed")
+  expect(() => hooks.register("two", () => {})).toThrow("disposed")
 })

@@ -65,7 +65,8 @@ export class ClaudeRemoteControl {
     return this.sessions.get(sessionId)?.status()?.url ?? null
   }
 
-  /** Reset and local cleanup must revoke even a browser-only prompt. */
+  /** Reset cancels and awaits automated turns before removal. Refuse any
+   * remaining writer and revoke every retained terminal, including browser prompts. */
   releaseWorktree(path: string) {
     return Effect.suspend(() => {
       const cwd = canonicalPath(path)
@@ -75,10 +76,12 @@ export class ClaudeRemoteControl {
             "Claude is still running an automated turn in this worktree.",
           ),
         )
-      const current = Array.from(this.sessions.values()).find(
+      const retained = Array.from(this.sessions.values()).filter(
         (session) => session.cwd === cwd,
       )
-      return current?.close() ?? Effect.void
+      return Effect.forEach(retained, (session) => session.close(), {
+        discard: true,
+      })
     })
   }
 

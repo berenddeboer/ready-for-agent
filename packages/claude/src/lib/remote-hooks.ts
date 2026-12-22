@@ -29,9 +29,11 @@ const isHook = (body: unknown): body is HookBody =>
  */
 export class ClaudeHooks {
   private readonly listeners = new Map<string, HookListener>()
-  private server?: Bun.Server<undefined>
+  private server: Bun.Server<undefined> | undefined
+  private disposed = false
 
   endpoint() {
+    if (this.disposed) throw new Error("Claude hook listener is disposed.")
     this.server ??= Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -82,7 +84,10 @@ export class ClaudeHooks {
   }
 
   async dispose() {
+    this.disposed = true
     this.listeners.clear()
-    await this.server?.stop(true)
+    const server = this.server
+    this.server = undefined
+    await server?.stop(true)
   }
 }

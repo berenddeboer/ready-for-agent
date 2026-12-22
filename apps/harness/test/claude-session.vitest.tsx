@@ -5,6 +5,7 @@ import { expect, test, vi } from "vitest"
 import { SessionUsageDialog } from "../src/session-usage-dialog.js"
 
 test("Claude offers its live session alongside the tail and drops the link on disconnect", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -47,14 +48,14 @@ test("Claude offers its live session alongside the tail and drops the link on di
     await vi.waitFor(() => expect(node.textContent).toContain("Show tail"))
     expect(link()).toBeNull()
     connected = true
-    await client.refetchQueries({ queryKey })
+    await vi.advanceTimersByTimeAsync(5000)
     await vi.waitFor(() => expect(link()?.textContent).toBe("Open in Claude"))
     expect(link()?.href).toBe(url)
     expect(link()?.target).toBe("_blank")
     expect(link()?.rel).toContain("noopener")
     expect(node.textContent).toContain("Show tail")
     connected = false
-    await client.refetchQueries({ queryKey })
+    await vi.advanceTimersByTimeAsync(5000)
     await vi.waitFor(() => expect(link()).toBeNull())
     expect(node.textContent).toContain("Show tail")
     expect(usageReads).toBe(1)
@@ -62,5 +63,6 @@ test("Claude offers its live session alongside the tail and drops the link on di
     root.unmount()
     vi.unstubAllGlobals()
     client.clear()
+    vi.useRealTimers()
   }
 })
