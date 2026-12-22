@@ -1,6 +1,5 @@
 import {
   Cache,
-  Clock,
   Duration,
   Effect,
   Exit,
@@ -43,6 +42,7 @@ import {
 } from "@ready-for-agent/github-service"
 import { KeymaxxerService } from "@ready-for-agent/keymaxxer-service"
 import {
+  type ForgeHelperInvocation,
   SerializedCiGateCatalog,
   SerializedCiGateObservation,
   SerializedMergePullRequestResult,
@@ -50,9 +50,9 @@ import {
   SerializedPullRequestCheckStatus,
   SerializedPullRequestLifecycleStatus,
   encodeArgument,
-  encodedRepositoryArguments,
   makeRequestError,
   parseSerializedIssues,
+  prepareForgeHelper,
 } from "./forge-helper-schemas.js"
 import {
   GitHubCredentialRecovery,
@@ -67,7 +67,7 @@ import {
  * Only live API callers reuse a successful count. Repository refresh always
  * gets its own lookup with a deadline.
  */
-export const OPEN_PULL_REQUEST_COUNT_FRESHNESS_MS = 5_000
+const OPEN_PULL_REQUEST_COUNT_FRESHNESS_MS = 5_000
 
 interface CountLookup {
   readonly fiber: Fiber.Fiber<number, GitHubServiceError>
@@ -277,29 +277,16 @@ export const keymaxxerGitHubLayer = (options: {
         (
           tokenName: string,
           operation: GitHubHelperOperation,
-          args: readonly string[],
-          timeoutMs: number,
-          refreshDeadlineMs?: number,
+          { args, ...timing }: ForgeHelperInvocation,
         ) => {
-          // A vault approval can outlive the queue entry. The child checks
-          // the original deadline before it contacts the Forge.
           const command = formatGitHubHelperShellCommand(
-            resolveGitHubHelperChildSpawn({
-              operation,
-              args:
-                refreshDeadlineMs === undefined
-                  ? args
-                  : [...args, encodeArgument(String(refreshDeadlineMs))],
-            }),
+            resolveGitHubHelperChildSpawn({ operation, args }),
           )
           return keymaxxer.runWithSecrets({
             command: `GITHUB_TOKEN="$${tokenName}" ${command}`,
             cwd: options.workspaceRoot,
             secrets: [tokenName],
-            timeoutMs,
-            ...(refreshDeadlineMs === undefined
-              ? {}
-              : { deadlineMs: refreshDeadlineMs }),
+            ...timing,
           })
         },
       )
@@ -367,23 +354,15 @@ export const keymaxxerGitHubLayer = (options: {
                 }
                 return yield* requestError(input.repository, input.describe)
               }
-              const [forge, forgeHost, projectPath] =
-                encodedRepositoryArguments(input.repository)
               // A late 401 belongs to the credential used for this operation.
               const credentialKey = lookupKey ?? countKey(input.repository)
-              // Waiting for the permit and credentials consumes the same budget.
-              const timeoutMs =
-                input.refreshDeadlineMs === undefined
-                  ? 60_000
-                  : input.refreshDeadlineMs - (yield* Clock.currentTimeMillis)
-              if (timeoutMs <= 0)
+              const invocation = yield* prepareForgeHelper(input)
+              if (invocation === null)
                 return yield* requestError(input.repository, input.describe)
               const result = yield* runGitHubBin(
                 tokenName,
                 input.operation,
-                [forge, forgeHost, projectPath, ...(input.args ?? [])],
-                timeoutMs,
-                input.refreshDeadlineMs,
+                invocation,
               )
               if (result.exitCode === 2) {
                 return yield* repositoryUnavailable(input.repository)

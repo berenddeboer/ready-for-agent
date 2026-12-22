@@ -1,4 +1,4 @@
-import { Clock, Context, Duration, Effect, Layer, Schema } from "effect"
+import { Context, Duration, Effect, Layer, Schema } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
 import {
   GITLAB_VAULT_METADATA_BUDGET_SECONDS,
@@ -16,13 +16,14 @@ import {
 import { KeymaxxerService } from "@ready-for-agent/keymaxxer-service"
 import { ambientGitLabLayer } from "./ambient-gitlab-layer.js"
 import {
+  type ForgeHelperInvocation,
   SerializedMergePullRequestResult,
   SerializedPrStatusCheckDiagnostics,
   SerializedPullRequestLifecycleStatus,
   encodeArgument,
-  encodedRepositoryArguments,
   makeRequestError,
   parseSerializedIssues,
+  prepareForgeHelper,
 } from "./forge-helper-schemas.js"
 import { keymaxxerCiGateAndPrCheckOperations } from "./keymaxxer-ci-pr-check-operations.js"
 
@@ -233,29 +234,16 @@ export const keymaxxerGitLabLayer = (options: {
         (
           tokenName: string,
           operation: GitLabHelperOperation,
-          args: readonly string[],
-          timeoutMs: number,
-          refreshDeadlineMs?: number,
+          { args, ...timing }: ForgeHelperInvocation,
         ) => {
-          // A vault approval can outlive the queue entry. The child checks
-          // the original deadline before it contacts the Forge.
           const command = formatGitLabHelperShellCommand(
-            resolveGitLabHelperChildSpawn({
-              operation,
-              args:
-                refreshDeadlineMs === undefined
-                  ? args
-                  : [...args, encodeArgument(String(refreshDeadlineMs))],
-            }),
+            resolveGitLabHelperChildSpawn({ operation, args }),
           )
           return keymaxxer.runWithSecrets({
             command: `GITLAB_TOKEN="$${tokenName}" ${command}`,
             cwd: options.workspaceRoot,
             secrets: [tokenName],
-            timeoutMs,
-            ...(refreshDeadlineMs === undefined
-              ? {}
-              : { deadlineMs: refreshDeadlineMs }),
+            ...timing,
           })
         },
       )
@@ -278,21 +266,13 @@ export const keymaxxerGitLabLayer = (options: {
         ) => Effect.Effect<A, GitLabServiceError>
       }): Effect.Effect<A, GitLabServiceError> =>
         Effect.gen(function* () {
-          const [forge, forgeHost, projectPath] = encodedRepositoryArguments(
-            input.repository,
-          )
-          const timeoutMs =
-            input.refreshDeadlineMs === undefined
-              ? 60_000
-              : input.refreshDeadlineMs - (yield* Clock.currentTimeMillis)
-          if (timeoutMs <= 0)
+          const invocation = yield* prepareForgeHelper(input)
+          if (invocation === null)
             return yield* requestError(input.repository, input.describe)
           const result = yield* runGitLabBin(
             input.tokenName,
             input.operation,
-            [forge, forgeHost, projectPath, ...(input.args ?? [])],
-            timeoutMs,
-            input.refreshDeadlineMs,
+            invocation,
           )
           if (result.exitCode === 2) {
             return yield* repositoryUnavailable(input.repository)

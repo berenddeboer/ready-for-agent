@@ -33,7 +33,7 @@ import {
   GitHubOperationCoordinatorLive,
 } from "../src/server/github-operation-coordinator.js"
 import { keymaxxerGitHubLayer } from "../src/server/keymaxxer-github-layer.js"
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, setSystemTime, test } from "bun:test"
 
 const CLI_MESSAGE = "GitHub authentication failed — run gh auth login."
 const KEYMAXXER_MESSAGE =
@@ -263,18 +263,24 @@ test("an ambient HTTP 403 never raises the sign-in warning", async () => {
 })
 
 test("the throttle warning follows the coordinator's in-memory deadline", async () => {
-  const retryAt = Date.now() + 200
+  // The coordinator reads wall time independently of Effect's TestClock.
+  const retryAt = Date.now() + 60_000
   const harness = await startAmbient(() =>
     Effect.fail(new GitHubThrottledError({ retryAt, usedFallback: false })),
   )
   await harness.add(widgets)
-  expect(await harness.changesDuring(() => harness.refresh(widgets))).toBe(1)
-  expect(await harness.status()).toEqual({
-    authenticationError: null,
-    throttleRetryAtMs: retryAt,
-  })
-  await Bun.sleep(Math.max(0, retryAt - Date.now()) + 10)
-  expect((await harness.status()).throttleRetryAtMs).toBeNull()
+  try {
+    setSystemTime(retryAt - 1)
+    expect(await harness.changesDuring(() => harness.refresh(widgets))).toBe(1)
+    expect(await harness.status()).toEqual({
+      authenticationError: null,
+      throttleRetryAtMs: retryAt,
+    })
+    setSystemTime(retryAt)
+    expect((await harness.status()).throttleRetryAtMs).toBeNull()
+  } finally {
+    setSystemTime()
+  }
 })
 
 test("Keymaxxer credentials fail and recover independently, and removal clears the warning", async () => {

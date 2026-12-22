@@ -46,6 +46,7 @@ export type FacadeHandle = {
 export type StartFacadeOptions = {
   readonly port?: number
   readonly host?: string
+  readonly now?: () => number
   readonly environment?: Partial<Record<string, string | undefined>>
   readonly keymaxxerCommand?: { command: string; args: string[] }
   readonly createUpstream?: () => Promise<KeymaxxerUpstreamClient>
@@ -325,6 +326,7 @@ export const startKeymaxxerFacade = async (
   options: StartFacadeOptions = {},
 ): Promise<FacadeHandle> => {
   const host = options.host ?? "127.0.0.1"
+  const now = options.now ?? Date.now
   const capability = createCapability()
   const dialogLane = makeDialogLane()
   const transports = new Map<string, WebStandardStreamableHTTPServerTransport>()
@@ -360,7 +362,7 @@ export const startKeymaxxerFacade = async (
   ): Promise<UpstreamToolResult> => {
     const client = await ensureUpstream()
     // Re-check at dispatch: reconnecting or unlocking can spend the budget.
-    if (deadlineMs !== undefined && Date.now() >= deadlineMs) {
+    if (deadlineMs !== undefined && now() >= deadlineMs) {
       return cancelledToolResult()
     }
     try {
@@ -508,7 +510,7 @@ export const startKeymaxxerFacade = async (
         async () => {
           // Cancellation travels over HTTP and can race the previous
           // approval. Never dispatch an expired read in that gap.
-          if (deadlineMs !== undefined && Date.now() >= deadlineMs) {
+          if (deadlineMs !== undefined && now() >= deadlineMs) {
             return cancelledToolResult()
           }
           if (!unlockObserved) {

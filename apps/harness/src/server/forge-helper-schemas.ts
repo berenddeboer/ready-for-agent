@@ -5,9 +5,10 @@
  * Producer helpers JSON.stringify domain values; these schemas decode stdout
  * back into typed service shapes so both layers cannot drift.
  */
-import { Effect, Schema, SchemaTransformation } from "effect"
+import { Clock, Effect, Schema, SchemaTransformation } from "effect"
 import type { ReadyLabeledIssue } from "@ready-for-agent/forge-contract"
 import { sanitizeUserFacingText } from "@ready-for-agent/forge-contract"
+import type { RunWithSecretsInput } from "@ready-for-agent/keymaxxer-service"
 
 /** Minimal repository identity shared by GitHub and GitLab forge types. */
 type ForgeRepositoryRef = {
@@ -294,6 +295,36 @@ export const encodedRepositoryArguments = (repository: ForgeRepositoryRef) =>
     encodeArgument(repository.forgeHost),
     encodeArgument(repository.projectPath),
   ] as const
+
+const defaultHelperTimeoutMs = 60_000
+
+export type ForgeHelperInvocation = Pick<
+  RunWithSecretsInput,
+  "timeoutMs" | "deadlineMs"
+> & { readonly args: readonly string[] }
+
+/** Prepare after admission and credential lookup so both spend the refresh budget. */
+export const prepareForgeHelper = Effect.fn("prepareForgeHelper")(
+  function* (input: {
+    readonly repository: ForgeRepositoryRef
+    readonly args?: readonly string[]
+    readonly refreshDeadlineMs?: number
+  }) {
+    const args = [
+      ...encodedRepositoryArguments(input.repository),
+      ...(input.args ?? []),
+    ]
+    const deadlineMs = input.refreshDeadlineMs
+    if (deadlineMs === undefined)
+      return { args, timeoutMs: defaultHelperTimeoutMs }
+    const timeoutMs = deadlineMs - (yield* Clock.currentTimeMillis)
+    if (timeoutMs <= 0) return null
+    // An open approval can outlive the sidecar queue. Give the child the
+    // same absolute deadline to check before contacting the Forge.
+    args.push(encodeArgument(String(deadlineMs)))
+    return { args, timeoutMs, deadlineMs }
+  },
+)
 
 export const parseSerializedIssues =
   <E>(

@@ -485,6 +485,8 @@ const toIssueRecord = (
   }
 }
 
+const pullRequestCountIntervalMs = 90_000
+
 type PullRequestCountAttempt = {
   readonly repository: RepositoryRecord
   readonly attemptId: string
@@ -3152,7 +3154,7 @@ export const DbServiceLive = Layer.effect(
             AND forge_host = ${repository.forgeHost}
             AND project_path = ${repository.projectPath} COLLATE NOCASE
             AND (pull_request_count_attempted_at IS NULL
-              OR pull_request_count_attempted_at <= ${attemptedAt - 90_000})
+              OR pull_request_count_attempted_at <= ${attemptedAt - pullRequestCountIntervalMs})
           RETURNING saved_pull_request_count AS previousCount`.pipe(
           Effect.mapError(toDatabaseError),
         )

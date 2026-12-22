@@ -2524,6 +2524,9 @@ describe("DbService", () => {
             Effect.forkChild,
           )
           yield* Effect.yieldNow
+          const stale = yield* db.beginPullRequestCount(repository)
+          if (!stale) throw new Error("Expected an initial attempt")
+          yield* TestClock.adjust(90_000)
           for (const [count, expected] of [
             [0, 1],
             [0, 1],
@@ -2531,6 +2534,15 @@ describe("DbService", () => {
           ] as const) {
             const attempt = yield* db.beginPullRequestCount(repository)
             if (!attempt) throw new Error("Expected a due count")
+            // A late result between reservation and save must neither
+            // change the displayed value nor publish an extra notification.
+            const before = changes
+            yield* db.savePullRequestCount(stale, 123)
+            yield* Effect.yieldNow
+            expect(changes).toBe(before)
+            expect((yield* db.listRepositories)[0]?.savedPullRequestCount).toBe(
+              attempt.previousCount,
+            )
             yield* TestClock.adjust(100)
             yield* db.savePullRequestCount(attempt, count)
             yield* Effect.yieldNow

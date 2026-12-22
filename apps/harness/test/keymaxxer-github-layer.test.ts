@@ -1887,11 +1887,15 @@ describe("Keymaxxer-backed GitHub layer", () => {
         const loginQueued = Promise.withResolvers<void>()
         const dispatched: string[] = []
         let waiting = 0
+        // The HTTP sidecar must see the same deadline as the caller, valid
+        // when queued and expired only after the test clock advances.
+        const clock = yield* Clock.Clock
         const facade = yield* Effect.acquireRelease(
           Effect.promise(() =>
             startKeymaxxerFacade({
               host: "127.0.0.1",
               port: 0,
+              now: () => clock.currentTimeMillisUnsafe(),
               onBootstrapUrl: () => {},
               log: (message) => {
                 if (
@@ -1929,7 +1933,11 @@ describe("Keymaxxer-backed GitHub layer", () => {
                     content: [],
                     structuredContent: {
                       exitCode: 0,
-                      stdout: "test-user",
+                      stdout: command.includes(
+                        "count-open-non-draft-pull-requests",
+                      )
+                        ? "4"
+                        : "test-user",
                       stderr: successfulHelperControl,
                     },
                   }
@@ -1975,6 +1983,12 @@ describe("Keymaxxer-backed GitHub layer", () => {
               "holder",
               expect.stringContaining("get-authenticated-user-login"),
             ])
+            // The same sidecar must admit a new count with time remaining.
+            expect(
+              yield* github.countOpenNonDraftPullRequests(acmeWidgets, {
+                refreshDeadlineMs: (yield* Clock.currentTimeMillis) + 10_000,
+              }),
+            ).toBe(4)
           } finally {
             release.resolve()
           }
