@@ -56,15 +56,22 @@ deferral grants no acceptance. Explicit operator decisions apply on Resume.
 Ordinary low and medium deferrals and blocking high findings retain their
 existing treatment.
 
+When repairs keep leading to new medium or high findings, the design check in
+ADR 0029 may question the approach or an over-strict requirement. It uses the
+same handoff and Decision needed flow. The operator may adopt the proposed
+alternative, accept the findings as limitations or continue repairing. The
+check's proposal grants no scope approval. A recorded choice to continue is
+respected in later Step Runs unless the evidence materially changes.
+
 The harness owns full-review scheduling. Build and repair prompts request
 focused verification and prohibit nested full-worktree reviews. Existing
 Pre-Commit checks, severity-based reruns, and fix-round limits remain in force.
 
 ## Trade-offs
 
-This is a local handoff and prompt policy, not another agent phase or database
-workflow. Recording decisions and evaluating evidence still depend on agent
-judgment. The harness cannot reconstruct operator decisions already lost from
+This is a local handoff and prompt policy, not a database workflow. The design
+check adds one bounded Agent Turn within Review. Recording decisions and
+evaluating evidence still depend on agent judgment. The harness cannot reconstruct operator decisions already lost from
 a legacy Session; the operator must restate them or edit the handoff. Reset
 removes the handoff with the worktree. It is not a replacement for updating the
 Issue when a scope amendment should apply to future Work Items.

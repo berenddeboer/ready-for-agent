@@ -14,6 +14,7 @@ import {
   DECISION_NEEDED_RESULT_LINE,
   parseDecisionNeeded,
 } from "./decision-needed.js"
+import { loadImplementIssue } from "./implement-recovery.js"
 import type { LifecycleStepContext } from "./lifecycle-steps.js"
 import { preCommit } from "./pre-commit.js"
 import {
@@ -121,6 +122,9 @@ export const formatReviewNoProgressTimeoutMessage = (input: {
 /** Max build-model apply rounds per Review Step Run before Needs Human. */
 export const MAX_REVIEW_FIX_ROUNDS = 6
 
+/** Review Fix Rounds after which further findings prompt one design check. */
+export const REVIEW_DESIGN_CHECK_ROUNDS = 3
+
 /** Operator-visible reason when Review Fix Rounds are exhausted. */
 export const REVIEW_FIX_LIMIT_REASON = `Review fix limit reached (${MAX_REVIEW_FIX_ROUNDS}); inspect the worktree or address remaining findings, then Retry.`
 
@@ -193,6 +197,12 @@ export type ApplyReviewResult =
 export type RerunAssessmentResult =
   | { readonly _tag: "accepted"; readonly reason: string }
   | { readonly _tag: "rerun_required"; readonly reason: string }
+
+/** The design check can only continue repairs or ask for a decision. */
+export type DesignCheckResult = {
+  readonly _tag: "continue"
+  readonly reason: string
+}
 
 const SEVERITY_RUBRIC = [
   "Severity measures finding impact, not expected fix effort:",
@@ -310,6 +320,18 @@ export const buildRerunAssessmentPrompt = () =>
     decisionOption,
   ].join("\n")
 
+export const buildDesignCheckPrompt = () =>
+  [
+    "Repeated Review repairs are still followed by findings. Before another repair, assess whether the approach is wrong.",
+    "Compare the original problem, the findings and repairs so far, and the size of the change. Decide whether the findings share a cause in the chosen design or in an over-strict requirement, or are unrelated defects.",
+    "This is an assessment only. Do not edit product files, commit, push, open pull requests, launch reviewers, or repair anything. You cannot accept or clear findings, relax scope, or declare the review clean; only the operator can accept a limitation or relax a requirement.",
+    "If they share such a cause, ask the operator to decide. Name the cause and the findings it explains, then propose the simplest alternative, including any requirement to relax. Offer three options: adopt the alternative, accept the findings as limitations (state their severity and impact), or continue repairing the current design. Give a recommendation, then end with this sole result line:",
+    DECISION_NEEDED_RESULT_LINE,
+    "If the operator already chose to continue repairing despite the same cause, respect that decision and do not ask again unless the evidence has materially changed.",
+    "If they are unrelated defects, or the evidence does not establish a shared cause, end with this sole result line instead:",
+    "READY_FOR_AGENT_RESULT: REVIEW_DESIGN_CONTINUE: <short reason>",
+  ].join("\n")
+
 const REVIEWING_RESULT_NAMES = new Set(["REVIEW_CLEAN", "REVIEW_HAS_FINDINGS"])
 
 const APPLY_RESULT_NAMES = new Set([
@@ -319,6 +341,21 @@ const APPLY_RESULT_NAMES = new Set([
   "REVIEW_CLEARED",
   "REVIEW_UNRESOLVED_HIGH",
 ])
+
+type ReviewFixRound = {
+  readonly severity: ReviewSeverity
+  readonly findings: string
+  readonly repair: string
+}
+
+const ROUND_REPORT_CHAR_LIMIT = 2_000
+
+const boundReport = (report: string): string => {
+  const text = report.trim()
+  return text.length <= ROUND_REPORT_CHAR_LIMIT
+    ? text
+    : `${text.slice(0, ROUND_REPORT_CHAR_LIMIT)}… (truncated; the full report is in this Session)`
+}
 
 const HARNESS_ARTIFACT_PATHSPEC = ":(exclude).ready-for-agent"
 
@@ -431,6 +468,87 @@ const reviewTurnPrompt = (
           .join("\n")
       },
     }
+  })
+
+/** Tracked and staged changes since the Work Item started, plus new files. */
+const changeSize = (context: LifecycleStepContext, worktreePath: string) =>
+  Effect.gen(function* () {
+    const diff = yield* runGitInWorktree(worktreePath, [
+      "diff",
+      "--shortstat",
+      context.startingCommitOid?.trim() || "HEAD",
+      "--",
+      ".",
+      HARNESS_ARTIFACT_PATHSPEC,
+    ])
+    const untracked = yield* runGitInWorktree(worktreePath, [
+      "ls-files",
+      "--others",
+      "--exclude-standard",
+      "--",
+      ".",
+      HARNESS_ARTIFACT_PATHSPEC,
+    ])
+    if (diff.exitCode !== 0 || untracked.exitCode !== 0) return null
+    const newFiles = untracked.stdout.split("\n").filter(Boolean).length
+    return [
+      diff.stdout.trim() || "no tracked changes",
+      ...(newFiles > 0 ? [`${newFiles} untracked files`] : []),
+    ].join("; ")
+  }).pipe(
+    Effect.orElseSucceed(() => null),
+    Effect.map((size) => size ?? "unavailable; inspect the worktree diff"),
+  )
+
+const designCheckPrompt = (
+  context: LifecycleStepContext,
+  worktreePath: string,
+  rounds: readonly ReviewFixRound[],
+  latest: Pick<ReviewFixRound, "severity" | "findings">,
+) =>
+  Effect.gen(function* () {
+    const { path, section } = yield* readScopeHandoff(context, worktreePath)
+    // Internal Work Items have no Issue; their task is in the Session and scope.
+    const issue =
+      context.origin !== undefined && context.origin !== "issue"
+        ? null
+        : yield* loadImplementIssue(context).pipe(
+            Effect.orElseSucceed(() =>
+              context.issueTitle === null
+                ? null
+                : { title: context.issueTitle, body: "" },
+            ),
+          )
+    const history = [
+      ...rounds.map((round, index) =>
+        [
+          `Round ${index + 1} findings (${round.severity}):`,
+          boundReport(round.findings),
+          `Round ${index + 1} repair:`,
+          boundReport(round.repair),
+        ].join("\n"),
+      ),
+      `Latest findings, not yet repaired (${latest.severity}):\n${boundReport(latest.findings)}`,
+    ].join("\n\n")
+    return [
+      buildDesignCheckPrompt(),
+      "",
+      `Local Review design check for ${context.workItemId}`,
+      scopeGuidance(path, false),
+      "Original problem:",
+      ...(issue === null
+        ? ["Use the task given at the start of this Session."]
+        : [
+            promptUserContentSection("issue_title", issue.title),
+            issue.body.trim() === ""
+              ? "Read the Issue linked in the scope handoff for its full description."
+              : promptUserContentSection("issue_body", issue.body),
+          ]),
+      `Current size of the change: ${yield* changeSize(context, worktreePath)}`,
+      `Findings and repairs in this Review (${rounds.length} rounds):`,
+      promptUserContentSection("diagnostics", history),
+      section,
+    ].join("\n")
   })
 
 const parseSeverity = (raw: string): ReviewSeverity | null => {
@@ -603,6 +721,20 @@ export const parseRerunAssessmentResult = (
   output: string,
 ): RerunAssessmentResult | null =>
   lastValidResult(output, tryParseRerunAssessmentLine)
+
+const tryParseDesignCheckLine = (line: string): DesignCheckResult | null => {
+  const reason = line.match(
+    /^READY_FOR_AGENT_RESULT:\s*REVIEW_DESIGN_CONTINUE\s*:\s*(.+)$/i,
+  )?.[1]
+  return reason === undefined || reason.trim() === ""
+    ? null
+    : { _tag: "continue", reason: boundReason(reason) }
+}
+
+/** Parse the last valid design-check marker; null when none is valid. */
+export const parseDesignCheckResult = (
+  output: string,
+): DesignCheckResult | null => lastValidResult(output, tryParseDesignCheckLine)
 
 const worktreeFingerprint = (worktreePath: string) =>
   Effect.gen(function* () {
@@ -781,6 +913,28 @@ const recordReviewProgressCheckpoint = (kind: ReviewProgressCheckpointKind) =>
     )
   })
 
+/** Keep the reason for continuing on the Step Run, beyond its transient phase. */
+const recordDesignCheck = (reason: string) =>
+  Effect.gen(function* () {
+    const current = yield* CurrentStepRun
+    if (current === null) {
+      return
+    }
+    const sql = yield* SqlClient.SqlClient
+    yield* sql.unsafe(
+      `UPDATE step_run
+     SET reason_detail = json_set(COALESCE(reason_detail, '{}'), '$.reviewDesignCheck', ?),
+         updated_at = ?
+     WHERE id = ?
+       AND status = 'running'`,
+      [reason, yield* Clock.currentTimeMillis, current.stepRunId],
+    )
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.logWarning("Failed to record the Review design check", { error }),
+    ),
+  )
+
 /**
  * Production Review Lifecycle Step — reviewing pass, optional apply-findings,
  * and on changed work a nested Pre-Commit then either a Review Rerun Assessment
@@ -794,7 +948,9 @@ const recordReviewProgressCheckpoint = (kind: ReviewProgressCheckpointKind) =>
  * same spirit as standalone Pre-Commit. At most {@link MAX_REVIEW_FIX_ROUNDS}
  * changed apply rounds; assessment and reviewing turns do not independently
  * consume rounds. Further findings without clean/deferred/cleared/accepted
- * become Needs Human (not a failed Step Run).
+ * become Needs Human (not a failed Step Run). Once per Step Run, medium/high
+ * findings after {@link REVIEW_DESIGN_CHECK_ROUNDS} rounds get a design check
+ * before the next repair; it either asks for a decision or lets repairs go on.
  */
 export const review = (context: LifecycleStepContext) =>
   Effect.gen(function* () {
@@ -822,6 +978,8 @@ export const review = (context: LifecycleStepContext) =>
       )
     let fixRoundsUsed = 0
     let deferred: MixedDeferral | null = null
+    let designChecked = false
+    const rounds: ReviewFixRound[] = []
 
     for (;;) {
       yield* markReviewingPhase
@@ -952,9 +1110,64 @@ export const review = (context: LifecycleStepContext) =>
         }
       }
 
-      yield* markApplyingFindingsPhase
-
+      // Taken before the design check so that stray edits there are verified.
       const fingerprintBefore = yield* worktreeFingerprint(worktreePath)
+
+      if (
+        !designChecked &&
+        fixRoundsUsed >= REVIEW_DESIGN_CHECK_ROUNDS &&
+        originalSeverity !== "low"
+      ) {
+        designChecked = true
+        const check = yield* agentBackend
+          .continueTurn({
+            sessionId,
+            replyToPromptOnly: "verbatim",
+            prompt: yield* designCheckPrompt(context, worktreePath, rounds, {
+              severity: originalSeverity,
+              findings: reviewing.assistantText,
+            }),
+            cwd: worktreePath,
+            model: context.reviewModel,
+            thinkingLevel: context.reviewThinkingLevel,
+            timeout,
+          })
+          .pipe(
+            Effect.mapError(
+              (cause) =>
+                new ReviewOpenCodeError({
+                  message: reviewAgentFailureMessage(
+                    agentBackendLabel(context.agentBackend),
+                    "during the Review design check",
+                    cause,
+                    {
+                      model: context.reviewModel,
+                      phase: STEP_RUN_REASON.reviewReviewing,
+                    },
+                  ),
+                  worktreePath,
+                  sessionId,
+                  cause,
+                }),
+            ),
+          )
+        const designDecision = yield* takeDecision(check.assistantText)
+        if (designDecision !== null) {
+          return designDecision
+        }
+        // The check is advisory: without a usable verdict, repairs go on.
+        const reason =
+          parseDesignCheckResult(check.assistantText)?.reason ??
+          "The design check did not report a valid result; repairs continued."
+        yield* Effect.logInfo("Review design check continued repairs", {
+          workItemId: context.workItemId,
+          fixRoundsUsed,
+          reason,
+        })
+        yield* recordDesignCheck(reason)
+      }
+
+      yield* markApplyingFindingsPhase
 
       const applying = yield* runTurn({
         role: "builder",
@@ -978,6 +1191,12 @@ export const review = (context: LifecycleStepContext) =>
             }),
         ),
       )
+
+      rounds.push({
+        severity: originalSeverity,
+        findings: reviewing.assistantText,
+        repair: applying.assistantText,
+      })
 
       const fingerprintAfter = yield* worktreeFingerprint(worktreePath)
       const worktreeChanged = applyChangedWorktree(
