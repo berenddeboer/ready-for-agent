@@ -4806,11 +4806,6 @@ const jobConclusionFailed = (value: unknown): boolean => {
   return conclusion !== "" && JOB_FAILURE_CONCLUSIONS.has(conclusion)
 }
 
-const runIdFromIdentity = (runIdentity: string): string => {
-  const separator = runIdentity.indexOf(":")
-  return separator === -1 ? runIdentity : runIdentity.slice(0, separator)
-}
-
 const throwGitHubHttpError = async (
   response: Response,
   message: string,
@@ -4902,14 +4897,6 @@ const annotateFailedJob = async <
   return run
 }
 
-const isoSecond = (value: Date): string =>
-  value.toISOString().replace(/\.\d{3}Z$/, "Z")
-
-const createdNotAfter = (value: Date): string => {
-  const overlapped = new Date(value.getTime() + 1000)
-  return `<=${isoSecond(overlapped)}`
-}
-
 const fetchWorkflowRunPage = async (
   fetchImpl: GitHubFetch,
   token: string,
@@ -4917,10 +4904,8 @@ const fetchWorkflowRunPage = async (
   workflowId: number,
   defaultBranch: string,
   signal: AbortSignal | undefined,
-  createdBefore: Date | null,
 ): Promise<{
   readonly workflowRuns: readonly unknown[]
-  readonly exhausted: boolean
   readonly notFound: boolean
 }> => {
   const url = new URL(
@@ -4930,16 +4915,13 @@ const fetchWorkflowRunPage = async (
   url.searchParams.set("exclude_pull_requests", "true")
   url.searchParams.set("per_page", String(PAGE_SIZE))
   url.searchParams.set("page", "1")
-  if (createdBefore !== null) {
-    url.searchParams.set("created", createdNotAfter(createdBefore))
-  }
   const response = await fetchImpl(url, {
     headers: githubRestHeaders(token),
     signal,
   })
   if (!response.ok) {
     if (response.status === 404) {
-      return { workflowRuns: [], exhausted: true, notFound: true }
+      return { workflowRuns: [], notFound: true }
     }
     const body = await response.text()
     const throttle = githubThrottleFromResponse({
@@ -4966,7 +4948,6 @@ const fetchWorkflowRunPage = async (
       : []
   return {
     workflowRuns,
-    exhausted: workflowRuns.length < PAGE_SIZE,
     notFound: false,
   }
 }
@@ -4994,49 +4975,6 @@ const newestPendingRun = (
     }
   }
   return newest
-}
-
-/**
- * One pending run above the history page. A miss does not fail the page.
- */
-const fetchRevisitedWorkflowRun = async (
-  fetchImpl: GitHubFetch,
-  token: string,
-  repository: { readonly owner: string; readonly name: string },
-  defaultBranch: string,
-  runIdentity: string,
-  signal: AbortSignal | undefined,
-  observeThrottle: GitHubThrottleObserver | undefined,
-): Promise<CiGateObservedRun | null> => {
-  const runId = runIdFromIdentity(runIdentity)
-  if (!/^[0-9]+$/.test(runId)) {
-    return null
-  }
-  try {
-    const response = await fetchImpl(
-      `${GITHUB_API_URL}/repos/${repository.owner}/${repository.name}/actions/runs/${runId}`,
-      { headers: githubRestHeaders(token), signal },
-    )
-    if (!response.ok) {
-      const body = await response.text()
-      const throttle = githubThrottleFromResponse({
-        statusCode: response.status,
-        headers: response.headers,
-        message: `${response.statusText}: ${body}`,
-      })
-      if (throttle !== undefined) {
-        observeThrottle?.(throttle)
-      }
-      return null
-    }
-    const payload: unknown = await response.json()
-    return mapObservedWorkflowRun(payload, defaultBranch)
-  } catch (error) {
-    if (isGitHubThrottledError(error)) {
-      observeThrottle?.(error)
-    }
-    return null
-  }
 }
 
 const makeObserveCiGate =
@@ -5092,10 +5030,6 @@ const makeObserveCiGate =
         continue
       }
 
-      const scope = input.scope ?? { kind: "latest" as const }
-      if (scope.kind === "catch_up" && scope.definitionIdentity !== identity) {
-        continue
-      }
       const page = await fetchWorkflowRunPage(
         fetchImpl,
         token,
@@ -5103,7 +5037,6 @@ const makeObserveCiGate =
         workflowId,
         defaultBranch,
         signal,
-        scope.kind === "catch_up" ? scope.notNewerThan.createdAt : null,
       )
       if (page.notFound) {
         observations.push({
@@ -5120,38 +5053,7 @@ const makeObserveCiGate =
         if (mapped === null) {
           continue
         }
-        if (
-          scope.kind === "catch_up" &&
-          mapped.orderKey !== undefined &&
-          compareCiGateRunOrder(mapped.orderKey, scope.notNewerThan.orderKey) >
-            0
-        ) {
-          continue
-        }
         runs.push(mapped)
-      }
-      if (scope.kind === "catch_up" && scope.revisit != null) {
-        const revisited = await fetchRevisitedWorkflowRun(
-          fetchImpl,
-          token,
-          repository,
-          defaultBranch,
-          scope.revisit.runIdentity,
-          signal,
-          observeThrottle,
-        )
-        if (revisited !== null) {
-          const existing = runs.findIndex(
-            (run) =>
-              runIdFromIdentity(run.runIdentity) ===
-              runIdFromIdentity(revisited.runIdentity),
-          )
-          if (existing === -1) {
-            runs.push(revisited)
-          } else {
-            runs[existing] = revisited
-          }
-        }
       }
       const newestPending = newestPendingRun(runs)
       const newest = runs.reduce<CiGateObservedRun | undefined>((best, run) => {
@@ -5262,7 +5164,6 @@ const makeObserveCiGate =
                 job: originalJob,
               },
             }),
-        historyExhausted: page.exhausted,
       })
     }
 

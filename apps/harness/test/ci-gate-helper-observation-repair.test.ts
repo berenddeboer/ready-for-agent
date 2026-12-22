@@ -6,7 +6,6 @@ import { DbService, DbServiceLive } from "@ready-for-agent/db-service"
 import { stubDbServiceLayer } from "@ready-for-agent/db-service/test"
 import { ciGateRunOrderKey } from "@ready-for-agent/forge-contract"
 import {
-  GitHubRequestError,
   type GitHubService,
   githubHelperSuccess,
   serializeGitHubHelperControl,
@@ -507,7 +506,7 @@ describe("helper observation to automatic CI Repair", () => {
     )
   })
 
-  test("starts one repair from a newest-page failure before historical catch-up, even when paused", async () => {
+  test("starts one repair on the first observed failure while paused", async () => {
     const staleIdentity = "20383721706:1"
     const failureIdentity = "41698504657:1"
     const floorIdentity = "41565112739:1"
@@ -515,26 +514,15 @@ describe("helper observation to automatic CI Repair", () => {
     const calls: string[] = []
     let phase: "stale" | "failure" = "stale"
     const github = stubGitHubServiceLayer({
-      observeCiGate: (_repository, input) => {
-        if (input.scope?.kind === "catch_up") {
-          calls.push("catch_up")
-          return Effect.fail(
-            new GitHubRequestError({
-              message: "historical fetch timed out",
-              code: "TIMEOUT",
-              retryable: true,
-            }),
-          )
-        }
-        calls.push("latest")
+      observeCiGate: () => {
         const runIdentity = phase === "stale" ? staleIdentity : failureIdentity
+        calls.push(runIdentity)
         return Effect.succeed({
           defaultBranch: "trunk",
           observations: [
             {
               identity: DEFINITION_IDENTITY,
               kind: "observed" as const,
-              historyExhausted: phase === "stale",
               runs: [
                 {
                   runIdentity,
@@ -611,7 +599,7 @@ describe("helper observation to automatic CI Repair", () => {
         yield* observeRepositoryCiGate({ repository, origin: "polling" })
         phase = "failure"
         yield* observeRepositoryCiGate({ repository, origin: "polling" })
-        expect(calls).toContain("catch_up")
+        expect(calls).toEqual([staleIdentity, failureIdentity])
         const repairs = yield* repairsFor(repository.id)
         expect(repairs).toHaveLength(1)
         expect(repairs[0]?.ciRepairFailingRuns[0]?.runIdentity).toBe(
@@ -620,7 +608,6 @@ describe("helper observation to automatic CI Repair", () => {
         const stored = yield* storedObservation(repository.id)
         expect(stored?.failureLatched).toBe(true)
         expect(stored?.lastRunIdentity).toBe(failureIdentity)
-        expect(stored?.coverageState).toBe("gap")
       }).pipe(Effect.provide(layer)),
     )
   })

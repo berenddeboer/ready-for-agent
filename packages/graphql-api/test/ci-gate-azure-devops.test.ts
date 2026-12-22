@@ -13,7 +13,10 @@ import {
 } from "@ready-for-agent/azure-devops-service"
 import { DatabaseTest } from "@ready-for-agent/db/test"
 import { DbService, DbServiceLive } from "@ready-for-agent/db-service"
-import type { CiGateObservation } from "@ready-for-agent/forge-contract"
+import {
+  type CiGateObservation,
+  ciGateRunOrderKey,
+} from "@ready-for-agent/forge-contract"
 import {
   GitHubService,
   type GitHubServiceShape,
@@ -531,6 +534,43 @@ describe("Azure DevOps Repository CI Gate", () => {
         })
       }),
     )
+
+  test("refreshing a legacy failure records Azure's order key even with a numeric build number", async () => {
+    const repository = await addRepository()
+    let build = observedRun({
+      runIdentity: "42:123",
+      rawStatus: "completed",
+      rawConclusion: "failed",
+    })
+    observe = () =>
+      Effect.succeed({
+        defaultBranch: "refs/heads/main",
+        observations: [observedDefinition("12", [build])],
+      })
+    const readLatch = () =>
+      runtime.runPromise(
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const snapshot = yield* db.loadCiGateSnapshot(repository.id)
+          return snapshot.observations[0]
+        }),
+      )
+
+    await saveSelection(repository.id, ["12"])
+    expect(await readLatch()).toMatchObject({
+      latchedRunIdentity: "42:123",
+      latchedRunOrderKey: null,
+    })
+
+    // Azure build numbers are labels; the build ID determines run order.
+    const orderKey = ciGateRunOrderKey(42, 1)
+    build = { ...build, orderKey }
+    await refresh(repository.id)
+    expect(await readLatch()).toMatchObject({
+      latchedRunIdentity: "42:123",
+      latchedRunOrderKey: orderKey,
+    })
+  })
 
   test("selecting an Azure pipeline observes Open, then failed and partiallySucceeded close the gate until a newer success", async () => {
     const repository = await addRepository()

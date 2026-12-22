@@ -895,26 +895,12 @@ export const makeGitLabService = (options: {
   const listObservedPipelines = (
     repository: GitLabRepository,
     defaultBranch: string,
-    bounds: {
-      readonly createdBefore: Date | null
-      readonly notNewerThanOrderKey: string | null
-    } | null,
-  ): Effect.Effect<
-    {
-      readonly runs: readonly CiGateObservedRun[]
-      readonly historyExhausted: boolean
-    },
-    GitLabRequestError
-  > => {
+  ): Effect.Effect<readonly CiGateObservedRun[], GitLabRequestError> => {
     const message = `Failed to observe CI Gate Definitions for ${repository.projectPath}`
     return Effect.tryPromise({
       try: async () => {
         const runs: CiGateObservedRun[] = []
-        const createdBefore =
-          bounds?.createdBefore === null || bounds?.createdBefore === undefined
-            ? ""
-            : `&created_before=${encodeURIComponent(new Date(bounds.createdBefore.getTime() + 1000).toISOString())}`
-        const path = `${projectApiPath(repository)}/pipelines?ref=${encodeURIComponent(defaultBranch)}&order_by=id&sort=desc${createdBefore}`
+        const path = `${projectApiPath(repository)}/pipelines?ref=${encodeURIComponent(defaultBranch)}&order_by=id&sort=desc`
         const response = await fetchImpl(
           `${apiBase(repository)}${path}&per_page=${PAGE_SIZE}&page=1`,
           { headers },
@@ -934,21 +920,9 @@ export const makeGitLabService = (options: {
           if (mapped === null) {
             continue
           }
-          if (
-            bounds?.notNewerThanOrderKey !== null &&
-            bounds?.notNewerThanOrderKey !== undefined &&
-            mapped.orderKey !== undefined &&
-            mapped.orderKey > bounds.notNewerThanOrderKey
-          ) {
-            continue
-          }
           runs.push(mapped)
         }
-        const nextPage = response.headers.get("x-next-page")?.trim() ?? ""
-        return {
-          runs,
-          historyExhausted: decoded.length < PAGE_SIZE || nextPage === "",
-        }
+        return runs
       },
       catch: (cause) => requestError(message, cause),
     }).pipe(
@@ -1378,22 +1352,9 @@ export const makeGitLabService = (options: {
             })
             continue
           }
-          const scope = input.scope ?? { kind: "latest" as const }
-          if (
-            scope.kind === "catch_up" &&
-            scope.definitionIdentity !== identity
-          ) {
-            continue
-          }
-          const listed = yield* listObservedPipelines(
+          const runs = yield* listObservedPipelines(
             repository,
             defaultBranch,
-            scope.kind === "catch_up"
-              ? {
-                  createdBefore: scope.notNewerThan.createdAt,
-                  notNewerThanOrderKey: scope.notNewerThan.orderKey,
-                }
-              : null,
           ).pipe(
             Effect.mapError((error) =>
               mapCiGatePermissionError(
@@ -1402,38 +1363,10 @@ export const makeGitLabService = (options: {
               ),
             ),
           )
-          const runs = [...listed.runs]
-          if (scope.kind === "catch_up" && scope.revisit != null) {
-            const pipelineId = scope.revisit.runIdentity.split(":")[0] ?? ""
-            if (/^[0-9]+$/.test(pipelineId)) {
-              const revisited = yield* requestUnknown(
-                repository,
-                `${projectApiPath(repository)}/pipelines/${pipelineId}`,
-                `Failed to revisit pipeline ${pipelineId} for ${repository.projectPath}`,
-              ).pipe(Effect.result)
-              if (Result.isSuccess(revisited)) {
-                const mapped = mapObservedPipeline(
-                  revisited.success,
-                  defaultBranch,
-                )
-                if (mapped !== null) {
-                  const existing = runs.findIndex(
-                    (run) => run.runIdentity.split(":")[0] === pipelineId,
-                  )
-                  if (existing === -1) {
-                    runs.push(mapped)
-                  } else {
-                    runs[existing] = mapped
-                  }
-                }
-              }
-            }
-          }
           observations.push({
             identity,
             kind: "observed",
             runs,
-            historyExhausted: listed.historyExhausted,
           })
         }
         return { defaultBranch, observations }

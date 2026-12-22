@@ -374,6 +374,7 @@ describe("Azure DevOps CI Gate observation", () => {
       if (!isBuildsUrl(url)) {
         return new Response("not found", { status: 404 })
       }
+      expect(url.searchParams.has("maxTime")).toBe(false)
       requestedTokens.push(url.searchParams.get("continuationToken"))
       if (url.searchParams.get("continuationToken") === null) {
         return json(
@@ -399,7 +400,6 @@ describe("Azure DevOps CI Gate observation", () => {
     expect(definition.runs[0]?.runIdentity).toBe("2000:20260907.2000")
     expect(definition.runs.at(-1)?.runIdentity).toBe("1901:20260907.1901")
     expect(definition.runs).toHaveLength(100)
-    expect(definition.historyExhausted).toBe(false)
   })
 
   test("returns a qualifying success behind a saved pending bookmark", async () => {
@@ -527,7 +527,6 @@ describe("Azure DevOps CI Gate observation", () => {
     }
     expect(definition.runs[0]?.runIdentity).toBe("2000:20260907.2000")
     expect(definition.runs).toHaveLength(100)
-    expect(definition.historyExhausted).toBe(false)
   })
 
   test("marks deleted, disabled, and paused definitions unavailable without dropping others", async () => {

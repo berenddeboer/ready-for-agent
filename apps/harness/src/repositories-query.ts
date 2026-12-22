@@ -159,7 +159,6 @@ export const repositoriesQuery = {
             diagnosticMetadata: true,
             failureLatched: true,
             diagnostic: true,
-            coverageDiagnostic: true,
             latestRun: {
               runIdentity: true,
               htmlUrl: true,
