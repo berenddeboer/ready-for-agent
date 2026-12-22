@@ -30,11 +30,16 @@ import {
   refreshAfterGitHubCredentialRecovery,
 } from "../src/server/job-worker.js"
 
+const coordinatorLayer = GitHubOperationCoordinatorLive.pipe(
+  Layer.provide(stubDbServiceLayer()),
+)
+
 const ambientGitHubLayer = (
   options: Parameters<typeof makeAmbientGitHubLayer>[0],
 ) =>
   makeAmbientGitHubLayer(options).pipe(
-    Layer.provide(GitHubOperationCoordinatorLive),
+    Layer.provide(coordinatorLayer),
+    Layer.provide(stubDbServiceLayer()),
     Layer.provide(githubCredentialRecoveryLayer(Effect.void)),
   )
 
@@ -202,7 +207,8 @@ it.effect(
                 : Effect.fail(unauthorized),
           ),
       }).pipe(
-        Layer.provide(GitHubOperationCoordinatorLive),
+        Layer.provide(coordinatorLayer),
+        Layer.provide(stubDbServiceLayer()),
         Layer.provide(recoveryLayer),
         Layer.provide(processLayer),
       )
@@ -270,7 +276,8 @@ it.effect("recovers when the GitHub CLI initially has no token", () =>
           }),
         ),
     }).pipe(
-      Layer.provide(GitHubOperationCoordinatorLive),
+      Layer.provide(coordinatorLayer),
+      Layer.provide(stubDbServiceLayer()),
       Layer.provide(
         githubCredentialRecoveryLayer(
           Effect.sync(() => {
@@ -806,6 +813,7 @@ for (const retry of [false, true])
         }),
       }).pipe(
         Layer.provide(Layer.succeed(GitHubOperationCoordinator, coordinator)),
+        Layer.provide(stubDbServiceLayer()),
         Layer.provide(githubCredentialRecoveryLayer(Effect.void)),
         Layer.provide(processLayer),
       ),

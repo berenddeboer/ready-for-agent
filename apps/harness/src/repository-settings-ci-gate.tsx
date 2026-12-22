@@ -2,7 +2,6 @@ import { Banner } from "./banner.js"
 import { CI_GATE_DISABLED_LABEL } from "./ci-gate-status-label.js"
 import type { CiGateStoryInput } from "./ci-gate-status-story.js"
 import { CiGateStatusStory } from "./ci-gate-status-story-view.js"
-import { githubAuthenticationFailureFromError } from "./github-auth-errors.js"
 import { cx, ui } from "./ui.js"
 
 export const CI_GATE_DEFINITIONS_LOADING_LABEL = "Loading CI Gate Definitions…"
@@ -55,6 +54,23 @@ export type RepositorySettingsCiGateSectionProps = {
   readonly nowMs?: number
 }
 
+const githubAuthenticationMessage = (error: unknown): string | undefined => {
+  if (
+    !(error instanceof Error) ||
+    !("errors" in error) ||
+    !Array.isArray(error.errors)
+  ) {
+    return undefined
+  }
+  const errors: readonly {
+    readonly message?: string
+    readonly extensions?: { readonly code?: unknown }
+  }[] = error.errors
+  return errors.find(
+    (entry) => entry?.extensions?.code === "GITHUB_AUTH_FAILED",
+  )?.message
+}
+
 export const ciGateCatalogViewFromQuery = (input: {
   readonly pending: boolean
   readonly queryError?: unknown
@@ -72,8 +88,7 @@ export const ciGateCatalogViewFromQuery = (input: {
   }
   const catalog = input.catalog
   const message =
-    githubAuthenticationFailureFromError(input.queryError)?.message ??
-    catalog?.error
+    githubAuthenticationMessage(input.queryError) ?? catalog?.error
   if (message != null) {
     return {
       kind: "error",

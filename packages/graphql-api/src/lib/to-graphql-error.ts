@@ -31,6 +31,13 @@ type TaggedError = {
   readonly max?: number
 }
 
+export const githubAuthenticationRemediation = (
+  source: "ambient" | "keymaxxer",
+): string =>
+  source === "keymaxxer"
+    ? "GitHub authentication failed — rotate the GitHub secret in Keymaxxer."
+    : "GitHub authentication failed — run gh auth login."
+
 const isTaggedError = (error: unknown): error is TaggedError =>
   typeof error === "object" &&
   error !== null &&
@@ -347,14 +354,12 @@ export const toGraphQLError = (error: unknown): GraphQLError => {
     case "GitHubRequestError":
       if (isGitHubAuthenticationError(error)) {
         return gql(
-          error.authenticationSource === "keymaxxer"
-            ? "GitHub authentication failed — rotate the GitHub secret in Keymaxxer."
-            : "GitHub authentication failed — run gh auth login.",
+          githubAuthenticationRemediation(
+            error.authenticationSource === "keymaxxer"
+              ? "keymaxxer"
+              : "ambient",
+          ),
           "GITHUB_AUTH_FAILED",
-          {
-            authenticationSource: error.authenticationSource ?? "ambient",
-            failedAtMs: Date.now(),
-          },
         )
       }
       break

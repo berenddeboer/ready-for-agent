@@ -3,6 +3,7 @@ import { SqlClient } from "effect/sql"
 import type { AzureDevOpsService } from "@ready-for-agent/azure-devops-service"
 import { DatabaseTest } from "@ready-for-agent/db/test"
 import { DbService, DbServiceLive } from "@ready-for-agent/db-service"
+import { stubDbServiceLayer } from "@ready-for-agent/db-service/test"
 import { ciGateRunOrderKey } from "@ready-for-agent/forge-contract"
 import {
   GitHubRequestError,
@@ -168,6 +169,7 @@ describe("helper CI Gate observation decoding", () => {
 const githubFromHelper = (readStdout: () => string) =>
   keymaxxerGitHubLayer({ workspaceRoot: "/workspace" }).pipe(
     Layer.provide(GitHubOperationCoordinatorLive),
+    Layer.provide(stubDbServiceLayer()),
     Layer.provide(githubCredentialRecoveryLayer(Effect.void)),
     Layer.provide(
       Layer.succeed(KeymaxxerService, {

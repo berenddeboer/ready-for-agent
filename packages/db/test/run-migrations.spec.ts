@@ -414,6 +414,7 @@ describe("runMigrations", () => {
           { name: "20261205120000_issue_backlog" },
           { name: "20261222090000_remote_execution" },
           { name: "20261222120000_drop_worker_slots" },
+          { name: "20261222130000_github_authentication_failure" },
         ])
       }).pipe(Effect.provide(SqliteTest)),
     )

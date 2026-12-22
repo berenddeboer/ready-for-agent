@@ -1,4 +1,5 @@
-import { QueryClient } from "@tanstack/react-query"
+import { QueryClient, QueryObserver } from "@tanstack/react-query"
+import { githubConnectionQueryKey } from "../src/github-connection-query.js"
 import { openPullRequestCountsQueryKey } from "../src/refresh-open-pull-request-count-live.js"
 import {
   LIVE_UPDATES_UNAVAILABLE_MESSAGE,
@@ -131,6 +132,44 @@ describe("followRepositoryMembershipLive", () => {
 
     controller.abort()
     await live
+  })
+
+  test("a server change refreshes GitHub warnings while the repository read is pending", async () => {
+    const queryClient = new QueryClient()
+    let reads = 0
+    const stopObserving = new QueryObserver(queryClient, {
+      queryKey: githubConnectionQueryKey,
+      queryFn: async () => ++reads,
+    }).subscribe(() => {})
+    await waitFor(() => reads === 1)
+    const controller = new AbortController()
+    let change: (() => void | Promise<void>) | undefined
+    const live = followRepositoryMembershipLive({
+      queryClient,
+      repositoriesQuery: {
+        queryKey: ["repositories"],
+        queryFn: () => new Promise<never>(() => {}),
+      },
+      signal: controller.signal,
+      stream: async ({ onConnected, onChange, signal }) => {
+        change = onChange
+        await onConnected()
+        await new Promise<void>((resolve) => {
+          signal.addEventListener("abort", () => resolve(), { once: true })
+        })
+        return undefined
+      },
+    })
+    try {
+      await waitFor(() => reads === 2)
+      void change?.()
+      await waitFor(() => reads === 3)
+    } finally {
+      controller.abort()
+      await live
+      stopObserving()
+      queryClient.clear()
+    }
   })
 
   test("a held-pending or failed catch-up does not show the live-updates warning", async () => {

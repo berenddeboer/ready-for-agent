@@ -141,7 +141,10 @@ import {
   WorkItemNotInRepositoryError,
   retryWorkItems,
 } from "./repository-retry.js"
-import { toGraphQLError } from "./to-graphql-error.js"
+import {
+  githubAuthenticationRemediation,
+  toGraphQLError,
+} from "./to-graphql-error.js"
 import { validateAgentModelsAgainstCatalog } from "./validate-agent-models.js"
 import { projectWorkItemCiRepair } from "./work-item-ci-repair-projection.js"
 import {
@@ -787,6 +790,11 @@ export const createGraphqlApi = <R>(
      */
     readonly version?: string
     /**
+     * Current GitHub throttle deadline in epoch milliseconds, read from the
+     * in-memory coordinator. Null when not throttled.
+     */
+    readonly githubThrottleRetryAt?: () => number | null
+    /**
      * Direct OpenCode Session URL on the resolved agent server.
      * Must not mint a pairing grant. Omitted means the action is unavailable.
      */
@@ -938,9 +946,6 @@ export const createGraphqlApi = <R>(
     count: number | null
     refreshing: boolean
     nextAttempt: number
-    throttleRetryAtMs: number | null
-    successfulLookupStartedAtMs: number | null
-    authenticationError: string | null
   }
   const counts = new Map<string, Observation>()
   const observeCount = Effect.fn(
@@ -965,9 +970,6 @@ export const createGraphqlApi = <R>(
             count: null,
             refreshing: false,
             nextAttempt: 0,
-            throttleRetryAtMs: null,
-            successfulLookupStartedAtMs: null,
-            authenticationError: null,
           }
     counts.set(repository.id, entry)
     if (!entry.refreshing && now >= entry.nextAttempt) {
@@ -985,21 +987,13 @@ export const createGraphqlApi = <R>(
           )
           const completed = yield* countClock
           if (Result.isSuccess(result)) {
-            // Only a lookup begun after a credential failure can prove recovery.
-            entry.successfulLookupStartedAtMs = now
-            entry.authenticationError = null
             entry.count = result.success
-            entry.throttleRetryAtMs = null
             entry.nextAttempt = completed + 90_000
           } else {
-            if (isGitHubAuthenticationError(result.failure)) {
-              entry.authenticationError = toGraphQLError(result.failure).message
-            }
-            entry.throttleRetryAtMs =
+            entry.nextAttempt =
               result.failure._tag === "GitHubThrottledError"
                 ? result.failure.retryAt
-                : null
-            entry.nextAttempt = entry.throttleRetryAtMs ?? completed + 10_000
+                : completed + 10_000
           }
         }).pipe(
           Effect.ensuring(
@@ -1013,12 +1007,6 @@ export const createGraphqlApi = <R>(
     return {
       count: entry.count,
       refreshing: entry.refreshing,
-      authenticationError: entry.authenticationError,
-      throttleRetryAtMs:
-        entry.throttleRetryAtMs !== null && entry.throttleRetryAtMs > now
-          ? entry.throttleRetryAtMs
-          : null,
-      successfulLookupStartedAtMs: entry.successfulLookupStartedAtMs,
       refreshAfterMs: entry.refreshing
         ? 2_000
         : Math.max(1_000, Math.min(120_000, entry.nextAttempt - now)),
@@ -1080,6 +1068,28 @@ export const createGraphqlApi = <R>(
                   ? repositories
                   : repositories.filter((repo) => repo.id === args.repositoryId)
               }).pipe(Effect.withSpan("graphql-api.repositories")),
+              context,
+            ),
+          githubConnection: async (
+            _parent: unknown,
+            _args: unknown,
+            context: GraphqlRequestContext,
+          ) =>
+            runGraphql(
+              Effect.gen(function* () {
+                const db = yield* DbService
+                const keymaxxer = yield* KeymaxxerService
+                const source =
+                  keymaxxer.enabled === false ? "ambient" : "keymaxxer"
+                return {
+                  authenticationError:
+                    (yield* db.listGitHubAuthenticationFailures(source))
+                      .length > 0
+                      ? githubAuthenticationRemediation(source)
+                      : null,
+                  throttleRetryAtMs: options.githubThrottleRetryAt?.() ?? null,
+                }
+              }).pipe(Effect.withSpan("graphql-api.githubConnection")),
               context,
             ),
           repositoryCredentials: async (

@@ -496,6 +496,23 @@ export interface DbServiceShape {
    */
   readonly notifyIssuesChanged: (repositoryId: string) => Effect.Effect<void>
   readonly notifyWorkItemsChanged: (repositoryId: string) => Effect.Effect<void>
+  readonly notifyRepositoriesChanged: Effect.Effect<void>
+  /**
+   * Save the outcome of the latest completed operation for one GitHub
+   * credential: `ambient`, or a Keymaxxer account's Project Path. Publishes
+   * `repositoryChanges` only when the outcome differs from the saved one.
+   */
+  readonly recordGitHubAuthentication: (
+    credential: string,
+    outcome: "succeeded" | "failed",
+  ) => Effect.Effect<void, DatabaseError>
+  /** Configured GitHub Repositories whose credential is saved as failing. */
+  readonly listGitHubAuthenticationFailures: (
+    source: "ambient" | "keymaxxer",
+  ) => Effect.Effect<
+    readonly { readonly forgeHost: string; readonly projectPath: string }[],
+    DatabaseError
+  >
   readonly recordConfirmedMerge: (
     workItemId: string,
     observedPr: number,
@@ -3097,6 +3114,33 @@ export const DbServiceLive = Layer.effect(
       yield* observeWorkItems(repositoryId)
     })
 
+    const recordGitHubAuthentication = Effect.fn(
+      "DbService.recordGitHubAuthentication",
+    )(function* (credential: string, outcome: "succeeded" | "failed") {
+      const changed = yield* (
+        outcome === "failed"
+          ? sql`INSERT INTO github_authentication_failure (credential)
+              VALUES (${credential}) ON CONFLICT DO NOTHING RETURNING credential`
+          : sql`DELETE FROM github_authentication_failure
+              WHERE credential = ${credential} RETURNING credential`
+      ).pipe(Effect.mapError(toDatabaseError))
+      if (changed.length > 0) yield* publishRepositoryChanged()
+    })
+
+    const listGitHubAuthenticationFailures = Effect.fn(
+      "DbService.listGitHubAuthenticationFailures",
+    )(function* (source: "ambient" | "keymaxxer") {
+      return yield* sql<{ forgeHost: string; projectPath: string }>`
+        SELECT repository.forge_host AS forgeHost,
+          repository.project_path AS projectPath
+        FROM repository
+        INNER JOIN github_authentication_failure AS failure
+          ON failure.credential = CASE ${source}
+            WHEN 'ambient' THEN 'ambient' ELSE repository.project_path END
+        WHERE repository.forge = 'github'
+      `.pipe(Effect.mapError(toDatabaseError))
+    })
+
     return DbService.of({
       recordConfirmedMerge: Effect.fn(function* (
         workItemId: string,
@@ -3117,6 +3161,9 @@ export const DbServiceLive = Layer.effect(
       workItemChanges: workItemChangesStream,
       notifyIssuesChanged,
       notifyWorkItemsChanged,
+      notifyRepositoriesChanged: publishRepositoryChanged(),
+      recordGitHubAuthentication,
+      listGitHubAuthenticationFailures,
       getConfig,
       getProviderRecoveryMaxWaitMs,
       setProviderRecoveryMaxWaitMs,

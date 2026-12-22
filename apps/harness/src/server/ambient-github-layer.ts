@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto"
 import { Cache, Duration, Effect, Exit, Fiber, Layer, Option } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { DbService } from "@ready-for-agent/db-service"
 import { extractErrorCode } from "@ready-for-agent/forge-contract"
 import {
   GITHUB_CLI_AUTHENTICATION_ERROR_MESSAGE,
@@ -14,7 +15,10 @@ import {
   isGitHubThrottledError,
   makeGitHubServiceFromToken,
 } from "@ready-for-agent/github-service"
-import { GitHubCredentialRecovery } from "./github-credential-recovery.js"
+import {
+  GitHubCredentialRecovery,
+  recordGitHubAuthentication,
+} from "./github-credential-recovery.js"
 import {
   GitHubOperationCoordinator,
   type GitHubOperationOrigin,
@@ -75,6 +79,7 @@ export const ambientGitHubLayer = (options: {
   | ChildProcessSpawner.ChildProcessSpawner
   | GitHubOperationCoordinator
   | GitHubCredentialRecovery
+  | DbService
 > =>
   Layer.effect(
     GitHubService,
@@ -82,6 +87,7 @@ export const ambientGitHubLayer = (options: {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
       const coordinator = yield* GitHubOperationCoordinator
       const recovery = yield* GitHubCredentialRecovery
+      const db = yield* DbService
       const layerScope = yield* Effect.scope
       const makeService =
         options.makeService ??
@@ -185,6 +191,7 @@ export const ambientGitHubLayer = (options: {
             Effect.catchIf(isGitHubThrottledError, (throttle) =>
               Effect.fail(coordinator.reportThrottle(throttle)),
             ),
+            recordGitHubAuthentication(db, "ambient"),
           ),
         })
 

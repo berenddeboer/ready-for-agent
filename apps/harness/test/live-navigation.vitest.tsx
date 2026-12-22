@@ -98,3 +98,82 @@ test("Repos and Pipeline navigation reuses connected streams", async () => {
   }
   expect(signals.every((signal) => signal.aborted)).toBe(true)
 })
+
+test.each(["/completed", "/statistics"])(
+  "a server change updates the GitHub warning while %s stays open",
+  async (path) => {
+    const message = "GitHub authentication failed — run gh auth login."
+    const client = new QueryClient({
+      defaultOptions: { queries: { staleTime: 30000, retry: false } },
+    })
+    let authenticationError: string | null = null
+    let announce: (() => void) | undefined
+    vi.stubGlobal(
+      "fetch",
+      async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const body = String(init?.body)
+        if (body.includes("subscription")) {
+          return new Response(
+            new ReadableStream({
+              start(stream) {
+                if (body.includes("repositoriesChanged"))
+                  announce = () =>
+                    stream.enqueue(
+                      new TextEncoder().encode(
+                        'event: next\ndata: {"data":{"repositoriesChanged":true}}\n\n',
+                      ),
+                    )
+                init?.signal?.addEventListener("abort", () => stream.close(), {
+                  once: true,
+                })
+              },
+            }),
+            { headers: { "content-type": "text/event-stream" } },
+          )
+        }
+        if (body.includes("githubConnection"))
+          return Response.json({
+            data: {
+              githubConnection: {
+                authenticationError,
+                throttleRetryAtMs: null,
+              },
+            },
+          })
+        // Other page data stays pending; the warning must not depend on it.
+        return new Promise<Response>(() => {})
+      },
+    )
+    client.setQueryData(["repositories"], [])
+    const node = document.createElement("div")
+    const root = createRoot(node)
+    const shell = Reflect.get(routeTree.options, "shellComponent")
+    Reflect.deleteProperty(routeTree.options, "shellComponent")
+    const router = createRouter({
+      routeTree,
+      history: createMemoryHistory({ initialEntries: [path] }),
+      context: { queryClient: client },
+      isServer: false,
+    })
+    try {
+      void router.load()
+      root.render(
+        <QueryClientProvider client={client}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>,
+      )
+      await vi.waitFor(() => expect(announce).toBeDefined())
+      authenticationError = message
+      announce?.()
+      await vi.waitFor(() => expect(node.textContent).toContain(message))
+      authenticationError = null
+      announce?.()
+      await vi.waitFor(() => expect(node.textContent).not.toContain(message))
+    } finally {
+      root.unmount()
+      Reflect.set(routeTree.options, "shellComponent", shell)
+      vi.unstubAllGlobals()
+      client.clear()
+    }
+  },
+)

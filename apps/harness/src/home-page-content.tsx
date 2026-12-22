@@ -226,9 +226,6 @@ async function fetchCountObservations(
         count: true,
         refreshing: true,
         refreshAfterMs: true,
-        authenticationError: true,
-        throttleRetryAtMs: true,
-        successfulLookupStartedAtMs: true,
       },
     },
   })
@@ -901,7 +898,6 @@ function RepositoryCard({
   const ciGateCatalog = useQuery({
     ...ciGateCatalogQuery(repository.id),
     enabled: dialogOpen,
-    meta: { checksAmbientGitHubAuthentication: repository.forge === "github" },
   })
   const [issueTracker, setIssueTracker] = useState(repository.issueTracker)
   const [linearProjectId, setLinearProjectId] = useState(

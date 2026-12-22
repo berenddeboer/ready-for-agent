@@ -69,8 +69,14 @@ import {
   environmentConfigLayer,
   loadApplicationConfig,
 } from "./application-config.js"
-import { githubCredentialRecoveryLayer } from "./github-credential-recovery.js"
-import { GitHubOperationCoordinatorLive } from "./github-operation-coordinator.js"
+import {
+  githubCredentialRecoveryLayer,
+  resumeGitHubCredentialRecovery,
+} from "./github-credential-recovery.js"
+import {
+  GitHubOperationCoordinator,
+  GitHubOperationCoordinatorLive,
+} from "./github-operation-coordinator.js"
 import {
   JobWorkerLive,
   refreshAfterGitHubCredentialRecovery,
@@ -253,13 +259,17 @@ export const createApplication = async (
   const platformLayer = BunChildProcessSpawner.layer.pipe(
     Layer.provideMerge(Layer.merge(BunFileSystem.layer, BunPath.layer)),
   )
-  const githubOperationCoordinatorLayer = GitHubOperationCoordinatorLive
+  const githubOperationCoordinatorLayer = GitHubOperationCoordinatorLive.pipe(
+    Layer.provide(databaseLayer),
+  )
   const githubLayer =
     sidecarUrl === undefined
       ? ambientGitHubLayer({ workspaceRoot: toolCwd }).pipe(
+          Layer.provide(databaseLayer),
           Layer.provide(platformLayer),
         )
       : keymaxxerGitHubLayer({ workspaceRoot: toolCwd }).pipe(
+          Layer.provide(databaseLayer),
           Layer.provide(keymaxxerLayer),
         )
   const gitlabLayer =
@@ -546,6 +556,20 @@ export const createApplication = async (
   const webhooks = await runtime.runPromise(
     makeRepositoryWebhooks(destinations),
   )
+  if (options.startWorker !== false) {
+    runtime.runFork(
+      resumeGitHubCredentialRecovery(
+        sidecarUrl === undefined ? "ambient" : "keymaxxer",
+      ).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("Could not resume GitHub credential recovery", {
+            error,
+          }),
+        ),
+      ),
+    )
+  }
+  const githubCoordinator = await runtime.runPromise(GitHubOperationCoordinator)
   const deliveries =
     Object.keys(destinations).length && options.startWorker !== false
       ? runtime.runFork(webhooks.worker)
@@ -556,6 +580,8 @@ export const createApplication = async (
       graphqlApi: createGraphqlApi(runtime, {
         agentBackendCwd: toolCwd,
         version: READY_FOR_AGENT_VERSION,
+        githubThrottleRetryAt: () =>
+          githubCoordinator.throttleStatus()?.retryAt ?? null,
         resolveOpenCodeSessionUrl: async ({ sessionId }) => {
           const selected = await resolveOpenCodeWebServer(
             await selectSessionHandoffServer(),

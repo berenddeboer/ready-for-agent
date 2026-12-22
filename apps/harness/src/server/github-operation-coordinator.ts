@@ -1,4 +1,5 @@
 import { Context, Effect, Layer } from "effect"
+import { DbService } from "@ready-for-agent/db-service"
 import {
   type GitHubOperationOrigin,
   GitHubThrottledError,
@@ -64,6 +65,8 @@ interface CoordinatorState extends GitHubOperationCoordinatorShape {
  */
 export const makeGitHubOperationCoordinator = (options?: {
   readonly now?: () => number
+  /** Runs when the throttle deadline is set or moves later. */
+  readonly onThrottleChange?: () => void
 }): CoordinatorState => {
   const now = options?.now ?? Date.now
   const waiting: WaitingOperation[] = []
@@ -127,6 +130,7 @@ export const makeGitHubOperationCoordinator = (options?: {
     })
     if (throttle === undefined || normalized.retryAt > throttle.retryAt) {
       throttle = normalized
+      options?.onThrottleChange?.()
     }
     const activeThrottle = throttle
     const pending = waiting.splice(0)
@@ -185,8 +189,17 @@ export const makeGitHubOperationCoordinator = (options?: {
 /** One coordinator is scoped to the Harness application runtime that builds it. */
 export const GitHubOperationCoordinatorLive = Layer.effect(
   GitHubOperationCoordinator,
-  Effect.acquireRelease(
-    Effect.sync(() => makeGitHubOperationCoordinator()),
-    (coordinator) => Effect.sync(coordinator.dispose),
-  ),
+  Effect.gen(function* () {
+    const db = yield* DbService
+    return yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        makeGitHubOperationCoordinator({
+          onThrottleChange: () => {
+            Effect.runFork(db.notifyRepositoriesChanged)
+          },
+        }),
+      ),
+      (coordinator) => Effect.sync(coordinator.dispose),
+    )
+  }),
 )

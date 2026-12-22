@@ -5608,7 +5608,7 @@ describe("GraphQL API", () => {
     })
   })
 
-  test("GitHub refresh deadlines and authentication recovery are delivered while GitLab is pending", async () => {
+  test("GitHub refresh deadlines are delivered while GitLab is pending", async () => {
     await runtime.dispose()
     const gitlab = makeRepositoryRecord({
       forge: "gitlab",
@@ -5659,25 +5659,18 @@ describe("GraphQL API", () => {
         await api.fetch(
           graphqlRequest({
             query: `{ repositories { snapshot: pullRequestCountObservation(github: ${github}) {
-        count refreshAfterMs authenticationError successfulLookupStartedAtMs
+        count refreshAfterMs
       } } }`,
           }),
         )
       ).json()
-    const expected = (
-      count: number | null,
-      refreshAfterMs: number,
-      successfulLookupStartedAtMs: number | null,
-      authenticationError: string | null = null,
-    ) => ({
+    const expected = (count: number | null, refreshAfterMs: number) => ({
       data: {
         repositories: [
           {
             snapshot: {
               count,
               refreshAfterMs,
-              authenticationError,
-              successfulLookupStartedAtMs,
             },
           },
           { snapshot: null },
@@ -5687,28 +5680,21 @@ describe("GraphQL API", () => {
     const other = read(false)
     await started.promise
     expect(calls).toBe(0)
-    expect(await read(true)).toEqual(expected(null, 2_000, null))
+    expect(await read(true)).toEqual(expected(null, 2_000))
     now = 40_000
     first.resolve(4)
     await Bun.sleep(0)
-    expect(await read(true)).toEqual(expected(4, 90_000, 0))
+    expect(await read(true)).toEqual(expected(4, 90_000))
     now = 120_000
-    expect(await read(true)).toEqual(expected(4, 10_000, 0))
+    expect(await read(true)).toEqual(expected(4, 10_000))
     now = 130_000
     await read(true)
     await Bun.sleep(0)
-    expect(await read(true)).toEqual(
-      expected(
-        4,
-        10_000,
-        0,
-        "GitHub authentication failed — rotate the GitHub secret in Keymaxxer.",
-      ),
-    )
+    expect(await read(true)).toEqual(expected(4, 10_000))
     now += 10_000
     await read(true)
     await Bun.sleep(0)
-    expect(await read(true)).toEqual(expected(7, 90_000, 140_000))
+    expect(await read(true)).toEqual(expected(7, 90_000))
     held.resolve(2)
     expect(await other).toEqual({
       data: {
@@ -5718,8 +5704,6 @@ describe("GraphQL API", () => {
             snapshot: {
               count: 2,
               refreshAfterMs: null,
-              successfulLookupStartedAtMs: null,
-              authenticationError: null,
             },
           },
         ],
@@ -5969,6 +5953,62 @@ describe("GraphQL API", () => {
     })
   })
 
+  test.each([
+    { enabled: false, source: "ambient", fix: "run gh auth login." },
+    {
+      enabled: true,
+      source: "keymaxxer",
+      fix: "rotate the GitHub secret in Keymaxxer.",
+    },
+  ])(
+    "githubConnection reports saved $source status without an outside call",
+    async ({ enabled, source, fix }) => {
+      await runtime.dispose()
+      const unexpected = () => Effect.die("outside call")
+      runtime = makeRuntime(
+        {
+          listGitHubAuthenticationFailures: (asked) =>
+            Effect.succeed(asked === source ? [repository] : []),
+        },
+        {
+          enabled,
+          findSecret: unexpected,
+          findSecrets: unexpected,
+          hasSecret: unexpected,
+        },
+        {},
+        {},
+        {},
+        {},
+        {
+          countOpenNonDraftPullRequests: unexpected,
+          getAuthenticatedUserLogin: unexpected,
+        },
+      )
+      let throttleRetryAtMs: number | null = 1_800_000_000_000
+      const api = createGraphqlApi(runtime, {
+        githubThrottleRetryAt: () => throttleRetryAtMs,
+      })
+      const read = async () =>
+        (
+          await api.fetch(
+            graphqlRequest({
+              query:
+                "{ githubConnection { authenticationError throttleRetryAtMs } }",
+            }),
+          )
+        ).json()
+      const authenticationError = `GitHub authentication failed — ${fix}`
+      expect(await read()).toEqual({
+        data: { githubConnection: { authenticationError, throttleRetryAtMs } },
+      })
+      throttleRetryAtMs = null
+      expect(await read()).toEqual({
+        data: { githubConnection: { authenticationError, throttleRetryAtMs } },
+      })
+    },
+  )
+
   test("pullRequestCount reports GitHub throttling instead of a successful zero", async () => {
     const retryAt = Date.parse("2026-08-07T12:00:00.000Z")
     await runtime.dispose()
@@ -6008,7 +6048,7 @@ describe("GraphQL API", () => {
         await api.fetch(
           graphqlRequest({
             query:
-              "{repositories{pullRequestCountObservation{count refreshAfterMs throttleRetryAtMs}}}",
+              "{repositories{pullRequestCountObservation{count refreshAfterMs}}}",
           }),
         )
       ).json()
@@ -6021,7 +6061,6 @@ describe("GraphQL API", () => {
             pullRequestCountObservation: {
               count: null,
               refreshAfterMs: 120_000,
-              throttleRetryAtMs: retryAt,
             },
           },
         ],
@@ -6076,8 +6115,6 @@ describe("GraphQL API", () => {
               message: `GitHub authentication failed — ${fix}`,
               extensions: {
                 code: "GITHUB_AUTH_FAILED",
-                authenticationSource: options.authenticationSource ?? "ambient",
-                failedAtMs: expect.any(Number),
               },
             },
           ],
@@ -15883,7 +15920,6 @@ describe("GraphQL API", () => {
                   "GitHub authentication failed — rotate the GitHub secret in Keymaxxer.",
                 extensions: {
                   code: "GITHUB_AUTH_FAILED",
-                  authenticationSource: "keymaxxer",
                 },
               }
             : {

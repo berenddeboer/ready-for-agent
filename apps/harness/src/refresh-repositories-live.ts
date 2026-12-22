@@ -1,4 +1,5 @@
 import { type QueryClient, isCancelledError } from "@tanstack/react-query"
+import { githubConnectionQueryKey } from "./github-connection-query.js"
 import { kanbanStatusQueryKeyPrefix, refreshLists } from "./refresh-lists.js"
 import { refreshOpenPullRequestCounts } from "./refresh-open-pull-request-count-live.js"
 import {
@@ -242,6 +243,7 @@ export const followRepositoryMembershipLive = async ({
     if (signal.aborted) return
     if (forGeneration !== generation) return
     void refreshLists(queryClient, kanbanStatusQueryKeyPrefix)
+    void refreshLists(queryClient, githubConnectionQueryKey)
     catchUpPending = true
     catchUpGeneration = forGeneration
     if (catchUpInFlight !== undefined) {

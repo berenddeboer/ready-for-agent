@@ -1,5 +1,6 @@
 import { expect, it } from "@effect/vitest"
-import { Effect, ManagedRuntime } from "effect"
+import { Effect, Layer, ManagedRuntime } from "effect"
+import { stubDbServiceLayer } from "@ready-for-agent/db-service/test"
 import { GitHubThrottledError } from "@ready-for-agent/github-service"
 import {
   GitHubOperationCoordinator,
@@ -365,8 +366,11 @@ it("doubles only repeated deadline-less secondary throttles", () => {
 })
 
 it("isolates and disposes coordinator state per managed runtime", async () => {
-  const firstRuntime = ManagedRuntime.make(GitHubOperationCoordinatorLive)
-  const secondRuntime = ManagedRuntime.make(GitHubOperationCoordinatorLive)
+  const layer = GitHubOperationCoordinatorLive.pipe(
+    Layer.provide(stubDbServiceLayer()),
+  )
+  const firstRuntime = ManagedRuntime.make(layer)
+  const secondRuntime = ManagedRuntime.make(layer)
   await Promise.all([firstRuntime.context(), secondRuntime.context()])
   const first = await firstRuntime.runPromise(GitHubOperationCoordinator)
   const second = await secondRuntime.runPromise(GitHubOperationCoordinator)
