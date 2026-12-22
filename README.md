@@ -168,6 +168,19 @@ cloud costs — you already paid for an extensive machine — and your
 machine is already set up for your repo, so you avoid the setup
 issues that come with running compute in the cloud.
 
+## Upgrading to 2.0
+
+**Breaking change:** GraphQL no longer exposes the Work Item status
+`WAITING_FOR_WORKER_SLOT`. Remove it from queries and filters, and regenerate
+any client types from the new schema. The harness automatically schedules
+previously waiting Work Items at startup.
+
+Your saved concurrency settings carry over. Review `maxConcurrentWorkItems`
+if you used it to cap the number of open Work Items. It now limits how many
+resource-intensive tasks can run on this machine at once. For example, with
+a limit of two, two builds can run while other Work Items wait for CI.
+`maxConcurrentAgentTurns` separately limits simultaneous model turns.
+
 ## Upgrading to 1.0
 
 **Breaking change: Ready for Agent 1.0 requires OpenCode 2 when using the
