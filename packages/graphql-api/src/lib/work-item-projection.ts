@@ -16,6 +16,7 @@ import {
   REVIEW_PRE_COMMIT_MESSAGE,
   REVIEW_REVIEWING_MESSAGE,
   STEP_RUN_REASON,
+  type StatusCheckHandoffOutcome,
   type StepRunRecord,
   WAITING_FOR_WORKER_SLOT_MESSAGE,
   type WorkItemRecord,
@@ -125,6 +126,7 @@ const lifecyclePhase = (step: OperationalLifecycleStep): LifecyclePhase => {
 const lifecyclePhaseLabel = (
   phase: LifecyclePhase,
   latestStep?: OperationalLifecycleStep,
+  handoff?: StatusCheckHandoffOutcome | null,
 ): string => {
   switch (phase) {
     case "implement":
@@ -138,9 +140,10 @@ const lifecyclePhaseLabel = (
     case "github_status_checks":
       // Same collapsed phase for Watch and Investigate; Investigate uses a
       // distinct chip. Forge-neutral for GitHub checks and GitLab jobs.
-      return latestStep === "investigate_pr_status_checks"
-        ? "Addressing status check findings"
-        : "Status checks"
+      if (latestStep !== "investigate_pr_status_checks") return "Status checks"
+      return handoff === "green"
+        ? "Reviewing PR feedback"
+        : "Addressing status check findings"
     case "mark_pr_ready_for_review":
       return "Mark PR ready for review"
     case "decide_pr_merge":
@@ -535,6 +538,39 @@ export const cumulativeExecutionDurationMs = (
   return hasStartedAttempt ? total : null
 }
 
+/**
+ * Earlier investigations in the collapsed status-checks phase, one chip per
+ * wording. Only runs with a recorded handoff qualify. The latest chip already
+ * carries the phase duration, so these have none.
+ */
+const pastInvestigationLabels = (
+  priorRuns: readonly StepRunRecord[],
+  latestWording: string,
+) => {
+  const wordings = new Set<string>()
+  for (const run of priorRuns) {
+    if (
+      run.step !== "investigate_pr_status_checks" ||
+      run.statusCheckHandoff == null
+    ) {
+      continue
+    }
+    const wording = lifecyclePhaseLabel(
+      "github_status_checks",
+      run.step,
+      run.statusCheckHandoff,
+    )
+    if (wording !== latestWording) wordings.add(wording)
+  }
+  // Results are linked to a run only when it succeeds.
+  return [...wordings].map((wording) => ({
+    phase: "GITHUB_STATUS_CHECKS",
+    label: `${wording}: ${statusLabel("succeeded")}`,
+    status: "SUCCEEDED",
+    durationMs: null,
+  }))
+}
+
 export const lifecycleLabels = (workItem: WorkItemRecord) => {
   const latestRuns = new Map<LifecyclePhase, StepRunRecord>()
   const runsByPhase = new Map<LifecyclePhase, StepRunRecord[]>()
@@ -592,19 +628,27 @@ export const lifecycleLabels = (workItem: WorkItemRecord) => {
                 stepRun.reasonCode !== STEP_RUN_REASON.mergeRevalidation
               ? "Merged"
               : statusLabel(status)
+    const handoff =
+      stepRun.statusCheckHandoff ??
+      (stepRun.status === "succeeded"
+        ? null
+        : workItem.pendingStatusCheckHandoff)
+    const wording = lifecyclePhaseLabel(phase, stepRun.step, handoff)
     const latestLabel = {
       phase: phase.toUpperCase(),
-      label: `${lifecyclePhaseLabel(phase, stepRun.step)}: ${outcome}`,
+      label: `${wording}: ${outcome}`,
       status: status.toUpperCase(),
       durationMs: cumulativeExecutionDurationMs(runsByPhase.get(phase) ?? []),
     }
     // Keep a cooldown from adding a second Build chip when polling resumes.
     if (status === "waiting_for_ci_to_finish") return [latestLabel]
 
-    const priorPostponedCount = (runsByPhase.get(phase) ?? [])
-      .slice(0, -1)
-      .filter((run) => run.status === "postponed").length
-    if (priorPostponedCount === 0) return [latestLabel]
+    const priorRuns = (runsByPhase.get(phase) ?? []).slice(0, -1)
+    const pastInvestigations = pastInvestigationLabels(priorRuns, wording)
+    const priorPostponedCount = priorRuns.filter(
+      (run) => run.status === "postponed",
+    ).length
+    if (priorPostponedCount === 0) return [...pastInvestigations, latestLabel]
 
     const attemptLabel = priorPostponedCount === 1 ? "attempt" : "attempts"
     return [
@@ -614,6 +658,7 @@ export const lifecycleLabels = (workItem: WorkItemRecord) => {
         status: "POSTPONED",
         durationMs: null,
       },
+      ...pastInvestigations,
       latestLabel,
     ]
   })
@@ -628,5 +673,11 @@ export const workItemStateLabel = (workItem: WorkItemRecord): string => {
     return statusLabel(workItem.state)
   }
   const step = workItem.state as OperationalLifecycleStep
-  return lifecyclePhaseLabel(lifecyclePhase(step), step)
+  return lifecyclePhaseLabel(
+    lifecyclePhase(step),
+    step,
+    // A handled investigation can still be the current step, such as when paused.
+    workItem.pendingStatusCheckHandoff ??
+      latestStepRun(workItem)?.statusCheckHandoff,
+  )
 }

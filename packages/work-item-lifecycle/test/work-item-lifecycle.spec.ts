@@ -5686,6 +5686,67 @@ describe("WorkItemLifecycle", () => {
       )
     })
 
+    it.each([
+      { outcomes: ["green", "green"], handoff: "green" },
+      { outcomes: ["green", "red"], handoff: "red" },
+      { outcomes: [], handoff: null },
+    ] as const)(
+      "exposes a $handoff Status Check Handoff before and after it is handled",
+      ({ outcomes, handoff }) =>
+        runWithSteps(
+          {
+            ...successfulSteps,
+            watchPrStatusChecks: () =>
+              Effect.succeed(watchResult("handoff_needed")),
+            investigatePrStatusChecks: () =>
+              Effect.succeed({
+                _tag: "processed",
+                handledCheckIds: outcomes.map((_, index) => `psc-${index}`),
+              }),
+          },
+          Effect.gen(function* () {
+            const lifecycle = yield* WorkItemLifecycle
+            const sql = yield* SqlClient.SqlClient
+            const { repository, issue } = yield* seedActionableIssue
+            const created = yield* lifecycle.implementNow(
+              repository.id,
+              issue.nativeId,
+            )
+            for (let index = 0; index < 8; index += 1) {
+              yield* claimAndRunPending
+            }
+            yield* forgetCreatePrDraftProvenance(created.id)
+            for (const [index, outcome] of outcomes.entries()) {
+              yield* sql.unsafe(
+                `INSERT INTO pr_status_check (
+                   id, work_item_id, external_id, name, outcome,
+                   handled_at, observed_at, created_at, updated_at
+                 ) VALUES (?, ?, ?, 'check', ?, NULL, 1, 1, 1)`,
+                [`psc-${index}`, created.id, `checkrun:${index}`, outcome],
+              )
+            }
+            yield* claimAndRunPending
+
+            const queued = yield* lifecycle.getWorkItem(created.id)
+            expect(queued.state).toBe("investigate_pr_status_checks")
+            expect(queued.pendingStatusCheckHandoff).toBe(handoff)
+            expect(queued.stepRuns.at(-1)?.statusCheckHandoff).toBeNull()
+
+            yield* claimAndRunPending
+            const handled = yield* lifecycle.getWorkItem(created.id)
+            expect(handled.pendingStatusCheckHandoff).toBeNull()
+            expect(
+              handled.stepRuns.find(
+                (run) => run.step === "investigate_pr_status_checks",
+              ),
+            ).toMatchObject({
+              status: "succeeded",
+              statusCheckHandoff: handoff,
+            })
+          }),
+        ),
+    )
+
     it("rechecks pending PR checks after 30 seconds and hands failed checks to a human when requested", () => {
       const statuses = [
         watchResult("pending"),

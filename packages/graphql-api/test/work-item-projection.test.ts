@@ -40,6 +40,7 @@ const baseStepRun = {
   postponedUntil: null,
   queueWaitMs: 1_000,
   executionDurationMs: 2_315_000, // 38m 35s
+  statusCheckHandoff: null,
 }
 
 const baseWorkItem = {
@@ -80,6 +81,7 @@ const baseWorkItem = {
   createdAt: new Date("2026-07-14T08:00:00.000Z"),
   updatedAt: new Date("2026-07-14T08:38:36.000Z"),
   stateResidenceMs: 0,
+  pendingStatusCheckHandoff: null,
   stepRuns: [baseStepRun],
 } as WorkItemRecord
 
@@ -662,6 +664,118 @@ describe("status-checks phase labels", () => {
         }),
       ),
     ).toBe("Addressing status check findings")
+  })
+
+  test.each([
+    ["green", "Reviewing PR feedback"],
+    ["red", "Addressing status check findings"],
+    [null, "Addressing status check findings"],
+  ] as const)("words a %s handoff as %s", (handoff, label) => {
+    const inProgress = workItemWith({
+      state: "investigate_pr_status_checks",
+      pendingStatusCheckHandoff: handoff,
+      stepRuns: [investigateRun],
+    })
+    expect(workItemStateLabel(inProgress)).toBe(label)
+    expect(lifecycleLabels(inProgress)[0]?.label).toBe(`${label}: Running`)
+
+    const handled = workItemWith({
+      state: "decide_pr_merge",
+      stepRuns: [
+        {
+          ...investigateRun,
+          status: "succeeded",
+          finishedAt: new Date("2026-07-14T08:38:36.000Z"),
+          statusCheckHandoff: handoff,
+        },
+      ],
+    })
+    expect(lifecycleLabels(handled)[0]?.label).toBe(`${label}: Succeeded`)
+  })
+
+  test("keeps handled investigations in history once a later watch follows", () => {
+    const succeeded = {
+      status: "succeeded" as const,
+      finishedAt: new Date("2026-07-14T08:20:00.000Z"),
+    }
+    const workItem = workItemWith({
+      state: "watch_pr_status_checks",
+      stepRuns: [
+        { ...watchRun, ...succeeded },
+        { ...investigateRun, ...succeeded, statusCheckHandoff: "red" },
+        { ...watchRun, ...succeeded },
+        { ...investigateRun, ...succeeded, statusCheckHandoff: "green" },
+        { ...investigateRun, ...succeeded, statusCheckHandoff: "green" },
+        watchRun,
+      ],
+    })
+    const labels = lifecycleLabels(workItem)
+    expect(labels.map(({ label }) => label)).toEqual([
+      "Addressing status check findings: Succeeded",
+      "Reviewing PR feedback: Succeeded",
+      "Status checks: Running",
+    ])
+    // Only the latest chip carries the phase total, so lane sums stay correct.
+    expect(labels.map(({ durationMs }) => durationMs)).toEqual([
+      null,
+      null,
+      3 * 12_000 + 3 * 45_000,
+    ])
+  })
+
+  test("does not repeat the wording of a running investigation", () => {
+    const workItem = workItemWith({
+      state: "investigate_pr_status_checks",
+      pendingStatusCheckHandoff: "green",
+      stepRuns: [
+        {
+          ...investigateRun,
+          status: "succeeded",
+          finishedAt: new Date("2026-07-14T08:20:00.000Z"),
+          statusCheckHandoff: "green",
+        },
+        investigateRun,
+      ],
+    })
+    expect(lifecycleLabels(workItem).map(({ label }) => label)).toEqual([
+      "Reviewing PR feedback: Running",
+    ])
+  })
+
+  test("keeps the wording for a paused investigation whose results are handled", () => {
+    expect(
+      workItemStateLabel(
+        workItemWith({
+          state: "investigate_pr_status_checks",
+          paused: true,
+          stepRuns: [
+            {
+              ...investigateRun,
+              status: "succeeded",
+              finishedAt: new Date("2026-07-14T08:20:00.000Z"),
+              statusCheckHandoff: "green",
+            },
+          ],
+        }),
+      ),
+    ).toBe("Reviewing PR feedback")
+  })
+
+  test("does not apply unhandled results to a finished investigation", () => {
+    const workItem = workItemWith({
+      state: "decide_pr_merge",
+      pendingStatusCheckHandoff: "green",
+      stepRuns: [
+        {
+          ...investigateRun,
+          status: "succeeded",
+          finishedAt: new Date("2026-07-14T08:38:36.000Z"),
+        },
+      ],
+    })
+    expect(lifecycleLabels(workItem)[0]?.label).toBe(
+      "Addressing status check findings: Succeeded",
+    )
   })
 
   test("keeps postponed history on Status checks when latest run is investigate", () => {

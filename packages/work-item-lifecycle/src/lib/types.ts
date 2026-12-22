@@ -92,6 +92,9 @@ export type StepRunStatus = typeof StepRunStatus.Type
 export const MergeMode = Schema.Literals(["ordinary", "always"])
 export type MergeMode = typeof MergeMode.Type
 
+/** Whether a Status Check Handoff holds any red result or only green ones. */
+export type StatusCheckHandoffOutcome = "green" | "red"
+
 interface StepRunRecordBase {
   readonly id: StepRunId
   readonly workItemId: WorkItemId
@@ -111,6 +114,8 @@ interface StepRunRecordBase {
   readonly queueWaitMs: number
   /** Time from start until finish/now; null when execution never began. */
   readonly executionDurationMs: number | null
+  /** Status Check Handoff this Step Run handled; null when none is recorded. */
+  readonly statusCheckHandoff: StatusCheckHandoffOutcome | null
 }
 
 /** A finished attempt held for GitHub's durable retry deadline. */
@@ -207,6 +212,11 @@ interface WorkItemRecordBase {
   readonly updatedAt: Date
   /** Time the Work Item has spent in its current Lifecycle Step (from stateReadyAt). */
   readonly stateResidenceMs: number
+  /**
+   * Status Check Handoff not yet handled by any Step Run. Results are linked to
+   * a Step Run only when it succeeds, so this covers one still in progress.
+   */
+  readonly pendingStatusCheckHandoff: StatusCheckHandoffOutcome | null
   readonly stepRuns: readonly StepRunRecord[]
 }
 

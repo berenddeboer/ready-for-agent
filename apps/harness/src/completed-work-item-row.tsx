@@ -255,7 +255,7 @@ export function CompletedWorkItemRow({
                     ? null
                     : formatDuration(chip.durationMs)
                 return (
-                  <li key={chip.phase}>
+                  <li key={`${chip.phase}-${chip.label}`}>
                     <span
                       className={cx(
                         lifecycleStepChipClassNameForStatus(chip.status),

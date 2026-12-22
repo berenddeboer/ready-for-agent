@@ -25,7 +25,7 @@ When a user says an issue disappeared, query that Issue Native Identity before c
 
 ## Lifecycle chips collapse repeated attempts
 
-`lifecycleLabels` carries one entry per *phase*, not per run: `status` is the **latest** attempt's and `durationMs` is the **sum** across every attempt. A phase that failed for 50 minutes and then succeeded on retry in 3 renders as a single `IMPLEMENT[OK/54m]` — the failure is nowhere in the chip row. A long duration on an `OK` phase is often a retry story.
+`lifecycleLabels` groups runs by *phase*. A phase can have several entries: earlier postponed attempts and past PR status-check investigations come first, with a null `durationMs`. **The last entry for a phase is the current one**: its `status` is the **latest** attempt's and `durationMs` is the **sum** across every attempt. A phase that failed for 50 minutes and then succeeded on retry in 3 renders as a single `IMPLEMENT[OK/54m]` — the failure is nowhere in the chip row. A long duration on an `OK` phase is often a retry story.
 
 GraphQL exposes no per-attempt Step Run history. For that, open the Harness SQLite file **read-only**: `SQLITE_DATABASE_PATH` when set, otherwise the product data dir file `ready-for-agent.db` (Linux: `~/.local/share/ready-for-agent/`; macOS: `~/Library/Application Support/ready-for-agent/`; Windows: `%LOCALAPPDATA%\ready-for-agent\`). Table `step_run` is one row per attempt. The harness uses WAL — copy the `-wal` file too, or query the original with a read-only URI.
 
@@ -54,7 +54,7 @@ Write the payload to a file; shell-escaping GraphQL inline wastes a turn.
           issueNumber issueTitle state status statusMessage canRetry
           providerRecovery { status providerLabel model attemptCount episodeStartedAt nextAttemptAt escalated }
           stateResidenceMs pullRequestNumber sessionId
-          lifecycleLabels { phase status durationMs }
+          lifecycleLabels { phase label status durationMs }
           latestStepRunReason { code message retryAt }
         } } }
   }
@@ -68,7 +68,7 @@ Write the payload to a file; shell-escaping GraphQL inline wastes a turn.
 ## Hidden Work Item
 
 ```json
-{"query":"query($r:ID!,$n:String!){ workItems(repositoryId:$r, nativeId:$n){ id state status statusMessage failureCode lifecycleLabels { phase status durationMs } latestStepRunReason { code message retryAt } } }","variables":{"r":"repo-...","n":"412"}}
+{"query":"query($r:ID!,$n:String!){ workItems(repositoryId:$r, nativeId:$n){ id state status statusMessage failureCode lifecycleLabels { phase label status durationMs } latestStepRunReason { code message retryAt } } }","variables":{"r":"repo-...","n":"412"}}
 ```
 
 ## Throughput (not windowed)
