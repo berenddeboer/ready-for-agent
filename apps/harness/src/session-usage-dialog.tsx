@@ -337,9 +337,10 @@ export function SessionUsageDialog({
             </summary>
             <p className="mt-2">
               In this browser profile, one sign-in works across repositories
-              that use the same OpenCode server. If sign-in is required or has
-              expired, choose <strong>Connect to OpenCode</strong>, sign in,
-              then return here and choose <strong>Open in OpenCode</strong>.
+              that use the same OpenCode server. If you need to sign in, your
+              sign-in has expired, or the server password has changed, choose{" "}
+              <strong>Connect to OpenCode</strong>, sign in, then return here
+              and choose <strong>Open in OpenCode</strong>.
             </p>
           </details>
         ) : null}
@@ -365,6 +366,7 @@ export function SessionUsageDialog({
         className={cx(
           ui.dialogFooter,
           ui.dialogFooterCompact,
+          // Give the full-width Open in OpenCode link its own row above Connect and Close.
           showOpenInOpenCode && "flex-wrap",
           (showTailAction || showOpenInOpenCode || claudeUrl) &&
             "justify-between",
