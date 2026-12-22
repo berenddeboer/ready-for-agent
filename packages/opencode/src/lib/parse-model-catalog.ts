@@ -1,6 +1,31 @@
 import { Exit, Schema } from "effect"
 import type { AgentModel } from "@ready-for-agent/agent-backend"
 
+const decodePlugins = Schema.decodeUnknownExit(
+  Schema.fromJsonString(
+    Schema.Struct({
+      data: Schema.Array(
+        Schema.Struct({
+          id: Schema.optional(Schema.String),
+          state: Schema.Struct({ status: Schema.String }),
+        }),
+      ),
+    }),
+  ),
+)
+
+export const providerConfigActive = (stdout: string): boolean => {
+  const plugins = decodePlugins(stdout)
+  return (
+    Exit.isSuccess(plugins) &&
+    plugins.value.data.some(
+      (plugin) =>
+        plugin.id === "opencode.config.provider" &&
+        plugin.state.status === "active",
+    )
+  )
+}
+
 /**
  * One V2 `GET /api/model` variant. Thinking Levels are these ids, in order.
  * Extra settings are ignored; a map (the pre-V2 `variants` object) does not

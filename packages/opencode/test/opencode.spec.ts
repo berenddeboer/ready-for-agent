@@ -8,6 +8,7 @@ import {
   AgentBackend,
   AgentBackendConfigError,
   AgentBackendExitError,
+  AgentBackendNotInstalledError,
   AgentBackendStartupTimeoutError,
   AgentBackendTimeoutError,
   type OnSessionId,
@@ -15,6 +16,7 @@ import {
 } from "@ready-for-agent/agent-backend"
 import { Opencode } from "../src/index.js"
 import { OPENCODE_CATALOG_EMPTY_MESSAGE } from "../src/lib/parse-model-catalog.js"
+import { serveCatalog } from "./catalog-server-fixture.js"
 import { promptReplyCases, statusCheckPrompt } from "./prompt-reply-fixture.js"
 import { Database } from "bun:sqlite"
 import { describe, expect, it } from "bun:test"
@@ -40,14 +42,16 @@ const catalogJson = (data: ReadonlyArray<unknown>): string =>
     data,
   })
 
-/** V2 fake CLI: `models --verbose` fails; `api --standalone get /api/model` prints JSON. */
+const readyPlugins = `case "$*" in */api/plugin) echo '{"data":[{"id":"opencode.config.provider","state":{"status":"active"}}]}'; exit 0 ;; esac`
 const serveModelCatalog = (json: string): string =>
   [
     'if [ "$1" = "models" ]; then',
     "  echo 'ERROR Unrecognized flag: --verbose in command opencode models' >&2",
     "  exit 1",
     "fi",
-    'if [ "$1" = "api" ] && [ "$2" = "--standalone" ] && [ "$3" = "get" ] && [ "$4" = "/api/model" ]; then',
+    serveCatalog,
+    readyPlugins,
+    'if [ "$1" = "api" ] && [ "$7" = "/api/model" ]; then',
     "  cat <<'EOF'",
     json,
     "EOF",
@@ -1150,6 +1154,7 @@ describe("Opencode AgentBackend adapter", () => {
                   binary,
                   keymaxxerMcpUrl: "http://127.0.0.1:6057/test/mcp",
                   environment: {
+                    XDG_CONFIG_HOME: cwd,
                     PWD_FILE: join(cwd, "pwd"),
                   },
                 }).pipe(Layer.provide(BunServices.layer)),
@@ -1157,8 +1162,8 @@ describe("Opencode AgentBackend adapter", () => {
             ),
           )
 
-          expect(await Bun.file(invocationPath).text()).toBe(
-            "api --standalone get /api/model\n",
+          expect(await Bun.file(invocationPath).text()).toContain(
+            `--header x-opencode-directory:${encodeURIComponent(cwd)} get /api/model\n`,
           )
           expect((await Bun.file(join(cwd, "pwd")).text()).trim()).toBe(cwd)
           expect(result.backend).toEqual({
@@ -1229,7 +1234,9 @@ describe("Opencode AgentBackend adapter", () => {
           "  echo 'ERROR Unrecognized flag: --verbose in command opencode models' >&2",
           "  exit 1",
           "fi",
-          'if [ "$1" = "api" ] && [ "$2" = "--standalone" ] && [ "$3" = "get" ] && [ "$4" = "/api/model" ]; then',
+          serveCatalog,
+          readyPlugins,
+          'if [ "$1" = "api" ] && [ "$7" = "/api/model" ]; then',
           `  cat ${JSON.stringify(fixturePath)}`,
           "  exit 0",
           "fi",
@@ -1250,6 +1257,7 @@ describe("Opencode AgentBackend adapter", () => {
           Effect.provide(
             Opencode.layer({
               binary: binaryPath,
+              environment: { ...process.env, XDG_CONFIG_HOME: directory },
               keymaxxerMcpUrl: "http://127.0.0.1:6057/test/mcp",
             }).pipe(Layer.provide(BunServices.layer)),
           ),
@@ -1271,6 +1279,27 @@ describe("Opencode AgentBackend adapter", () => {
       })
     } finally {
       await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  it("preserves PATH and restart guidance when the OpenCode CLI is missing", async () => {
+    const binary = join(tmpdir(), `opencode-missing-${Date.now()}`)
+    const error = await Effect.runPromise(
+      Effect.gen(function* () {
+        const backend = yield* AgentBackend
+        return yield* backend.inspect({ cwd: process.cwd() })
+      }).pipe(
+        Effect.provide(
+          Opencode.layer({ binary }).pipe(Layer.provide(BunServices.layer)),
+        ),
+        Effect.flip,
+      ),
+    )
+    expect(error).toBeInstanceOf(AgentBackendNotInstalledError)
+    if (error instanceof AgentBackendNotInstalledError) {
+      expect(error.binary).toBe(binary)
+      expect(error.message).toContain("was not found on the Harness PATH")
+      expect(error.message).toContain("restart the Harness")
     }
   })
 
@@ -1310,6 +1339,7 @@ describe("Opencode AgentBackend adapter", () => {
   it("surfaces a stderr-only readiness failure as the inspect exit reason", async () => {
     await withExecutable(
       [
+        serveCatalog,
         'if [ "$1" = "api" ]; then',
         "  printf 'Error: Configuration is invalid at /home/vscode/.config/opencode/opencode.jsonc\\n' >&2",
         "  printf '↳ Expected object | undefined, got [ … ] skills\\n' >&2",
@@ -1395,30 +1425,35 @@ describe("Opencode AgentBackend adapter", () => {
   })
 
   it("fails catalog inspection when the V2 CLI times out", async () => {
-    await withExecutable(["sleep 5", "exit 0"].join("\n"), async (binary) => {
-      const error = await Effect.runPromise(
-        Effect.gen(function* () {
-          const backend = yield* AgentBackend
-          return yield* backend.inspect({
-            cwd: process.cwd(),
-            timeout: "200 millis",
-          })
-        }).pipe(
-          Effect.provide(
-            Opencode.layer({
-              binary,
-              keymaxxerMcpUrl: "http://127.0.0.1:6057/test/mcp",
-            }).pipe(Layer.provide(BunServices.layer)),
+    await withExecutable(
+      [serveCatalog, "sleep 5", "exit 0"].join("\n"),
+      async (binary) => {
+        const error = await Effect.runPromise(
+          Effect.gen(function* () {
+            const backend = yield* AgentBackend
+            return yield* backend.inspect({
+              cwd: process.cwd(),
+              timeout: "200 millis",
+            })
+          }).pipe(
+            Effect.provide(
+              Opencode.layer({
+                binary,
+                keymaxxerMcpUrl: "http://127.0.0.1:6057/test/mcp",
+              }).pipe(Layer.provide(BunServices.layer)),
+            ),
+            Effect.flip,
           ),
-          Effect.flip,
-        ),
-      )
+        )
 
-      expect(error).toBeInstanceOf(AgentBackendTimeoutError)
-      if (error instanceof AgentBackendTimeoutError) {
-        expect(error.cwd).toBe(process.cwd())
-        expect(error.timeoutMs).toBe(200)
-      }
-    })
+        expect(error).toBeInstanceOf(AgentBackendTimeoutError)
+        if (error instanceof AgentBackendTimeoutError) {
+          expect(error.cwd).toBe(process.cwd())
+          // The CLI receives the budget remaining in the readiness window.
+          expect(error.timeoutMs).toBeGreaterThan(0)
+          expect(error.timeoutMs).toBeLessThanOrEqual(200)
+        }
+      },
+    )
   })
 })

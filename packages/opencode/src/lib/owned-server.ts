@@ -4,8 +4,7 @@
  * OpenCode 2.0.32 reads `OPENCODE_CONFIG_CONTENT` when the server process
  * starts. A client env override is not applied to the shared background
  * service. `opencode serve` (without `--service`) is the supported private
- * server. Clients authenticate with `OPENCODE_PASSWORD`; the server password
- * is `OPENCODE_SERVER_PASSWORD`. Username is `opencode`.
+ * server. Clients authenticate with `OPENCODE_PASSWORD`. Username is `opencode`.
  */
 
 import { randomBytes } from "node:crypto"
@@ -200,6 +199,16 @@ const readStderrTail = async (
   return tail
 }
 
+// Both supported CLIs prefer OPENCODE_PASSWORD over OPENCODE_SERVER_PASSWORD
+// when serving. Never let a client credential override the private password.
+const privateServerEnvironment = (
+  env: Readonly<Record<string, string>>,
+  password: string,
+): Record<string, string> => {
+  const { OPENCODE_PASSWORD: _clientPassword, ...rest } = env
+  return { ...rest, OPENCODE_SERVER_PASSWORD: password }
+}
+
 export type TemporaryOpenCodeServer = {
   readonly baseUrl: string
   readonly password: string
@@ -216,17 +225,13 @@ export type StartTemporaryOpenCodeServerOptions = {
 
 /**
  * Start a short-lived private `opencode serve` process without `--service`.
- * Used by `Opencode.inspect` when `api --standalone get /api/model` returns an
- * empty catalog before initial plugin settlement (OpenCode 2.4.x).
+ * Keeps provider readiness and model discovery on the same location.
  */
 export const startTemporaryOpenCodeServer = async (
   options: StartTemporaryOpenCodeServerOptions,
 ): Promise<TemporaryOpenCodeServer> => {
   const password = randomBytes(32).toString("base64url")
-  const serverEnv: Record<string, string> = {
-    ...options.env,
-    OPENCODE_SERVER_PASSWORD: password,
-  }
+  const serverEnv = privateServerEnvironment(options.env, password)
   const binary = options.binary ?? "opencode"
   const port = await reserveLoopbackPort()
   const baseUrl = `http://${LOOPBACK_HOST}:${String(port)}`
@@ -329,10 +334,7 @@ export const startOwnedOpenCodeServer = async (
       error instanceof Error ? error.message : "invalid OpenCode configuration"
     return fail(message)
   })
-  const serverEnv: Record<string, string> = {
-    ...environment,
-    OPENCODE_SERVER_PASSWORD: password,
-  }
+  const serverEnv = privateServerEnvironment(environment, password)
   const binary = options.binary ?? "opencode"
   const port = await reserveLoopbackPort().catch((error: unknown) => {
     const message =

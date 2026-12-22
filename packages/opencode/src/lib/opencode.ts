@@ -6,6 +6,7 @@ import {
   AgentBackendConfigError,
   type AgentBackendError,
   AgentBackendMalformedOutputError,
+  AgentBackendNotInstalledError,
   AgentBackendTimeoutError,
   type AgentTurnResult,
   type AttachedImplementStop,
@@ -70,6 +71,7 @@ import {
   OPENCODE_CATALOG_EMPTY_MESSAGE,
   OPENCODE_CATALOG_MALFORMED_MESSAGE,
   parseOpencodeModelCatalog,
+  providerConfigActive,
 } from "./parse-model-catalog.js"
 import { parseSessionIdFromLine } from "./parse-session-id.js"
 import { runStoppablePlainPrompt } from "./plain-prompt-stop.js"
@@ -208,7 +210,11 @@ export const Opencode = {
             timeout: "1 second",
             allowNonZeroExit: true,
           }).pipe(
-            Effect.orElseSucceed(() => undefined),
+            Effect.catch((error) =>
+              error instanceof AgentBackendNotInstalledError
+                ? Effect.fail(error)
+                : Effect.void,
+            ),
             Effect.flatMap((version) => {
               if (version === undefined || version.exitCode !== 0) {
                 return Effect.void
@@ -265,107 +271,77 @@ export const Opencode = {
           yield* assertOpenCodeV2({ cwd: input.cwd, timeout })
           const env = turnEnvironment(input.cwd)
 
-          const pollCatalogOnServer = (
-            serverUrl: string,
-            serverEnv: Record<string, string>,
-            deadlineMs: number,
-          ) =>
+          // The provider plugin stays active during reloads. A fresh server
+          // makes activation a readiness signal for this inspection.
+          const parsed = yield* Effect.scoped(
             Effect.gen(function* () {
-              const args = withOpenCodeServer(
-                buildModelCatalogApiArgs({ directory: input.cwd }),
-                serverUrl,
-              )
-              for (;;) {
-                const remainingMs = Math.max(1_000, deadlineMs - Date.now())
-                const attemptTimeout = Duration.millis(
-                  Math.min(timeoutMs, remainingMs),
-                )
-                const result = yield* runCliCapture({
-                  spawner,
-                  backend: OPENCODE_BACKEND,
-                  binary,
-                  args,
-                  cwd: input.cwd,
-                  env: serverEnv,
-                  timeout: attemptTimeout,
-                })
-                const parsed = parseOpencodeModelCatalog(result.stdout)
-                if (parsed.kind !== "empty" || Date.now() >= deadlineMs) {
-                  return parsed
-                }
-                yield* Effect.sleep(Duration.millis(CATALOG_SETTLE_POLL_MS))
-              }
-            })
-
-          // Disabled Keymaxxer starts with `--standalone`, which pins the
-          // catalog to this process cwd and returns immediately on OpenCode
-          // 2.0.32. On OpenCode 2.4.x, `GET /api/model` may precede initial
-          // plugin settlement and return `data: []` before the standalone
-          // server exits; in that case, spin up a temporary private `serve`
-          // process and poll until the catalog settles. A harness-owned server
-          // is queried with `--server` and the worktree directory header, and
-          // also polls if a newly-booted location has not settled yet.
-          let parsed =
-            dedicated === undefined
-              ? parseOpencodeModelCatalog(
-                  (yield* runCliCapture({
-                    spawner,
-                    backend: OPENCODE_BACKEND,
-                    binary,
-                    args: ["api", "--standalone", "get", "/api/model"],
-                    cwd: input.cwd,
-                    env,
-                    timeout,
-                  })).stdout,
-                )
-              : yield* pollCatalogOnServer(
-                  dedicated.baseUrl,
-                  env,
-                  Date.now() + settleWindowMs,
-                )
-
-          if (dedicated === undefined && parsed.kind === "empty") {
-            const settled = yield* Effect.scoped(
-              Effect.gen(function* () {
-                const tempServer = yield* Effect.acquireRelease(
-                  Effect.tryPromise(() =>
+              const server = yield* Effect.acquireRelease(
+                Effect.tryPromise({
+                  try: () =>
                     startTemporaryOpenCodeServer({
                       binary,
                       cwd: input.cwd,
                       env,
                       readyTimeoutMs: settleWindowMs,
                     }),
+                  catch: (cause) =>
+                    new AgentBackendConfigError({
+                      message:
+                        "OpenCode catalog server did not start. Recheck Agent Backend.",
+                      cause,
+                    }),
+                }),
+                (server) => Effect.promise(() => server.dispose()),
+              )
+              const deadline = Date.now() + settleWindowMs
+              let empty = false
+              const read = (path: "/api/plugin" | "/api/model") =>
+                runCliCapture({
+                  spawner,
+                  backend: OPENCODE_BACKEND,
+                  binary,
+                  args: withOpenCodeServer(
+                    buildModelCatalogApiArgs({ directory: input.cwd, path }),
+                    server.baseUrl,
                   ),
-                  (server) =>
-                    Effect.promise(() => server.dispose()).pipe(Effect.ignore),
+                  cwd: input.cwd,
+                  env: { ...env, OPENCODE_PASSWORD: server.password },
+                  timeout: Duration.millis(Math.max(1, deadline - Date.now())),
+                }).pipe(
+                  // Expiry in a final retry must preserve an observed empty catalog.
+                  Effect.mapError((error) =>
+                    empty && error instanceof AgentBackendTimeoutError
+                      ? new AgentBackendConfigError({
+                          message: OPENCODE_CATALOG_EMPTY_MESSAGE,
+                        })
+                      : error,
+                  ),
                 )
-                return yield* pollCatalogOnServer(
-                  tempServer.baseUrl,
-                  { ...env, OPENCODE_PASSWORD: tempServer.password },
-                  Date.now() + settleWindowMs,
-                )
-              }),
-            ).pipe(
-              Effect.tapError((error) =>
-                Effect.logDebug(
-                  `Temporary OpenCode server fallback failed during inspect: ${String(error)}`,
-                ),
-              ),
-              Effect.orElseSucceed(() => undefined),
-            )
-            if (settled !== undefined) {
-              parsed = settled
-            }
-          }
 
+              // OpenCode publishes the plugin inventory after registration.
+              // Even identical nonempty model snapshots can precede this.
+              while (Date.now() < deadline) {
+                const active = providerConfigActive(
+                  (yield* read("/api/plugin")).stdout,
+                )
+                if (active) {
+                  const models = yield* read("/api/model")
+                  const catalog = parseOpencodeModelCatalog(models.stdout)
+                  if (catalog.kind !== "empty") return catalog
+                  empty = true
+                }
+                yield* Effect.sleep(Duration.millis(CATALOG_SETTLE_POLL_MS))
+              }
+              return yield* new AgentBackendConfigError({
+                message: empty
+                  ? OPENCODE_CATALOG_EMPTY_MESSAGE
+                  : "OpenCode provider configuration did not become ready. Recheck Agent Backend.",
+              })
+            }),
+          )
           if (parsed.kind === "malformed") {
             return yield* new AgentBackendConfigError({
               message: OPENCODE_CATALOG_MALFORMED_MESSAGE(parsed.reason),
-            })
-          }
-          if (parsed.kind === "empty") {
-            return yield* new AgentBackendConfigError({
-              message: OPENCODE_CATALOG_EMPTY_MESSAGE,
             })
           }
 
