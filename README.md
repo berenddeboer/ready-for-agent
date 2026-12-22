@@ -5,7 +5,7 @@ implements and reviews the changes, opens a PR, and merges it if you allow it.
 You design, you architect, you verify where needed — the harness removes
 the babysitting between issue and merged PR.
 
-How it works: label tickets with `ready-for-agent` (a Boards tag on
+To get started, label tickets with `ready-for-agent` (a Boards tag on
 Azure DevOps). Add the repo to ready-for-agent. The tickets will then
 show up, and you simply click implement to start the work. The Kanban
 board gives you a great view of work in progress, what is stalled, and
@@ -299,7 +299,8 @@ READY_FOR_AGENT_GRAPHQL_URL=http://<reachable-host>:<port>/graphql \
 ### MCP
 
 Connect your AI assistant to `http://127.0.0.1:6056/mcp` to start work,
-check progress, or retry failed tasks. [Command reference](docs/command-reference.md#pause-and-unpause-a-work-item).
+check progress, or retry failed tasks. See the [command reference](docs/command-reference.md)
+and [remote access warning](#listen-on-all-interfaces-or-a-specific-address).
 
 ### Per-repo settings
 
