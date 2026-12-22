@@ -4,34 +4,34 @@ import {
   OPENCODE_SESSION_POPUP_BLOCKED,
   connectOpenCodeWindow,
 } from "./open-opencode-session.js"
+import { cx, ui } from "./ui.js"
 
 const graphql = createHarnessGraphqlClient()
 
+/** Render in a wrapping flex footer so the full-width link sits above Connect and Close. */
 export function OpenCodeSessionActions({
   workItemId,
   sessionUrl,
-  className,
   onUnavailable,
 }: {
   readonly workItemId: string
   readonly sessionUrl: string
-  readonly className?: string
   readonly onUnavailable: (message: string) => void
 }) {
   const [pending, setPending] = useState(false)
   return (
-    <div className="flex flex-wrap gap-3">
+    <>
       <a
         href={sessionUrl}
         target="_blank"
         rel="noopener noreferrer"
-        className={className}
+        className={cx(ui.platePrimary, "w-full")}
       >
         Open in OpenCode
       </a>
       <button
         type="button"
-        className={className}
+        className={ui.plateMini}
         disabled={pending}
         onClick={() => {
           if (pending) return
@@ -89,6 +89,6 @@ export function OpenCodeSessionActions({
       >
         {pending ? "Connecting…" : "Connect to OpenCode"}
       </button>
-    </div>
+    </>
   )
 }

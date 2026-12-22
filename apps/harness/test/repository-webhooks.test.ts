@@ -113,6 +113,7 @@ test("reports unreadable or invalid default webhook configuration without exposi
   }
 })
 
+// Allow for the 10-second HTTP timeout, database restarts and retry checks.
 test("paired filters survive restart and retry only matching observations", async () => {
   const root = mkdtempSync(join(tmpdir(), "repository-webhooks-"))
   const open = () =>
@@ -380,4 +381,4 @@ test("paired filters survive restart and retry only matching observations", asyn
     await runtime.dispose()
     rmSync(root, { recursive: true, force: true })
   }
-})
+}, 15_000)
