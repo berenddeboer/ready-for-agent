@@ -192,35 +192,25 @@ describe("OpenCode session handoff against an isolated V2 server", () => {
         })
         expect(navigation.status).toBe(302)
         const location = navigation.headers.get("location")
-        let headers: HeadersInit
-        if (location === "/") {
-          // 2.4.6 redeems the code during the browser navigation.
-          const cookie = navigation.headers.get("set-cookie") ?? ""
-          expect(cookie.startsWith("opencode_session_")).toBe(true)
-          expect(cookie.toLowerCase().includes("httponly")).toBe(true)
-          headers = { cookie: cookie.split(";", 1)[0] ?? "" }
-        } else {
-          // 2.6.4 forwards the same code to OpenCode Web for JSON redemption.
-          // Compare booleans to keep pairing codes out of failure messages.
-          const code = connect.pathname.split("/").at(-1)
-          expect(location === `/#pair=${code}`).toBe(true)
-          expect(navigation.headers.has("set-cookie")).toBe(false)
-          const redeemed = await originalFetch(connect, {
-            headers: { accept: "application/json" },
-            redirect: "manual",
-          })
-          expect(redeemed.status).toBe(200)
-          const data: unknown = await redeemed.json()
-          if (
-            !data ||
-            typeof data !== "object" ||
-            !("token" in data) ||
-            typeof data.token !== "string" ||
-            !data.token
-          )
-            throw new Error("OpenCode did not return a pairing token")
-          headers = openCodeBasicAuthHeaders(data.token)
-        }
+        // Compare booleans to keep pairing codes out of failure messages.
+        const code = connect.pathname.split("/").at(-1)
+        expect(location === `/#pair=${code}`).toBe(true)
+        expect(navigation.headers.has("set-cookie")).toBe(false)
+        const redeemed = await originalFetch(connect, {
+          headers: { accept: "application/json" },
+          redirect: "manual",
+        })
+        expect(redeemed.status).toBe(200)
+        const data: unknown = await redeemed.json()
+        if (
+          !data ||
+          typeof data !== "object" ||
+          !("token" in data) ||
+          typeof data.token !== "string" ||
+          !data.token
+        )
+          throw new Error("OpenCode did not return a pairing token")
+        const headers = openCodeBasicAuthHeaders(data.token)
         const session = await originalFetch(sessionUrl, {
           headers,
           redirect: "manual",
@@ -233,9 +223,7 @@ describe("OpenCode session handoff against an isolated V2 server", () => {
         expect(sessionBody.data?.title).toBe("handoff fixture")
 
         const reused = await originalFetch(connect, {
-          headers: {
-            accept: location === "/" ? "text/html" : "application/json",
-          },
+          headers: { accept: "application/json" },
           redirect: "manual",
         })
         expect(reused.status).toBe(401)
