@@ -391,6 +391,16 @@ const reviewTurnPrompt = (
       })
       .pipe(
         Effect.tap((file) => fs.writeFileString(file, instructions)),
+        Effect.tapError((error) =>
+          Effect.logDebug(
+            "Review guidance file unavailable; sending full prompt",
+            {
+              workItemId: context.workItemId,
+              role: turn.role,
+              reason: error.message,
+            },
+          ),
+        ),
         Effect.orElseSucceed(() => null),
       )
     if (!fallback) return { prompt }

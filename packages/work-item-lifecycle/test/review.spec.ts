@@ -728,6 +728,19 @@ describe("review", () => {
               expect(guidance).toContain("Validate evidence and scope")
               expect(guidance).toContain(context.workItemId)
               expect(prompt.startsWith(guidance)).toBe(true)
+              // Compare only the contract, excluding the latest verdict
+              // quoted as context for the builder.
+              const outcomes = (text: string) =>
+                text
+                  .split("READY_FOR_AGENT_RESULT: DECISION_NEEDED")[0]
+                  ?.match(/\bREVIEW_[A-Z_]+\b/g)
+              expect(outcomes(selected)).toEqual(outcomes(guidance))
+              if (model !== context.reviewModel) {
+                expect(guidance).toContain("do not silently defer them")
+                expect(selected).toContain(
+                  "Never defer unresolved high findings",
+                )
+              }
               expect(selected).toContain("complete reconciled handoff")
               expect(selected).toContain("commit, push or PR")
               expect(selected).toContain(
