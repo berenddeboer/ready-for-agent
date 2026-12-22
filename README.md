@@ -1,12 +1,15 @@
 # Ready for Agent: Clanker Harness for 150+ PRs a week
 
-Ready for Agent turns GitHub, GitLab, Azure DevOps, or Linear issues into
-merged pull requests. You mark them `ready-for-agent` (a label on
-GitHub, GitLab, and Linear, a Boards tag on Azure DevOps). The harness hands
-each one to your preferred coding agent, which implements it, reviews
-the code, opens a PR, and merges when allowed. You design, you
-architect, you verify where needed — the harness removes the
-babysitting between issue and merged PR.
+Ready for Agent takes tickets from GitHub, GitLab, Azure DevOps, or Linear,
+implements and reviews the changes, opens a PR, and merges it if you allow it.
+You design, you architect, you verify where needed — the harness removes
+the babysitting between issue and merged PR.
+
+How it works: label tickets with `ready-for-agent` (a Boards tag on
+Azure DevOps). Add the repo to ready-for-agent. The tickets will then
+show up, and you simply click implement to start the work. The Kanban
+board gives you a great view of work in progress, what is stalled, and
+what needs attention.
 
 <img src="ready-for-agent.png" alt="Ready for Agent" width="90%" />
 
@@ -18,7 +21,6 @@ action.
 
 - [Quick start](#quick-start)
 - [Requirements](#requirements)
-- [Upgrading to 1.0](#upgrading-to-10)
 - [Features](#features)
 - [How it works](#how-it-works)
 - [Configuration](#configuration)
@@ -168,42 +170,6 @@ cloud costs — you already paid for an extensive machine — and your
 machine is already set up for your repo, so you avoid the setup
 issues that come with running compute in the cloud.
 
-## Upgrading to 2.0
-
-**Breaking change:** GraphQL no longer exposes the Work Item status
-`WAITING_FOR_WORKER_SLOT`. Remove it from queries and filters, and regenerate
-any client types from the new schema. The harness automatically schedules
-previously waiting Work Items at startup.
-
-Your saved concurrency settings carry over. Review `maxConcurrentWorkItems`
-if you used it to cap the number of open Work Items. It now limits how many
-resource-intensive tasks can run on this machine at once. For example, with
-a limit of two, two builds can run while other Work Items wait for CI.
-`maxConcurrentAgentTurns` separately limits simultaneous model turns.
-
-## Upgrading to 1.0
-
-**Breaking change: Ready for Agent 1.0 requires OpenCode 2 when using the
-OpenCode backend. OpenCode 1 no longer works.** Other coding agents remain
-supported; OpenCode is not required when you select another backend.
-
-Before upgrading from Ready for Agent 0.x:
-
-1. Follow the [OpenCode 2 installation and migration
-   instructions](https://opencode.ai/v2/) and authenticate it. Confirm that
-   `opencode --version` reports `2.x` in the environment that runs the harness
-   (including its systemd user service or scope, if used).
-2. If you configure `READY_FOR_AGENT_OPENCODE_SERVER`, upgrade that server to
-   OpenCode 2 as well. The harness uses the V2 HTTP API for session telemetry
-   and has no OpenCode 1 fallback.
-3. Upgrade Ready for Agent (`npm install -g ready-for-agent@latest`, or run
-   `npx ready-for-agent@latest`) and restart it. In Settings, use **Recheck
-   Agent Backend** and confirm your OpenCode model selection.
-
-An unsupported OpenCode version shows as **Agent Backend Unavailable**; it
-does not prevent the UI from starting. Upgrade OpenCode and recheck, or
-select another supported backend in Settings.
-
 ## Features
 
 - Four interchangeable coding agents — OpenCode, Codex, Grok Build,
@@ -225,6 +191,10 @@ select another supported backend in Settings.
   with GitHub repositories.
 - Human in the loop where you want it: you design, you architect, you
   verify.
+- [MCP](#mcp) lets your AI assistant start work, check progress, and retry
+  failed tasks.
+- [Grok Bot triggers](#grok-bot-triggers) run routines when new work arrives,
+  an item needs your attention, or a PR merges.
 
 ## How it works
 
@@ -235,7 +205,8 @@ your selected coding agent. For each issue it creates a fresh
 worktree, installs packages, and asks the headless agent to implement
 the issue, review the code, create a PR, and merge if allowed.
 
-Steps 1 to 3 are you. Steps 4 and 5 are the harness.
+We assume you follow the process below. Steps 1 to 3 are you. Steps 4
+and 5 are the harness.
 
 <img src="docs/way-of-working.png" alt="Way of Working" width="40%" />
 
@@ -273,11 +244,6 @@ verify before a commit or PR exists.
 
 ## Configuration
 
-### AWS Lambda MicroVM setup
-
-Administrators can [provision and verify the reusable worker image](docs/aws-microvm.md)
-with a dedicated AWS profile. Ordinary jobs can use a less privileged profile.
-
 ### Stop opening a browser window
 
 Disable opening a browser window with:
@@ -314,61 +280,8 @@ ready-for-agent start --host 192.168.1.10
 
 The flag wins when both `--host` and `HOST` are set.
 
-MCP clients can connect using Streamable HTTP at `http://127.0.0.1:6056/mcp`
-(use the configured host and port if different). `candidates`, `models` and
-`status` inspect the Harness. `intake`, `retry` and `set-model` change Work
-Items; bulk intake and retry require `all: true`. `cancel` takes a
-`workItemId` and performs the same deletion as the UI's **Delete** button.
-[`authorize-ci-gate-bypass`](docs/command-reference.md#authorize-ci-gate-bypass)
-takes one `workItemId` and grants bypass for the active CI Failure Incident.
-There is no authentication or confirmation: binding remotely grants reachable
-clients write access.
-
-To hold one Work Item, call [`pause`](docs/command-reference.md#pause-and-unpause-a-work-item)
-with `{"workItemId":"wi-..."}`. The current Step Run can finish. Call `unpause`
-with the same ID to allow further work, or `interrupt` to stop the running Step
-Run now. For a Needs Human decision, use
-[`resume`](docs/command-reference.md#resume-a-work-item) instead, for example
-`{"workItemId":"wi-...","answer":"Keep the current defaults."}`.
-
-### Wake a Grok Bot routine on repository events
-
-Create a [webhook trigger in Grok](https://docs.grok.com/grok-bot/routine-triggers#webhooks).
-On the harness host, save the routine URL and bearer key in
-`$XDG_CONFIG_HOME/ready-for-agent/webhooks.json` if `XDG_CONFIG_HOME` is an
-absolute path, or `~/.config/ready-for-agent/webhooks.json` in the harness user's
-home otherwise. Keep the file outside the repository and readable only by the
-harness user. For example:
-
-```json
-{"grok-work":{"url":"https://example.org/replace-with-routine-url","bearerKey":"<routine-bearer-key>"}}
-```
-
-To use a different file, set `READY_FOR_AGENT_WEBHOOKS_FILE` to its path in the
-harness environment. The harness reads the selected file at startup; restart it
-after making changes. If the default file is absent, the harness starts with no
-webhook destinations.
-
-One destination can serve multiple repositories. Over the existing MCP
-connection, ask the Bot to call `subscribe`:
-
-```json
-{"repository":"github.com://acme/widgets","destination":"grok-work","events":["work_available","attention_needed","pr_merged"]}
-```
-
-`list-subscriptions` lists destination names and the ID for each repository/event
-filter. Re-registering preserves those IDs. `cancel-subscription` takes `repository`
-and `subscriptionId`; it discards pending deliveries for that filter (a POST
-already in flight may arrive).
-
-Only future observations are sent. Forge changes arrive **after the harness
-observes them**, e.g. during repository refresh. A `work_available` POST batches
-new Intake Candidates with `IMPLEMENT_NOW` or `QUEUE`; `attention_needed` includes
-the Work Item and reason; `pr_merged` identifies the Work Item and confirmed PR.
-The outbound HTTPS POST carries the routine's bearer authorization and JSON
-`id`, `type`, and `repositoryId`. Use `candidates` or `status` over MCP for details.
-Transient failures are retried with backoff across restarts; deduplicate on `id`.
-A 2xx response acknowledges receipt, not completion of the Bot's work.
+**Warning:** Anyone who can reach the harness can change or delete work
+without signing in.
 
 When adding a repo via the CLI against a non-default port or host (Harness must
 already be running):
@@ -382,6 +295,11 @@ READY_FOR_AGENT_GRAPHQL_URL=http://<reachable-host>:<port>/graphql \
   ready-for-agent add /path/to/local/repo
 ```
 
+### MCP
+
+Connect your AI assistant to `http://127.0.0.1:6056/mcp` to start work,
+check progress, or retry failed tasks.
+
 ### Per-repo settings
 
 Each repo can override the harness-wide coding agent and build/review
@@ -390,6 +308,15 @@ you to configure more expensive models for more complex code, and
 cheaper models for others. New Repositories default to Off. For a
 no-CI Azure DevOps repo, Always is the unattended merge setting — see
 [Azure DevOps](#azure-devops).
+
+### Grok Bot triggers
+
+Ready for Agent supports [Grok Bot triggers](https://docs.grok.com/grok-bot/routine-triggers#webhooks).
+Ask Grok Bot to help you set them up for new work, items that need your
+attention, or merged pull requests.
+
+To use a custom webhook configuration file, set `READY_FOR_AGENT_WEBHOOKS_FILE`
+to its path and restart the harness.
 
 ### KeyMaxxer
 
@@ -535,7 +462,7 @@ unaffected (`bun run ready-for-agent`).
 ### The coding agent shows as Unavailable
 
 Its executable is missing from PATH, it is not authenticated, or its version
-is unsupported. OpenCode must be version 2; see [Upgrading to 1.0](#upgrading-to-10).
+is unsupported. OpenCode must be version 2; see [Requirements](#requirements).
 Fix that and use Recheck in Settings, or pick another backend there.
 
 ### Startup fails with "Cannot establish a trusted TLS connection"
