@@ -1,0 +1,56 @@
+Description: Ready for Agent Lambda MicroVM worker image
+Parameters:
+  Architecture:
+    Type: String
+    AllowedValues: [ARM_64, X86_64]
+  MemoryMiB:
+    Type: Number
+    AllowedValues: [512, 1024, 2048, 4096, 8192]
+  BaseImageArn:
+    Type: String
+  BaseImageVersion:
+    Type: String
+  BuildRoleArn:
+    Type: String
+  ArtifactUri:
+    Type: String
+  LogGroup:
+    Type: String
+
+Resources:
+  WorkerImage:
+    Type: AWS::Lambda::MicrovmImage
+    Properties:
+      Name: !Ref AWS::StackName
+      Description: Unpaired Ready for Agent Machine worker
+      BaseImageArn: !Ref BaseImageArn
+      BaseImageVersion: !Ref BaseImageVersion
+      BuildRoleArn: !Ref BuildRoleArn
+      CodeArtifact:
+        Uri: !Ref ArtifactUri
+      CpuConfigurations:
+        - Architecture: !Ref Architecture
+      Resources:
+        - MinimumMemoryInMiB: !Ref MemoryMiB
+      EgressNetworkConnectors:
+        - !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:aws:network-connector:aws-network-connector:INTERNET_EGRESS"
+      Logging:
+        CloudWatch:
+          LogGroup: !Ref LogGroup
+      AdditionalOsCapabilities: []
+      EnvironmentVariables: []
+      Hooks:
+        MicrovmImageHooks:
+          Ready: DISABLED
+          Validate: DISABLED
+        MicrovmHooks:
+          Run: DISABLED
+          Resume: DISABLED
+          Suspend: DISABLED
+          Terminate: DISABLED
+
+Outputs:
+  ImageArn:
+    Value: !Ref WorkerImage
+  ImageVersion:
+    Value: !GetAtt WorkerImage.LatestActiveImageVersion

@@ -1,0 +1,196 @@
+# Provision a Lambda MicroVM worker image
+
+Use a trusted [prepared checkout](../CONTRIBUTING.md#install-with-mise), the
+pinned Bun version and AWS CLI v2 with `lambda-microvms` and JSON error support
+(tested with 2.44.5). Authenticate an administrative profile. This proof of
+concept assumes one operator running setup sequentially. Manage the images
+through their CloudFormation stacks; concurrent runs and manual image changes
+in AWS are unsupported.
+
+```sh
+bun scripts/provision-aws.ts --profile build-admin --account 123456789012 \
+  --region ap-southeast-2 --architecture ARM_64 --memory-mib 4096
+```
+
+Replace the profile and account. Quote names with spaces, for example
+`--profile 'build admin'`. For names starting with a hyphen, use an equals
+sign, for example `--profile=-build-admin`. Setup verifies the account with
+STS before writing.
+Sydney, ARM64 and 4096 MiB (2 baseline vCPU) are the defaults.
+`X86_64` and 512, 1024, 2048 or 8192 MiB are also supported where available.
+
+1. Deploy the shared regional [support stack](../scripts/microvm/build.yaml),
+   `ready-for-agent-microvm-build`. It owns a private S3 bucket, a build role
+   and the `/ready-for-agent/microvm-build` CloudWatch log group.
+2. Select the latest available compatible `al2023-1` base and upload the ZIP
+   under `worker/<sha256>.zip`. It contains only the Dockerfile, bundled
+   Machine worker and its WebAssembly dependency.
+3. Deploy the [image stack](../scripts/microvm/image.yaml) for the selected
+   architecture and memory size, for example `ready-for-agent-arm-64-4096`.
+   CloudFormation manages the [MicroVM image](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-lambda-microvmimage.html),
+   waits for deployment and handles rollback. All image and runtime lifecycle
+   hooks are disabled. The worker remains unpaired; keep the checkout,
+   credentials and pairing material out of setup.
+
+Repeat the command to apply a new worker package or managed base version.
+Identical packages use the same S3 key. An empty change set succeeds without
+rebuilding the image. Keep the stacks' `ManagedBy` tags intact.
+
+Progress goes to stderr. Save the JSON from stdout. Use the MicroVM image
+ARN (`imageArn`) and its active version (`imageVersion`) together to select
+the image. `stackId` identifies the support stack and `imageStackId`
+identifies the image stack. The output also records the target, size, base,
+artifact, bucket, build role and log group. Setup does not launch a MicroVM
+or change Harness settings.
+
+## Access
+
+Use separate AWS profiles for setup and routine operation.
+
+- **Administrator:** allow `cloudformation:DescribeStacks`,
+  `cloudformation:GetTemplateSummary`, `cloudformation:CreateChangeSet`,
+  `cloudformation:ListChangeSets`, `cloudformation:DescribeChangeSet` and
+  `cloudformation:ExecuteChangeSet` for the stacks and their change sets.
+  Both deployments pass the `ManagedBy` tag to
+  [CreateChangeSet](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awscloudformation.html#list_cloudformation-operation-CreateChangeSet).
+  Grant `cloudformation:TagResource` and `cloudformation:UntagResource`
+  on the stacks and their change sets.
+  For troubleshooting, allow `cloudformation:DescribeEvents` on change sets
+  and `cloudformation:DescribeStackEvents` on stacks. The CLI uses
+  `CAPABILITY_IAM` for the support stack. Allow creation,
+  inspection, tagging, updates and rollback of its bucket and public access
+  block, log group, IAM role and inline policy. Allow `s3:PutObject` under
+  the bucket's `worker/` prefix and `iam:PassRole` for the build role to
+  `lambda.amazonaws.com`. Grant `logs:FilterLogEvents` on the build log group.
+- **Image deployment:** the administrative profile needs
+  `lambda:ListManagedMicrovmImageVersions` for the managed base. Grant
+  [`lambda:CreateMicrovmImage`](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awslambda.html#list_lambda-action-CreateMicrovmImage)
+  in a separate administrator-only statement with `"Resource": "*"` because
+  AWS does not support scoping this action to an image ARN.
+  For the target image, allow `lambda:UpdateMicrovmImage`,
+  `lambda:GetMicrovmImage`, `lambda:GetMicrovmImageVersion`,
+  `lambda:DeleteMicrovmImageVersion`, `lambda:DeleteMicrovmImage`,
+  `lambda:TagResource`, `lambda:UntagResource` and `lambda:ListTags`.
+  CloudFormation needs deletion permissions for rollback as well as cleanup.
+- **Build role:** Lambda assumes this role to read the worker ZIP and write
+  build logs. The support template limits access to those resources.
+- **Routine operator:** grant `lambda:GetMicrovmImage`,
+  `lambda:GetMicrovmImageVersion`, `lambda:RunMicrovm`, `lambda:GetMicrovm`,
+  `lambda:CreateMicrovmAuthToken`, `lambda:SuspendMicrovm`,
+  `lambda:ResumeMicrovm` and `lambda:TerminateMicrovm` for the selected
+  image. No CloudFormation, S3, IAM, image write or role passing access is
+  needed. Omit the execution role when launching.
+
+Both profiles need `lambda:PassNetworkConnector` for the managed internet
+egress connector. [AWS lists no resource type for this action](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awslambda.html#list_lambda-action-PassNetworkConnector),
+so grant it in a separate statement with `"Resource": "*"`.
+
+## Verify, retry or clean up
+
+To check the ZIP locally without AWS, use Docker with internet access and
+support for the target platform. The Dockerfile checks Git, the shell, mise,
+Bun and the worker's rejection of missing pairing input.
+
+```sh
+bun scripts/provision-aws.ts --verify-local
+bun scripts/provision-aws.ts --verify-local --architecture X86_64
+```
+
+### Diagnose a failed deployment
+
+For an access denial, check the administrative profile's session and any IAM
+action named in the error. If AWS rejects `CreateChangeSet` before creating
+a change set, there are no CloudFormation events for that attempt. Check the
+change-set and tagging permissions above, then retry setup.
+
+Use the profile, region and **last stack name** printed by setup. For example:
+
+```sh
+stack=ready-for-agent-arm-64-4096
+aws --profile build-admin --region ap-southeast-2 cloudformation \
+  describe-stacks --stack-name "$stack" --query 'Stacks[0].[StackId,CreationTime,StackStatus,Tags]'
+aws --profile build-admin --region ap-southeast-2 cloudformation \
+  list-change-sets --stack-name "$stack" \
+  --query 'Summaries[].[CreationTime,Status,ChangeSetId,StatusReason]'
+```
+
+[Pre-deployment validation](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/validate-stack-deployments.html)
+can fail before any resource events or build logs exist. Match the change set
+to the failed attempt by time and status. Copy its `ChangeSetId` ARN below
+to see the reason and the failing resource or property:
+
+```sh
+change_set='REPLACE_WITH_CHANGE_SET_ARN'
+aws --profile build-admin --region ap-southeast-2 cloudformation \
+  describe-change-set --change-set-name "$change_set" \
+  --query '[StackId,Tags,Status,StatusReason]'
+aws --profile build-admin --region ap-southeast-2 cloudformation \
+  describe-events --change-set-name "$change_set" \
+  --query 'OperationEvents[].[LogicalResourceId,ValidationPath,ValidationStatusReason]'
+```
+
+If execution started, check the first resource failure and, for an image
+build, the build role's trust, ZIP access and outbound downloads:
+
+```sh
+aws --profile build-admin --region ap-southeast-2 cloudformation \
+  describe-stack-events --stack-name "$stack"
+aws --profile build-admin --region ap-southeast-2 logs \
+  filter-log-events --log-group-name /ready-for-agent/microvm-build
+```
+
+### Retry safely
+
+Correct the cause and let CloudFormation finish or roll back. Keep the shared
+support resources and artifacts when retrying an image build.
+
+- `REVIEW_IN_PROGRESS`: the first deployment left a placeholder. Retry setup.
+  If the stack is untagged, setup checks that at least one change set exists
+  and every change set matches the stack ID and has
+  `ManagedBy=ready-for-agent-microvm`. If setup cannot confirm ownership,
+  inspect the stack and change sets above. Only remove an abandoned placeholder
+  after confirming the account, region, stack ID and creation time match your
+  failed setup and no unrelated change sets would be lost. If in doubt, leave
+  it intact and check with the account administrator.
+- `ROLLBACK_COMPLETE`: initial creation failed. Delete only the failed setup
+  stack and wait for deletion before retrying.
+- `UPDATE_ROLLBACK_FAILED`: keep the stack. Check the stack events and fix
+  the resource or permission that blocked rollback. An administrator with
+  `cloudformation:ContinueUpdateRollback` on the affected stack can then
+  [continue the rollback](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-continueupdaterollback.html).
+  Use the verified stack ARN and repeat the status check until it reaches
+  `UPDATE_ROLLBACK_COMPLETE`. If rollback fails again, check the new events.
+
+  ```sh
+  stack_id='REPLACE_WITH_VERIFIED_STACK_ARN'
+  aws --profile build-admin --region ap-southeast-2 cloudformation \
+    continue-update-rollback --stack-name "$stack_id"
+  aws --profile build-admin --region ap-southeast-2 cloudformation \
+    describe-stacks --stack-name "$stack_id" --query 'Stacks[0].StackStatus'
+  ```
+
+- `UPDATE_ROLLBACK_COMPLETE`: rerun setup with the existing stack.
+
+For an abandoned placeholder or failed initial creation, use the verified
+`StackId` ARN with the deletion commands below. Setup never deletes stacks
+on its own.
+
+### Remove resources
+
+Stored artifacts, snapshots and logs can incur charges. For removal, use
+an administrator with `cloudformation:DeleteStack` and permission to remove
+the managed resources. Confirm no jobs depend on the selected image. Delete
+its **image stack** by ARN and wait for deletion:
+
+```sh
+stack_id='REPLACE_WITH_VERIFIED_STACK_ARN'
+aws --profile build-admin --region ap-southeast-2 cloudformation \
+  delete-stack --stack-name "$stack_id"
+aws --profile build-admin --region ap-southeast-2 cloudformation \
+  wait stack-delete-complete --stack-name "$stack_id"
+```
+
+Only after deleting **all** image stacks in that region, empty the reported
+artifact bucket (`s3:ListBucket` and `s3:DeleteObject`), then delete
+`ready-for-agent-microvm-build` using the same stack commands. This removes
+the shared bucket, role and logs. Check stack events if deletion fails.
