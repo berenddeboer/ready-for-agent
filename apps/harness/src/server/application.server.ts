@@ -55,7 +55,7 @@ import {
 import { SqliteQueueServiceLive } from "@ready-for-agent/sqlite-queue-service"
 import {
   type CheckoutExecutionShape,
-  SharedAgentTurnAdmissionLive,
+  SharedCapacityGateLive,
   makeLifecycleStepsLive,
   makeWorkItemLifecycleLive,
 } from "@ready-for-agent/work-item-lifecycle"
@@ -437,7 +437,7 @@ export const createApplication = async (
   ).pipe(Layer.provide(databaseLayer))
 
   // One admission gate for lifecycle turns, including CI Repair Work Items.
-  const admissionLayer = SharedAgentTurnAdmissionLive.pipe(
+  const admissionLayer = SharedCapacityGateLive.pipe(
     Layer.provideMerge(databaseLayer),
   )
   const lifecycleLayer = makeWorkItemLifecycleLive({

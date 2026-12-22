@@ -1857,7 +1857,7 @@ function SettingsChrome() {
                   </div>
 
                   <label className={ui.dialogField}>
-                    Max concurrent Agent Turns
+                    Model concurrency
                     <input
                       className={ui.dialogInput}
                       name="maxConcurrentAgentTurns"
@@ -1871,14 +1871,14 @@ function SettingsChrome() {
                       }
                     />
                     <span className={ui.dialogFieldHint}>
-                      Caps how many Agent Turn CLI processes run at once
-                      (default 2). Agent-free steps and model listing are not
-                      counted.
+                      Maximum simultaneous agent interactions across local and
+                      remote workers. Lower this if you&apos;re hitting model
+                      provider rate limits.
                     </span>
                   </label>
 
                   <label className={ui.dialogField}>
-                    Max concurrent Work Items
+                    Local machine concurrency
                     <input
                       className={ui.dialogInput}
                       name="maxConcurrentWorkItems"
@@ -1892,9 +1892,9 @@ function SettingsChrome() {
                       }
                     />
                     <span className={ui.dialogFieldHint}>
-                      Caps how many Work Items may be Admitted at once (Worker
-                      Slots, default 5). Extra Implement requests wait for a
-                      free slot.
+                      Maximum simultaneous resource-intensive workloads on this
+                      machine, including coding, building and testing. Lower
+                      this to reduce CPU, memory and disk pressure.
                     </span>
                   </label>
                 </section>

@@ -49,9 +49,11 @@ import {
   stubLinearServiceLayer,
 } from "../src/index.js"
 import {
-  type AgentTurnAdmission,
+  type CapacityGate,
+  SharedCapacityGate,
   limitAgentTurns,
-} from "../src/lib/agent-turn-limiter.js"
+  makeCapacityGate,
+} from "../src/lib/capacity-gate.js"
 import { loadCiRepairRetryRequest } from "../src/lib/ci-repair-retry.js"
 import { digest } from "../src/lib/implement-recovery.js"
 import {
@@ -176,19 +178,18 @@ const run = <A, E>(
 
 const implementWithAdmission = (
   context: LifecycleStepContext,
-  admission?: AgentTurnAdmission,
+  gate?: CapacityGate,
 ) =>
   Effect.gen(function* () {
-    const backend = yield* limitAgentTurns(
+    const backend = limitAgentTurns(
       yield* AgentBackend,
-      yield* DbService,
-      yield* SqlClient.SqlClient,
-      admission,
+      gate ??
+        (yield* makeCapacityGate(yield* DbService, yield* SqlClient.SqlClient)),
     )
     return yield* implement(context).pipe(
       Effect.provideService(AgentBackend, backend),
     )
-  })
+  }).pipe(Effect.scoped)
 
 const seedWorkItem = (workItemId: string, repositoryId: string) =>
   Effect.gen(function* () {
@@ -429,7 +430,7 @@ describe("implement", () => {
           const queued = yield* Deferred.make<void>()
           const admit = yield* Deferred.make<void>()
           const build = yield* implementWithAdmission(context, {
-            withPermit: (_repositoryId, turn) =>
+            withCapacity: (_demand, turn) =>
               Deferred.succeed(queued, undefined).pipe(
                 Effect.andThen(Deferred.await(admit)),
                 Effect.andThen(turn),
@@ -855,6 +856,40 @@ describe("implement", () => {
         expect(prompts).toHaveLength(1)
         expect(prompts[0]).toContain("only the missing operator question")
         expect(prompts[0]).not.toContain("Inspect the failing runs")
+      }))
+
+    it("keeps the one clarification while it waits for capacity", () =>
+      withTemp(async (cwd) => {
+        const saved: unknown[] = []
+        const exit = await run(
+          Effect.gen(function* () {
+            const context = yield* seedCiRepairReplay(cwd)
+            return yield* implement({
+              ...context,
+              sessionId: ciRepairReplaySessionId,
+              recoveredImplementReply: {
+                sessionId: ciRepairReplaySessionId,
+                assistantText: marker,
+              },
+              checkpointImplementReply: (_sessionId, reply) =>
+                Effect.sync(() => {
+                  saved.push(reply)
+                }),
+            }).pipe(
+              // A first wait ends the attempt before any capacity is granted.
+              Effect.provideService(SharedCapacityGate, {
+                withCapacity: () => Effect.interrupt,
+              }),
+              Effect.exit,
+            )
+          }),
+          stubOpencode({
+            startTurn: () => Effect.die("must not start a new session"),
+            continueTurn: () => Effect.interrupt,
+          }),
+        )
+        expect(Exit.isFailure(exit)).toBe(true)
+        expect(saved).toEqual([])
       }))
 
     it.each([

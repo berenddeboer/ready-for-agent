@@ -295,10 +295,6 @@ describe("Provider Recovery Cooldown", () => {
         expect(admitted).toEqual({ _tag: "woke" })
         expect(yield* queuedSteps(seeded.sql, seeded.second.workItemId)).toBe(1)
         expect(yield* queuedSteps(seeded.sql, seeded.first.workItemId)).toBe(0)
-        const firstAfter = yield* seeded.lifecycle.getWorkItem(
-          seeded.first.workItemId,
-        )
-        expect(firstAfter.holdsWorkerSlot).toBe(false)
       }),
     )
   })
@@ -337,10 +333,6 @@ describe("Provider Recovery Cooldown", () => {
           }),
         ).toEqual({ _tag: "deferred" })
         expect(yield* queuedSteps(seeded.sql, seeded.second.workItemId)).toBe(0)
-        expect(
-          (yield* seeded.lifecycle.getWorkItem(seeded.second.workItemId))
-            .holdsWorkerSlot,
-        ).toBe(false)
 
         const results = yield* Effect.all(
           [
@@ -634,65 +626,6 @@ describe("Provider Recovery Cooldown", () => {
     )
   })
 
-  it("does not give a cooling follower a worker slot ahead of ordinary waiters", async () => {
-    await run(
-      successfulSteps(() => capacityError()),
-      Effect.gen(function* () {
-        const seeded = yield* seedPair
-        yield* seeded.db.updateConfig({
-          selectedAgentBackend: "codex",
-          defaultModel: "gpt-5.5",
-          defaultThinkingLevel: "low",
-          reviewModel: null,
-          reviewThinkingLevel: null,
-          maxConcurrentAgentTurns: 2,
-          maxConcurrentWorkItems: 1,
-        })
-        yield* seeded.lifecycle.runStep(seeded.first.implementRunId)
-        yield* seeded.lifecycle.runStep(seeded.second.implementRunId)
-        const holder = yield* seeded.lifecycle.getWorkItem(
-          seeded.first.workItemId,
-        )
-        expect(holder.holdsWorkerSlot).toBe(false)
-        yield* seeded.sql.unsafe(
-          `UPDATE work_item SET holds_worker_slot = 1, waiting_since = NULL WHERE id = ?`,
-          [seeded.first.workItemId],
-        )
-        const follower = (yield* loadEpisodes(seeded.sql)).find(
-          (row) => row.work_item_id === seeded.second.workItemId,
-        )
-        yield* TestClock.adjust((follower?.next_attempt_at ?? 0) - 1_000_000)
-        const probe = (yield* loadEpisodes(seeded.sql)).find(
-          (row) => row.work_item_id === seeded.first.workItemId,
-        )
-        expect(
-          yield* seeded.lifecycle.wakeProviderRecovery({
-            workItemId: seeded.first.workItemId,
-            generation: probe?.generation ?? 0,
-            nextAttemptAt: probe?.next_attempt_at ?? 0,
-          }),
-        ).toEqual({ _tag: "woke" })
-        const waitingProbe = yield* seeded.lifecycle.getWorkItem(
-          seeded.first.workItemId,
-        )
-        expect(waitingProbe.holdsWorkerSlot).toBe(true)
-        expect(
-          yield* seeded.lifecycle.wakeProviderRecovery({
-            workItemId: seeded.second.workItemId,
-            generation: follower?.generation ?? 0,
-            nextAttemptAt: follower?.next_attempt_at ?? 0,
-          }),
-        ).toEqual({ _tag: "deferred" })
-        const stillWaiting = yield* seeded.lifecycle.getWorkItem(
-          seeded.second.workItemId,
-        )
-        expect(stillWaiting.holdsWorkerSlot).toBe(false)
-        expect(stillWaiting.waitingSince).toBeNull()
-        expect(yield* queuedSteps(seeded.sql, seeded.second.workItemId)).toBe(0)
-      }),
-    )
-  })
-
   it("does not start a second turn when a CI hold on the probe lifts", async () => {
     await run(
       successfulSteps(() => capacityError()),
@@ -722,7 +655,6 @@ describe("Provider Recovery Cooldown", () => {
           seeded.first.workItemId,
         )
         expect(held.waitingForCiRepair).toBe(true)
-        expect(held.holdsWorkerSlot).toBe(false)
         expect(yield* queuedSteps(seeded.sql, seeded.first.workItemId)).toBe(0)
         const parked = (yield* loadEpisodes(seeded.sql)).find(
           (row) => row.work_item_id === seeded.first.workItemId,

@@ -280,7 +280,7 @@ rfa:RepositoryCiGate
 rfa:CiGateBypass
   a owl:Class, skos:Concept, rfa:ContextTerm ;
   skos:prefLabel "CI Gate Bypass"@en ;
-  skos:definition "A Work Item explicitly authorized to cross a Closed Repository CI Gate for one CI Failure Incident, either when implementation starts or through a later audited operator action. The authorization expires when that incident ends and gives no reserved capacity or preemption: ordinary Worker Slot admission, the Work Item's own PR Status Checks, Merge Policy, conflict handling, and Forge requirements still apply."@en ;
+  skos:definition "A Work Item explicitly authorized to cross a Closed Repository CI Gate for one CI Failure Incident, either when implementation starts or through a later audited operator action. The authorization expires when that incident ends and gives no reserved capacity or preemption: ordinary capacity scheduling, the Work Item's own PR Status Checks, Merge Policy, conflict handling, and Forge requirements still apply."@en ;
   skos:hiddenLabel "Skip CI"@en, "force merge"@en, "Repository bypass setting"@en, "CI Repair"@en .
 
 [
@@ -318,7 +318,7 @@ rfa:CiGateBypass
 rfa:CiRepairWorkItem
   a owl:Class, skos:Concept, rfa:ContextTerm ;
   skos:prefLabel "CI Repair Work Item"@en ;
-  skos:definition "A one-off Work Item whose input is the Repository CI Gate's observation instead of an Issue, asking the build agent to inspect default-branch CI runs that failed since the CI Repair Baseline and fix their causes. It is created by Start CI Repair or, when automatic CI repair is on, by any gate observation (including the first after startup, whether or not the Repository is Paused) that sees a selected CI Gate Definition failure newer than the CI Repair Baseline; on GitHub the first failed job of a still-running run counts. At most one per Repository may be unfinished, including Needs Human or Paused. It runs the standard lifecycle under the Repository Merge Policy, crosses a Closed Repository CI Gate without CI Gate Bypass, goes to the front of the Worker Slot queue without preemption, skips Close Issue, and keeps its completion summary on the Work Item. During Implement on GitHub the agent may request one bounded harness-mediated retry of failed jobs from an observed failing run. The same repair receives the replacement result before it can conclude; a green result can lead to a No-Change Outcome and a red result provides fresh diagnostics. The authorization does not extend to manually replaying migrations against shared databases. Unrelated failures observed while it is unfinished are not passed to it."@en ;
+  skos:definition "A one-off Work Item whose input is the Repository CI Gate's observation instead of an Issue, asking the build agent to inspect default-branch CI runs that failed since the CI Repair Baseline and fix their causes. It is created by Start CI Repair or, when automatic CI repair is on, by any gate observation (including the first after startup, whether or not the Repository is Paused) that sees a selected CI Gate Definition failure newer than the CI Repair Baseline; on GitHub the first failed job of a still-running run counts. At most one per Repository may be unfinished, including Needs Human or Paused. It runs the standard lifecycle under the Repository Merge Policy, crosses a Closed Repository CI Gate without CI Gate Bypass, is granted capacity before ordinary work without preemption, skips Close Issue, and keeps its completion summary on the Work Item. During Implement on GitHub the agent may request one bounded harness-mediated retry of failed jobs from an observed failing run. The same repair receives the replacement result before it can conclude; a green result can lead to a No-Change Outcome and a red result provides fresh diagnostics. The authorization does not extend to manually replaying migrations against shared databases. Unrelated failures observed while it is unfinished are not passed to it."@en ;
   skos:hiddenLabel "repair agent"@en, "repair attempt"@en, "CI repair ticket"@en .
 
 [
@@ -436,7 +436,7 @@ rfa:CiFailureIncident
 rfa:WaitingForCiRepair
   a owl:Class, skos:Concept, rfa:ContextTerm ;
   skos:prefLabel "Waiting for CI Repair"@en ;
-  skos:definition "A durable hold on an ordinary remote Work Item while its Repository CI Gate is Closed. New remote work waits before admission, already-admitted remote work reaches and retains its merge decision before waiting, and held work occupies no Worker Slot; a CI Repair Work Item or a Work Item with CI Gate Bypass is not held; Implement Locally may finish its local path but cannot continue remotely across the gate."@en ;
+  skos:definition "A durable hold on an ordinary remote Work Item while its Repository CI Gate is Closed. New remote work waits before its first Step Run, started remote work reaches and retains its merge decision before waiting, and held work takes no capacity; a CI Repair Work Item or a Work Item with CI Gate Bypass is not held; Implement Locally may finish its local path but cannot continue remotely across the gate."@en ;
   skos:hiddenLabel "Needs Human"@en, "failed Work Item"@en, "CI repair state"@en .
 
 [
@@ -466,7 +466,7 @@ rfa:WaitingForCiRepair
 rfa:HarnessConfig
   a owl:Class, skos:Concept, rfa:ContextTerm ;
   skos:prefLabel "Harness Config"@en ;
-  skos:definition "Harness-wide operator preferences stored as a single config row: the default Agent Backend (OpenCode by default), backend-scoped optional default build Agent Model and Thinking Level, backend-scoped optional review Agent Model and Thinking Level (no review model means the build selection), and concurrency limits (default two concurrent Agent Turns and five concurrent Work Items). The Agent Turn cap is admitted repository-aware and fair by default: when it frees up and more than one Repository has pending demand, whichever contending Repository was least recently granted one is admitted next; a Repository with no pending demand does not affect that ordering, and a single Repository (or no contention) is admitted immediately as before. A Repository's optional guaranteed-minimum Agent Turns floor (Repository settings) is a priority claim ahead of this fair-share rotation while that Repository has an unmet guarantee and pending demand. The Work Item cap remains a separate, unaffected harness-wide FIFO admission. The default Agent Backend applies to Repositories without an override. Changing the default is rejected while an unfinished Work Item on an inheriting Repository depends on that effective backend; an unfinished Work Item with an Explicit Work Item Execution Profile does not block the change. When allowed, the change hot-activates on Save (no Harness restart), remembers each backend's model selections separately, and may leave that backend's build model null (unconfigured) like first-run. On a fresh empty database the build model starts null; there is no product-seeded free model. First-run UI opens Settings and shows a banner until the default backend has a build model; Repositories with a fully configured override are not blocked by an unconfigured default. Ordinary Work Item creation fails with a structured error when the Repository's effective Agent Backend is Unavailable or no build Agent Model can be resolved for that backend from Repository settings or Harness Config (`Select a default build model first`). Lowering `maxConcurrentAgentTurns` below the current sum of every Repository's guaranteed-minimum Agent Turns floor (Repository settings) is rejected with the same structured error used when a Repository settings write would raise that sum past the cap."@en ;
+  skos:definition "Harness-wide operator preferences stored as a single config row: the default Agent Backend (OpenCode by default), backend-scoped optional default build Agent Model and Thinking Level, backend-scoped optional review Agent Model and Thinking Level (no review model means the build selection), and the two independent concurrency limits, Model Concurrency (default two) and Local Machine Concurrency (default five). Waiting for Capacity defines how waiting work is ordered. The default Agent Backend applies to Repositories without an override. Changing the default is rejected while an unfinished Work Item on an inheriting Repository depends on that effective backend; an unfinished Work Item with an Explicit Work Item Execution Profile does not block the change. When allowed, the change hot-activates on Save (no Harness restart), remembers each backend's model selections separately, and may leave that backend's build model null (unconfigured) like first-run. On a fresh empty database the build model starts null; there is no product-seeded free model. First-run UI opens Settings and shows a banner until the default backend has a build model; Repositories with a fully configured override are not blocked by an unconfigured default. Ordinary Work Item creation fails with a structured error when the Repository's effective Agent Backend is Unavailable or no build Agent Model can be resolved for that backend from Repository settings or Harness Config (`Select a default build model first`). Lowering `maxConcurrentAgentTurns` below the current sum of every Repository's guaranteed-minimum Agent Turns floor (Repository settings) is rejected with the same structured error used when a Repository settings write would raise that sum past the cap."@en ;
   skos:hiddenLabel "Default model seed"@en, "product default model"@en .
 
 [
@@ -1399,7 +1399,7 @@ rfa:SessionTelemetry
 rfa:AgentTurn
   a owl:Class, skos:Concept, rfa:ContextTerm ;
   skos:prefLabel "Agent Turn"@en ;
-  skos:definition "One fully unattended invocation of an Agent Backend within a Session using an explicit Agent Model and optional Thinking Level. An Agent Backend must support both the first turn and later turns that continue the same Session; file, shell, and tool permissions cannot wait for operator approval during the turn. Concurrent Agent Turns are capped harness-wide by Harness Config's `maxConcurrentAgentTurns` and admitted per-Repository and fairly: when a permit frees and more than one Repository has pending demand, the Repository least recently granted one is admitted next, so no Repository indefinitely starves another by having steadier or heavier demand; a Repository with no pending demand does not affect ordering for the Repositories that do. A Repository's optional guaranteed-minimum concurrent Agent Turns floor (Repository settings' `guaranteedMinConcurrentAgentTurns`) is a priority claim, not reserved idle capacity: while that Repository has pending demand and fewer in-flight Agent Turns than its floor, it is admitted ahead of ordinary fair-share rotation; with no pending demand its unmet floor never withholds capacity from other Repositories, and it reclaims the floor the moment it has demand again. A single configured Repository, or multiple Repositories with no contention, is unaffected by either mechanism."@en ;
+  skos:definition "One fully unattended invocation of an Agent Backend within a Session using an explicit Agent Model and optional Thinking Level. An Agent Backend must support both the first turn and later turns that continue the same Session; file, shell, and tool permissions cannot wait for operator approval during the turn. Every Agent Turn counts towards Model Concurrency while it runs, and one that can edit code or run builds or tests on the Harness machine also counts towards Local Machine Concurrency. A Repository's optional guaranteed-minimum concurrent Agent Turns floor (Repository settings' `guaranteedMinConcurrentAgentTurns`) is a priority claim within the same scheduling stage, not reserved idle capacity: with no pending demand it withholds nothing from other Repositories."@en ;
   skos:hiddenLabel "Agent run"@en, "prompt run"@en, "OpenCode process"@en, "ACP request"@en .
 
 [
@@ -1812,7 +1812,7 @@ rfa:ParentIssue
 rfa:ImplementAllWithAutoMerge
   a owl:Class, skos:Concept, rfa:ContextTerm ;
   skos:prefLabel "Implement All with Auto-merge"@en ;
-  skos:definition "An atomic explicit operator request on a Parent Issue covering the open Child Issues present when the request is accepted. Children added later are not part of that request. It creates a separate Work Item for each covered child without unfinished work and pins every covered unfinished Work Item's Work Item Merge Policy to `always`; if any child cannot be enrolled, none are created or changed. An unblocked child starts through the ordinary remote implementation and Worker Slot admission path, while a blocked child waits for its blockers through Queue. Siblings may run concurrently; hierarchy and child order add no dependency, and one child's later failure or Needs Human outcome does not stop its siblings. The Parent Issue itself does not become a Work Item, and the request never closes or updates it. The request does not overturn a Work Item already stopped at a merge-related Needs Human handoff."@en ;
+  skos:definition "An atomic explicit operator request on a Parent Issue covering the open Child Issues present when the request is accepted. Children added later are not part of that request. It creates a separate Work Item for each covered child without unfinished work and pins every covered unfinished Work Item's Work Item Merge Policy to `always`; if any child cannot be enrolled, none are created or changed. An unblocked child starts through the ordinary remote implementation path, while a blocked child waits for its blockers through Queue. Siblings may run concurrently; hierarchy and child order add no dependency, and one child's later failure or Needs Human outcome does not stop its siblings. The Parent Issue itself does not become a Work Item, and the request never closes or updates it. The request does not overturn a Work Item already stopped at a merge-related Needs Human handoff."@en ;
   skos:hiddenLabel "Queue Parent Issue"@en, "Parent Work Item"@en, "Implement Now with Auto-merge"@en .
 
 [
@@ -2366,7 +2366,7 @@ rfa:RepairFallback
 rfa:Commit
   a owl:Class, skos:Concept, rfa:ContextTerm ;
   skos:prefLabel "Commit"@en ;
-  skos:definition "The Lifecycle Step after successful Review that creates the local git commit for the Work Item's changes, or confirms a late No-Change Outcome when nothing remains to publish. When a commit already exists after the Work Item starting commit, it reuses or seeds canonical publication copy and advances to Create PR. When nothing remains to publish — no commit after the starting commit, and nothing commitable after excluding harness-owned artifacts — it continues the Work Item Session for the same confirmation Assess Changes uses and does not generate publication copy, native-commit, or use Repair Fallback; a confirmed No-Change Outcome persists the completion summary and advances to Close Issue. Copy generation and native commit run only when there is something to publish. Before the first native mutation it continues the Work Item Session for one publication-copy Agent Turn (unless canonical copy is already persisted or can be seeded from an existing commit) and one format-correction turn if needed; if both are malformed it persists harness fallback copy from the Issue identity rather than failing. After a valid agent copy is normalized and before it is persisted, local markdown image links that resolve inside the Work Item attachment directory are rewritten to GitHub user-attachment URLs; that post-rewrite body is the canonical publication copy. It then stages and commits with that copy; it does not implement Review Findings or other rework. The harness attempts a native git commit with the persisted copy and uses Repair Fallback only when the native path does not establish the postcondition; repair may re-seed copy from the actual final commit message. Operator-visible phases stay under this one step: generating publication copy, running commit hooks, and repairing failed commit. Waiting for an Agent Turn slot temporarily overrides and then restores the current phase. A retry that reuses persisted publication copy starts at the phase matching the work it performs rather than regenerating copy."@en ;
+  skos:definition "The Lifecycle Step after successful Review that creates the local git commit for the Work Item's changes, or confirms a late No-Change Outcome when nothing remains to publish. When a commit already exists after the Work Item starting commit, it reuses or seeds canonical publication copy and advances to Create PR. When nothing remains to publish — no commit after the starting commit, and nothing commitable after excluding harness-owned artifacts — it continues the Work Item Session for the same confirmation Assess Changes uses and does not generate publication copy, native-commit, or use Repair Fallback; a confirmed No-Change Outcome persists the completion summary and advances to Close Issue. Copy generation and native commit run only when there is something to publish. Before the first native mutation it continues the Work Item Session for one publication-copy Agent Turn (unless canonical copy is already persisted or can be seeded from an existing commit) and one format-correction turn if needed; if both are malformed it persists harness fallback copy from the Issue identity rather than failing. After a valid agent copy is normalized and before it is persisted, local markdown image links that resolve inside the Work Item attachment directory are rewritten to GitHub user-attachment URLs; that post-rewrite body is the canonical publication copy. It then stages and commits with that copy; it does not implement Review Findings or other rework. The harness attempts a native git commit with the persisted copy and uses Repair Fallback only when the native path does not establish the postcondition; repair may re-seed copy from the actual final commit message. Operator-visible phases stay under this one step: generating publication copy, running commit hooks, and repairing failed commit. Waiting for capacity temporarily overrides and then restores the current phase. A retry that reuses persisted publication copy starts at the phase matching the work it performs rather than regenerating copy."@en ;
   skos:hiddenLabel "Create PR"@en, "git commit hook"@en, "Pre-Commit"@en .
 
 [
@@ -2415,71 +2415,63 @@ rfa:CloseIssue
   rfa:avoidanceRationale "GLOSSARY.md prefers Close Issue for this concept."@en ;
 ] .
 
-rfa:WorkerSlot
+rfa:ModelConcurrency
   a owl:Class, skos:Concept, rfa:ContextTerm ;
-  skos:prefLabel "Worker Slot"@en ;
-  skos:definition "One unit of harness capacity reserved by an Admitted Work Item. Only Admitted Work Items occupy a Worker Slot; Work Items waiting for a Worker Slot do not. The number of occupied Worker Slots is bounded by a harness-wide maximum concurrent Work Items Config setting (default five, positive integer), re-read on each admission decision. Raising the bound admits waiters immediately up to the new limit; lowering it does not demote already-Admitted Work Items, but blocks new admissions until occupancy is at or below the new bound. Distinct from the concurrent Agent Turn limit and from job-worker fiber budget."@en ;
-  skos:hiddenLabel "OpenCode session limit"@en, "fiber budget"@en, "queue concurrency"@en, "concurrent Step Runs"@en .
+  skos:prefLabel "Model Concurrency"@en ;
+  skos:definition "The harness-wide limit on Agent Turns running at once, across local and remote work (`maxConcurrentAgentTurns`, default two, positive integer). Every Agent Turn takes one unit while it runs, including a short decision or piece of text; CI polling, tracker reads, and waiting take none. Lowering the limit lets running turns finish and gates new ones. It is not a requests-per-minute or token quota."@en ;
+  skos:hiddenLabel "Agent Turn slot"@en, "rate limit"@en .
 
 [
   a owl:Axiom ;
-  owl:annotatedSource rfa:WorkerSlot ;
+  owl:annotatedSource rfa:ModelConcurrency ;
   owl:annotatedProperty skos:hiddenLabel ;
-  owl:annotatedTarget "OpenCode session limit"@en ;
-  rfa:avoidanceRationale "GLOSSARY.md prefers Worker Slot for this concept."@en ;
+  owl:annotatedTarget "Agent Turn slot"@en ;
+  rfa:avoidanceRationale "GLOSSARY.md prefers Model Concurrency for this concept."@en ;
 ] .
 
 [
   a owl:Axiom ;
-  owl:annotatedSource rfa:WorkerSlot ;
+  owl:annotatedSource rfa:ModelConcurrency ;
+  owl:annotatedProperty skos:hiddenLabel ;
+  owl:annotatedTarget "rate limit"@en ;
+  rfa:avoidanceRationale "GLOSSARY.md prefers Model Concurrency for this concept."@en ;
+] .
+
+rfa:LocalMachineConcurrency
+  a owl:Class, skos:Concept, rfa:ContextTerm ;
+  skos:prefLabel "Local Machine Concurrency"@en ;
+  skos:definition "The harness-wide limit on resource-intensive workloads running at once on the Harness machine (`maxConcurrentWorkItems`, default five, positive integer). One unit is taken by an Agent Turn that can edit code or run builds or tests, including Review reviewing passes and Spec Validation, and by an agent-free install, build, test, or Git hook, including hooks run while creating a worktree. A turn counts once even when the agent runs tests during it. Short decisions, remote work, CI polling, and waiting take none, so more Work Items may be unfinished than the limit. It is independent of Model Concurrency; work that needs both takes them together."@en ;
+  skos:hiddenLabel "Worker Slot"@en, "concurrent Work Items"@en, "fiber budget"@en .
+
+[
+  a owl:Axiom ;
+  owl:annotatedSource rfa:LocalMachineConcurrency ;
+  owl:annotatedProperty skos:hiddenLabel ;
+  owl:annotatedTarget "Worker Slot"@en ;
+  rfa:avoidanceRationale "GLOSSARY.md prefers Local Machine Concurrency for this concept."@en ;
+] .
+
+[
+  a owl:Axiom ;
+  owl:annotatedSource rfa:LocalMachineConcurrency ;
+  owl:annotatedProperty skos:hiddenLabel ;
+  owl:annotatedTarget "concurrent Work Items"@en ;
+  rfa:avoidanceRationale "GLOSSARY.md prefers Local Machine Concurrency for this concept."@en ;
+] .
+
+[
+  a owl:Axiom ;
+  owl:annotatedSource rfa:LocalMachineConcurrency ;
   owl:annotatedProperty skos:hiddenLabel ;
   owl:annotatedTarget "fiber budget"@en ;
-  rfa:avoidanceRationale "GLOSSARY.md prefers Worker Slot for this concept."@en ;
-] .
-
-[
-  a owl:Axiom ;
-  owl:annotatedSource rfa:WorkerSlot ;
-  owl:annotatedProperty skos:hiddenLabel ;
-  owl:annotatedTarget "queue concurrency"@en ;
-  rfa:avoidanceRationale "GLOSSARY.md prefers Worker Slot for this concept."@en ;
-] .
-
-[
-  a owl:Axiom ;
-  owl:annotatedSource rfa:WorkerSlot ;
-  owl:annotatedProperty skos:hiddenLabel ;
-  owl:annotatedTarget "concurrent Step Runs"@en ;
-  rfa:avoidanceRationale "GLOSSARY.md prefers Worker Slot for this concept."@en ;
-] .
-
-rfa:AdmittedWorkItem
-  a owl:Class, skos:Concept, rfa:ContextTerm ;
-  skos:prefLabel "Admitted Work Item"@en ;
-  skos:definition "An unfinished Work Item that has been granted a Worker Slot and may run Lifecycle Steps. A Work Item becomes Admitted when created while a Worker Slot is free and it is not Waiting for blockers, or when it leaves Waiting for blockers or is the next waiter and a slot frees, or when Retry or Start successfully re-acquires a free slot. A Worker Slot is released when the Work Item becomes terminal (Complete, Failed, Abandoned), Needs Human, paused (after any running Step Run finishes), after Interrupt Work Item finishes that Step Run, or when a Step Run fails non-terminally (operator may Retry). A failed non-terminal Work Item does not auto-enter the wait queue; only Retry (or Start after Pause) attempts re-admission. Start or Retry when no slot is free leaves the Work Item Waiting for Worker Slot until re-admitted FIFO."@en ;
-  skos:hiddenLabel "Running Work Item"@en, "active Work Item"@en .
-
-[
-  a owl:Axiom ;
-  owl:annotatedSource rfa:AdmittedWorkItem ;
-  owl:annotatedProperty skos:hiddenLabel ;
-  owl:annotatedTarget "Running Work Item"@en ;
-  rfa:avoidanceRationale "admission is not the same as a running Step Run"@en ;
-] .
-
-[
-  a owl:Axiom ;
-  owl:annotatedSource rfa:AdmittedWorkItem ;
-  owl:annotatedProperty skos:hiddenLabel ;
-  owl:annotatedTarget "active Work Item"@en ;
-  rfa:avoidanceRationale "GLOSSARY.md prefers Admitted Work Item for this concept."@en ;
+  rfa:avoidanceRationale "GLOSSARY.md prefers Local Machine Concurrency for this concept."@en ;
 ] .
 
 rfa:WaitingForBlockers
   a owl:Class, skos:Concept, rfa:ContextTerm ;
   skos:prefLabel "Waiting for blockers"@en ;
-  skos:definition "The state of an unfinished Work Item created by Queue while its Issue still has listed blockers. It does not occupy a Worker Slot, has no Step Run and no lifecycle job, and cannot be force-started past blockers. When Issue reconciliation finds the Issue Implementable, the Work Item leaves this state and follows normal Worker Slot admission (FIFO with other waiters by time entered the admission wait; creation time if never admitted). If reconciliation finds the Issue no longer a valid open leaf candidate (closed, not Relevant, not a leaf, and so on), the Work Item fails terminally with that reason; remaining blocked while still a valid open leaf is not a failure. Operator-facing copy may read as queued waiting for the blocking Issues; the status is not the Step Run or Agent Turn **Queued** stamp."@en ;
-  skos:hiddenLabel "Queued"@en, "Waiting for Worker Slot"@en, "blocked Issue"@en .
+  skos:definition "The state of an unfinished Work Item created by Queue while its Issue still has listed blockers. It takes no capacity, has no Step Run and no lifecycle job, and cannot be force-started past blockers. When Issue reconciliation finds the Issue Implementable, the Work Item leaves this state and its first Step Run is queued. If reconciliation finds the Issue no longer a valid open leaf candidate (closed, not Relevant, not a leaf, and so on), the Work Item fails terminally with that reason; remaining blocked while still a valid open leaf is not a failure. Operator-facing copy may read as queued waiting for the blocking Issues; the status is not the Step Run or Agent Turn **Queued** stamp."@en ;
+  skos:hiddenLabel "Queued"@en, "Waiting for Capacity"@en, "blocked Issue"@en .
 
 [
   a owl:Axiom ;
@@ -2493,7 +2485,7 @@ rfa:WaitingForBlockers
   a owl:Axiom ;
   owl:annotatedSource rfa:WaitingForBlockers ;
   owl:annotatedProperty skos:hiddenLabel ;
-  owl:annotatedTarget "Waiting for Worker Slot"@en ;
+  owl:annotatedTarget "Waiting for Capacity"@en ;
   rfa:avoidanceRationale "GLOSSARY.md prefers Waiting for blockers for this concept."@en ;
 ] .
 
@@ -2505,49 +2497,41 @@ rfa:WaitingForBlockers
   rfa:avoidanceRationale "the Issue is blocked; this is the Work Item hold"@en ;
 ] .
 
-rfa:WaitingForWorkerSlot
+rfa:WaitingForCapacity
   a owl:Class, skos:Concept, rfa:ContextTerm ;
-  skos:prefLabel "Waiting for Worker Slot"@en ;
-  skos:definition "The state of an unfinished, non-paused Work Item that is not Waiting for blockers and has not yet been Admitted because all Worker Slots are occupied. It does not occupy a Worker Slot and has no Step Run and no lifecycle job until admission. Operators may create more Work Items than the Worker Slot bound with no separate cap on how many may wait; those extras remain Waiting for Worker Slot until admitted **FIFO by time entered this state** (creation time if never admitted; re-queue time after Start when no slot was free; due-wake time when a GitHub wait or a Provider Recovery wake cannot re-acquire a slot; the same creation time applies when a former Waiting for blockers Work Item joins this line). No priority by Repository, Issue age, or operator. Operator-visible status is Waiting for worker slot with a message that a worker slot must become available; the current Lifecycle Step is unchanged and is not queued until admission."@en ;
-  skos:hiddenLabel "Queued Step Run"@en, "paused"@en, "Not Implemented"@en, "Waiting for blockers"@en .
+  skos:prefLabel "Waiting for Capacity"@en ;
+  skos:definition "The wait of a Step Run whose next activity needs Model Concurrency or Local Machine Concurrency that is in use. All such requests share one in-memory waiting list, granted in this order: CI Repair Work Items; the stage closest to merged (Commit and later steps, then Review and Spec Validation, then everything before Review); for requests that need a model, Repositories below their guaranteed minimum; the Repository least recently granted capacity; the oldest Work Item; arrival. A request that does not fit is skipped and reserves nothing, and running work is never preempted. Before its first capacity a Step Run has not started: it stays Queued, Pause cancels it, and a harness restart resumes it without Retry. A later wait belongs to a running Step Run and is interrupted like any other running work. Waiting does not count towards step time limits. The operator sees Queued with the limit that causes the wait."@en ;
+  skos:hiddenLabel "Waiting for Worker Slot"@en, "paused"@en, "Waiting for blockers"@en .
 
 [
   a owl:Axiom ;
-  owl:annotatedSource rfa:WaitingForWorkerSlot ;
+  owl:annotatedSource rfa:WaitingForCapacity ;
   owl:annotatedProperty skos:hiddenLabel ;
-  owl:annotatedTarget "Queued Step Run"@en ;
-  rfa:avoidanceRationale "GLOSSARY.md prefers Waiting for Worker Slot for this concept."@en ;
+  owl:annotatedTarget "Waiting for Worker Slot"@en ;
+  rfa:avoidanceRationale "GLOSSARY.md prefers Waiting for Capacity for this concept."@en ;
 ] .
 
 [
   a owl:Axiom ;
-  owl:annotatedSource rfa:WaitingForWorkerSlot ;
+  owl:annotatedSource rfa:WaitingForCapacity ;
   owl:annotatedProperty skos:hiddenLabel ;
   owl:annotatedTarget "paused"@en ;
-  rfa:avoidanceRationale "GLOSSARY.md prefers Waiting for Worker Slot for this concept."@en ;
+  rfa:avoidanceRationale "GLOSSARY.md prefers Waiting for Capacity for this concept."@en ;
 ] .
 
 [
   a owl:Axiom ;
-  owl:annotatedSource rfa:WaitingForWorkerSlot ;
-  owl:annotatedProperty skos:hiddenLabel ;
-  owl:annotatedTarget "Not Implemented"@en ;
-  rfa:avoidanceRationale "GLOSSARY.md prefers Waiting for Worker Slot for this concept."@en ;
-] .
-
-[
-  a owl:Axiom ;
-  owl:annotatedSource rfa:WaitingForWorkerSlot ;
+  owl:annotatedSource rfa:WaitingForCapacity ;
   owl:annotatedProperty skos:hiddenLabel ;
   owl:annotatedTarget "Waiting for blockers"@en ;
-  rfa:avoidanceRationale "GLOSSARY.md prefers Waiting for Worker Slot for this concept."@en ;
+  rfa:avoidanceRationale "GLOSSARY.md prefers Waiting for Capacity for this concept."@en ;
 ] .
 
 rfa:WaitingForGitHub
   a owl:Class, skos:Concept, rfa:ContextTerm ;
   skos:prefLabel "Waiting for GitHub"@en ;
-  skos:definition "A derived Work Item hold whose latest Step Run is a Postponed Step Run with a durable wake contract and retry deadline. It is not a Lifecycle Step, Work Item state, Queue hold, or Worker Slot wait: the Work Item remains in its current pipeline lane, holds no Worker Slot, and owns no queued or running Step Run. Any GitHub-dependent Lifecycle Step may create it; a due wake re-enters ordinary Worker Slot admission for that same Step and, if no slot is free, enters Waiting for Worker Slot at that wake time while retaining that FIFO position across duplicate delivery. It clears only when later lifecycle progress supersedes that Postponed history; Pause, Waiting for blockers, and Waiting for Worker Slot take presentation precedence."@en ;
-  skos:hiddenLabel "Queue"@en, "Waiting for Worker Slot"@en, "paused"@en, "Work Item state"@en .
+  skos:definition "A derived Work Item hold whose latest Step Run is a Postponed Step Run with a durable wake contract and retry deadline. It is not a Lifecycle Step, Work Item state, Queue hold, or Waiting for Capacity: the Work Item remains in its current pipeline lane, takes no capacity, and owns no queued or running Step Run. Any GitHub-dependent Lifecycle Step may create it; a due wake queues a fresh Step Run for that same Step. It clears only when later lifecycle progress supersedes that Postponed history; Pause and Waiting for blockers take presentation precedence."@en ;
+  skos:hiddenLabel "Queue"@en, "Waiting for Capacity"@en, "paused"@en, "Work Item state"@en .
 
 [
   a owl:Axiom ;
@@ -2561,7 +2545,7 @@ rfa:WaitingForGitHub
   a owl:Axiom ;
   owl:annotatedSource rfa:WaitingForGitHub ;
   owl:annotatedProperty skos:hiddenLabel ;
-  owl:annotatedTarget "Waiting for Worker Slot"@en ;
+  owl:annotatedTarget "Waiting for Capacity"@en ;
   rfa:avoidanceRationale "Waiting for GitHub is an independent hold."@en ;
 ] .
 
@@ -2584,7 +2568,7 @@ rfa:WaitingForGitHub
 rfa:ImplementNow
   a owl:Class, skos:Concept, rfa:ContextTerm ;
   skos:prefLabel "Implement Now"@en ;
-  skos:definition "An explicit operator request that creates a Work Item for an Actionable Issue and seeks Worker Slot admission immediately. Work Items are not created automatically by Issue reconciliation or eligibility discovery. Creation is allowed when all Worker Slots are occupied; the new Work Item is then Waiting for Worker Slot rather than rejected. Creation is hard-blocked while the Repository's effective Agent Backend is Unavailable or no build Agent Model can be resolved for that backend from Repository settings or Harness Config (operator error names the Agent Backend, repository or harness scope, Settings / per-repository path, and available catalog models when known). It leaves Work Item Merge Policy unset so the Work Item inherits the live Repository Merge Policy. Distinct from Queue, which creates a Work Item only for a blocked open leaf and holds it until Implementable."@en ;
+  skos:definition "An explicit operator request that creates a Work Item for an Actionable Issue and queues its first Step Run immediately. Work Items are not created automatically by Issue reconciliation or eligibility discovery. Creation is allowed when all capacity is in use; the new Work Item is then Waiting for Capacity rather than rejected. Creation is hard-blocked while the Repository's effective Agent Backend is Unavailable or no build Agent Model can be resolved for that backend from Repository settings or Harness Config (operator error names the Agent Backend, repository or harness scope, Settings / per-repository path, and available catalog models when known). It leaves Work Item Merge Policy unset so the Work Item inherits the live Repository Merge Policy. Distinct from Queue, which creates a Work Item only for a blocked open leaf and holds it until Implementable."@en ;
   skos:hiddenLabel "Auto-implement"@en, "enqueue Issue"@en, "Queue"@en .
 
 [
@@ -2598,7 +2582,7 @@ rfa:ImplementNow
 rfa:ImplementWith
   a owl:Class, skos:Concept, rfa:ContextTerm ;
   skos:prefLabel "Implement With"@en ;
-  skos:definition "An explicit operator request that chooses an Explicit Work Item Execution Profile plus a concrete Work Item Merge Policy pin. On an Actionable Issue it may also request an optional Implement Locally inspection pause, then creates that Work Item through the same Worker Slot admission path as Implement Now. On a Parent Issue it cannot pause and does not create a Work Item for the parent: it uses the same enrollment as Implement All with Auto-merge, writing the profile and pin on each newly created child Work Item and the pin only on each adopted unfinished child Work Item. Its ephemeral dialog is pre-filled from the Repository's effective backend, currently resolved model selections, and live Repository Merge Policy; model drafts stay backend-scoped while the Merge Policy control stays dialog-wide. On a leaf the title is `Implement issue #N with...` and the Implement Locally checkbox stays dialog-wide, starting unchecked; on a parent the title is `Implement all with...` and that checkbox is absent. A missing default build model leaves a required blank choice, and a failed backend selection does not disable choosing another backend. It requires a non-empty model catalog; submission atomically revalidates eligibility, activates and inspects the chosen backend when necessary, validates catalog membership and the complete profile, persists the profile and Merge Policy pin (and pause target on a leaf), and creates nothing on failure. Callers that omit the options leave Work Item Merge Policy unset and keep the remote path. The dialog has Implement and Cancel actions and ordinary loading and failure feedback, but no recovery, recheck, fallback, or retry workflow. It is offered as `Implement with...` directly below Implement now in the leaf Issue actions menu, and as `Implement all with...` directly below Implement all with auto-merge in the parent Issue actions menu, and does not change Harness Config or Repository settings."@en ;
+  skos:definition "An explicit operator request that chooses an Explicit Work Item Execution Profile plus a concrete Work Item Merge Policy pin. On an Actionable Issue it may also request an optional Implement Locally inspection pause, then creates that Work Item through the same path as Implement Now. On a Parent Issue it cannot pause and does not create a Work Item for the parent: it uses the same enrollment as Implement All with Auto-merge, writing the profile and pin on each newly created child Work Item and the pin only on each adopted unfinished child Work Item. Its ephemeral dialog is pre-filled from the Repository's effective backend, currently resolved model selections, and live Repository Merge Policy; model drafts stay backend-scoped while the Merge Policy control stays dialog-wide. On a leaf the title is `Implement issue #N with...` and the Implement Locally checkbox stays dialog-wide, starting unchecked; on a parent the title is `Implement all with...` and that checkbox is absent. A missing default build model leaves a required blank choice, and a failed backend selection does not disable choosing another backend. It requires a non-empty model catalog; submission atomically revalidates eligibility, activates and inspects the chosen backend when necessary, validates catalog membership and the complete profile, persists the profile and Merge Policy pin (and pause target on a leaf), and creates nothing on failure. Callers that omit the options leave Work Item Merge Policy unset and keep the remote path. The dialog has Implement and Cancel actions and ordinary loading and failure feedback, but no recovery, recheck, fallback, or retry workflow. It is offered as `Implement with...` directly below Implement now in the leaf Issue actions menu, and as `Implement all with...` directly below Implement all with auto-merge in the parent Issue actions menu, and does not change Harness Config or Repository settings."@en ;
   skos:hiddenLabel "Settings"@en, "Implement Locally With"@en, "per-Issue default"@en .
 
 [
@@ -2644,7 +2628,7 @@ rfa:ImplementWith
 rfa:Queue
   a owl:Class, skos:Concept, rfa:ContextTerm ;
   skos:prefLabel "Queue"@en ;
-  skos:definition "An explicit operator request that creates a Work Item for a Relevant, open Leaf Issue that has listed blockers and no unfinished Work Item — the Issue would be Actionable except for blockers. The new Work Item is Waiting for blockers rather than Admitted. When the hold lifts, lifecycle and admission behave as if the operator had chosen Implement Now at that moment (full remote path, not Implement Locally), including when the Repository is Paused; backend or model problems after the hold lifts are handled like a post-create Implement Now failure, not by staying Waiting for blockers. Same hard blocks as Implement Now for the Repository's effective Agent Backend Unavailable and unresolved build Agent Model at request time. It leaves Work Item Merge Policy unset so the Work Item inherits the live Repository Merge Policy. Not offered on Actionable Issues or outside the Issue store."@en ;
+  skos:definition "An explicit operator request that creates a Work Item for a Relevant, open Leaf Issue that has listed blockers and no unfinished Work Item — the Issue would be Actionable except for blockers. The new Work Item is Waiting for blockers. When the hold lifts, the lifecycle behaves as if the operator had chosen Implement Now at that moment (full remote path, not Implement Locally), including when the Repository is Paused; backend or model problems after the hold lifts are handled like a post-create Implement Now failure, not by staying Waiting for blockers. Same hard blocks as Implement Now for the Repository's effective Agent Backend Unavailable and unresolved build Agent Model at request time. It leaves Work Item Merge Policy unset so the Work Item inherits the live Repository Merge Policy. Not offered on Actionable Issues or outside the Issue store."@en ;
   skos:hiddenLabel "Implement Now"@en, "enqueue Issue"@en, "schedule"@en, "defer"@en .
 
 [
@@ -2742,7 +2726,7 @@ rfa:IntakeCandidate
 rfa:ImplementLocally
   a owl:Class, skos:Concept, rfa:ContextTerm ;
   skos:prefLabel "Implement Locally"@en ;
-  skos:definition "An explicit operator request that creates a Work Item for an Actionable Issue like Implement Now, but records that the Work Item should pause before remote completion. Subject to the same Worker Slot admission rules as Implement Now. Local steps run only after admission; changed work continues from Assess Changes through Pre-Commit and Review before pausing at Commit, while a No-Change Outcome pauses at Close Issue immediately after Assess Changes or after a confirmed late No-Change Outcome from Commit. No Step Run is enqueued for the paused step, so the operator can inspect the worktree. Start resumes the selected branch and continues the lifecycle. Implement With may request the same inspection pause on an Actionable Issue while also persisting an Explicit Work Item Execution Profile and Work Item Merge Policy pin; it cannot pause on a Parent Issue. The one-click Implement Locally action remains a separate command without those choices. Queue has no Locally variant."@en ;
+  skos:definition "An explicit operator request that creates a Work Item for an Actionable Issue like Implement Now, but records that the Work Item should pause before remote completion. Subject to the same capacity scheduling as Implement Now. Changed work continues from Assess Changes through Pre-Commit and Review before pausing at Commit, while a No-Change Outcome pauses at Close Issue immediately after Assess Changes or after a confirmed late No-Change Outcome from Commit. No Step Run is enqueued for the paused step, so the operator can inspect the worktree. Start resumes the selected branch and continues the lifecycle. Implement With may request the same inspection pause on an Actionable Issue while also persisting an Explicit Work Item Execution Profile and Work Item Merge Policy pin; it cannot pause on a Parent Issue. The one-click Implement Locally action remains a separate command without those choices. Queue has no Locally variant."@en ;
   skos:hiddenLabel "Local-only mode"@en, "dry run"@en, "Implement Now without PR"@en, "Queue"@en .
 
 [
@@ -2780,7 +2764,7 @@ rfa:ImplementLocally
 rfa:ImplementRemotely
   a owl:Class, skos:Concept, rfa:ContextTerm ;
   skos:prefLabel "Implement Remotely"@en ;
-  skos:definition "An explicit operator request to run an Actionable Issue's implementation and verification on a dedicated machine while the OpenCode session and its history stay with the Harness. The Work Item uses no Worker Slot and otherwise follows the Implement Now lifecycle, including the Repository's Merge Policy."@en ;
+  skos:definition "An explicit operator request to run an Actionable Issue's implementation and verification on a dedicated machine while the OpenCode session and its history stay with the Harness. The Work Item uses Model Concurrency but no Local Machine Concurrency and otherwise follows the Implement Now lifecycle, including the Repository's Merge Policy."@en ;
   skos:hiddenLabel "Implement with worker"@en .
 
 [
@@ -2788,7 +2772,7 @@ rfa:ImplementRemotely
   owl:annotatedSource rfa:ImplementRemotely ;
   owl:annotatedProperty skos:hiddenLabel ;
   owl:annotatedTarget "Implement with worker"@en ;
-  rfa:avoidanceRationale "Worker could suggest that this action consumes a Worker Slot. Implement Remotely uses no Worker Slot."@en ;
+  rfa:avoidanceRationale "Worker could suggest the job worker, which every launch action uses."@en ;
 ] .
 
 rfa:NotImplemented
@@ -2816,7 +2800,7 @@ rfa:NotImplemented
 rfa:ImplementableIssue
   a owl:Class, skos:Concept, rfa:ContextTerm ;
   skos:prefLabel "Implementable Issue"@en ;
-  skos:definition "A current, open Leaf Issue with no listed blockers. A Work Item that is not Waiting for blockers revalidates this predicate before every lifecycle advancement. When the predicate no longer holds and no Work Item PR is owned, the Work Item fails terminally. When a Work Item PR is already recorded and the only revalidation failure is that the Issue is closed or missing, the Work Item does not fail: it branches on that PR's lifecycle (Pause with reason for open, closed-unmerged, or indeterminate; local cleanup toward Complete for merged). A Work Item Waiting for blockers instead remains held while blockers persist and only seeks admission once the predicate holds."@en ;
+  skos:definition "A current, open Leaf Issue with no listed blockers. A Work Item that is not Waiting for blockers revalidates this predicate before every lifecycle advancement. When the predicate no longer holds and no Work Item PR is owned, the Work Item fails terminally. When a Work Item PR is already recorded and the only revalidation failure is that the Issue is closed or missing, the Work Item does not fail: it branches on that PR's lifecycle (Pause with reason for open, closed-unmerged, or indeterminate; local cleanup toward Complete for merged). A Work Item Waiting for blockers instead remains held while blockers persist and only starts once the predicate holds."@en ;
   skos:hiddenLabel "Ready-labeled Issue"@en, "Relevant Issue"@en, "Leaf Issue"@en .
 
 [
@@ -3172,7 +3156,7 @@ rfa:StepRun
 rfa:PostponedStepRun
   a owl:Class, skos:Concept, rfa:ContextTerm ;
   skos:prefLabel "Postponed Step Run"@en ;
-  skos:definition "A finished Step Run outcome that records `postponed` and one retry deadline (`postponedUntil`) because a GitHub-dependent Lifecycle Step must wait. It is immutable history, not a failed or successful attempt, and it cannot be retried manually; a later durable wake creates a fresh Step Run for the same Lifecycle Step through ordinary admission. A Postponed Step Run derives Waiting for GitHub without adding a Work Item lifecycle state or hold flag."@en ;
+  skos:definition "A finished Step Run outcome that records `postponed` and one retry deadline (`postponedUntil`) because a GitHub-dependent Lifecycle Step must wait. It is immutable history, not a failed or successful attempt, and it cannot be retried manually; a later durable wake creates a fresh Step Run for the same Lifecycle Step. A Postponed Step Run derives Waiting for GitHub without adding a Work Item lifecycle state or hold flag."@en ;
   skos:hiddenLabel "Deferred Review Finding"@en, "Queued Step Run"@en, "Retry"@en, "Failed Step Run"@en .
 
 [
@@ -3210,7 +3194,7 @@ rfa:PostponedStepRun
 rfa:Retry
   a owl:Class, skos:Concept, rfa:ContextTerm ;
   skos:prefLabel "Retry"@en ;
-  skos:definition "An explicit operator request to create a new Step Run for a Work Item whose previous run failed. Lifecycle failures are not retried automatically, except Provider Recovery after a classified transient provider failure. A failed Step Run has already released the Worker Slot; Retry must re-acquire a Worker Slot, and if none is free the Work Item becomes Waiting for Worker Slot with no Step Run until re-admission. A Needs Human outcome from Investigate PR Status Checks is also retryable: Retry clears the handoff reason, reopens the exact Status Check Handoff consumed by that attempt, and runs Investigate again in the existing Implement Session. A Needs Human outcome from exhausting Review Fix Rounds or from an unparseable unchanged apply-findings verdict is also retryable: Retry clears the reason, resets the round counter, and re-enters Review at a fresh reviewing pass in the existing Implement Session. A Needs Human outcome from a missing successful status-check aggregate on an autonomous merge path is also retryable: Retry clears the handoff reason and returns to Watch PR Status Checks in the existing Implement Session, worktree, branch, and PR. Persisted terminal Failed records with failure code `pr_status_checks_unresolved` from older harness behavior remain retryable by restoring Watch PR Status Checks. A Step Run interrupted by Interrupt Work Item is retryable once that request has cleared Pause. Autonomous Retry does not accept a Step Run interrupted with reason paused. Retry is unavailable for a Postponed Step Run. Explicit Retry of an otherwise-retryable idle Needs Human handoff remains available while paused: it atomically clears Pause and retries the appropriate Lifecycle Step through ordinary Worker Slot admission. Autonomous Retry and unattended `--all-retryable` still exclude paused Work Items. Other paused Work Items require Start first. Unattended `--all-retryable` Retry is an Autonomous Retry and is bounded by the Autonomous Retry Budget; explicit single-Issue, single-Work-Item, and UI Retry are not. When an unfinished Attention Work Item does not own a Work Item PR and its Issue is no longer Relevant, explicit Retry advances local cleanup toward Complete instead of re-running the failed step; Autonomous Retry skips that card. A Decision needed handoff is not Retry."@en ;
+  skos:definition "An explicit operator request to create a new Step Run for a Work Item whose previous run failed. Lifecycle failures are not retried automatically, except Provider Recovery after a classified transient provider failure. A failed Step Run has already released its capacity; the new Step Run is scheduled like any other. A Needs Human outcome from Investigate PR Status Checks is also retryable: Retry clears the handoff reason, reopens the exact Status Check Handoff consumed by that attempt, and runs Investigate again in the existing Implement Session. A Needs Human outcome from exhausting Review Fix Rounds or from an unparseable unchanged apply-findings verdict is also retryable: Retry clears the reason, resets the round counter, and re-enters Review at a fresh reviewing pass in the existing Implement Session. A Needs Human outcome from a missing successful status-check aggregate on an autonomous merge path is also retryable: Retry clears the handoff reason and returns to Watch PR Status Checks in the existing Implement Session, worktree, branch, and PR. Persisted terminal Failed records with failure code `pr_status_checks_unresolved` from older harness behavior remain retryable by restoring Watch PR Status Checks. A Step Run interrupted by Interrupt Work Item is retryable once that request has cleared Pause. Autonomous Retry does not accept a Step Run interrupted with reason paused. Retry is unavailable for a Postponed Step Run. Explicit Retry of an otherwise-retryable idle Needs Human handoff remains available while paused: it atomically clears Pause and retries the appropriate Lifecycle Step through ordinary capacity scheduling. Autonomous Retry and unattended `--all-retryable` still exclude paused Work Items. Other paused Work Items require Start first. Unattended `--all-retryable` Retry is an Autonomous Retry and is bounded by the Autonomous Retry Budget; explicit single-Issue, single-Work-Item, and UI Retry are not. When an unfinished Attention Work Item does not own a Work Item PR and its Issue is no longer Relevant, explicit Retry advances local cleanup toward Complete instead of re-running the failed step; Autonomous Retry skips that card. A Decision needed handoff is not Retry."@en ;
   skos:hiddenLabel "Queue redelivery"@en, "resume"@en .
 
 [
@@ -3262,7 +3246,7 @@ rfa:AutonomousRetryBudget
   owl:annotatedSource rfa:AutonomousRetryBudget ;
   owl:annotatedProperty skos:hiddenLabel ;
   owl:annotatedTarget "max-attempts"@en ;
-  rfa:avoidanceRationale "that name is ambiguous with initial Step Runs and Worker Slot waits"@en ;
+  rfa:avoidanceRationale "that name is ambiguous with initial Step Runs and capacity waits"@en ;
 ] .
 
 [
@@ -3298,7 +3282,7 @@ rfa:ProviderHold
 rfa:ProviderRecovery
   a owl:Class, skos:Concept, rfa:ContextTerm ;
   skos:prefLabel "Provider Recovery"@en ;
-  skos:definition "Automatic resumption of the same Lifecycle Step after a classified transient provider failure, without an operator Retry and without consuming Autonomous Retry Budget. It keeps the selected Agent Model, resumes the existing Session and worktree, and re-enters that step's ordinary recovery path rather than replaying the workflow. Permanent credential, configuration, billing, and unknown failures are not Provider Recovery. Waiting holds neither an Agent Turn permit nor a Worker Slot; a due attempt re-enters ordinary admission, including repository fairness and CI holds. Work Items that fail against the same constrained provider scope share one Provider Recovery Cooldown and admit one Provider Recovery Probe before the others resume."@en ;
+  skos:definition "Automatic resumption of the same Lifecycle Step after a classified transient provider failure, without an operator Retry and without consuming Autonomous Retry Budget. It keeps the selected Agent Model, resumes the existing Session and worktree, and re-enters that step's ordinary recovery path rather than replaying the workflow. Permanent credential, configuration, billing, and unknown failures are not Provider Recovery. Waiting takes no capacity; a due attempt re-enters ordinary capacity scheduling, including repository fairness and CI holds. Work Items that fail against the same constrained provider scope share one Provider Recovery Cooldown and admit one Provider Recovery Probe before the others resume."@en ;
   skos:hiddenLabel "Automatic Retry"@en, "model substitution"@en, "in-process sleep"@en .
 
 [
@@ -3358,8 +3342,8 @@ rfa:ProviderRecoveryEpisode
 rfa:WaitingForProvider
   a owl:Class, skos:Concept, rfa:ContextTerm ;
   skos:prefLabel "Waiting for Provider"@en ;
-  skos:definition "A derived hold while a Provider Recovery Episode has a future next attempt. It is not a Lifecycle Step or Work Item state: the Work Item stays in its current pipeline lane, holds no Worker Slot and no Agent Turn permit, and owns no queued or running Step Run. A due attempt re-enters ordinary admission, including repository fairness and CI holds. When a Provider Recovery Cooldown applies, the visible next attempt is not earlier than that shared deadline. It is distinct from a failure that requires manual Retry."@en ;
-  skos:hiddenLabel "Waiting for GitHub"@en, "Waiting for Worker Slot"@en, "Failed"@en .
+  skos:definition "A derived hold while a Provider Recovery Episode has a future next attempt. It is not a Lifecycle Step or Work Item state: the Work Item stays in its current pipeline lane, takes no capacity, and owns no queued or running Step Run. A due attempt re-enters ordinary capacity scheduling, including repository fairness and CI holds. When a Provider Recovery Cooldown applies, the visible next attempt is not earlier than that shared deadline. It is distinct from a failure that requires manual Retry."@en ;
+  skos:hiddenLabel "Waiting for GitHub"@en, "Waiting for Capacity"@en, "Failed"@en .
 
 [
   a owl:Axiom ;
@@ -3373,8 +3357,8 @@ rfa:WaitingForProvider
   a owl:Axiom ;
   owl:annotatedSource rfa:WaitingForProvider ;
   owl:annotatedProperty skos:hiddenLabel ;
-  owl:annotatedTarget "Waiting for Worker Slot"@en ;
-  rfa:avoidanceRationale "that wait starts only when a due attempt cannot acquire a slot"@en ;
+  owl:annotatedTarget "Waiting for Capacity"@en ;
+  rfa:avoidanceRationale "that wait starts only when a due attempt cannot get capacity"@en ;
 ] .
 
 [
@@ -3388,7 +3372,7 @@ rfa:WaitingForProvider
 rfa:ProviderRecoveryCooldown
   a owl:Class, skos:Concept, rfa:ContextTerm ;
   skos:prefLabel "Provider Recovery Cooldown"@en ;
-  skos:definition "The durable shared retry deadline for one constrained provider scope. It is keyed by Agent Backend, a provider or account identity when a non-credential identifier is available, and Agent Model. Model-specific overload does not cover unrelated models or providers. An explicit provider-wide rate limit uses that broader scope and omits the model. Credentials are never stored as identifiers. It exists only to coordinate Provider Recovery after classified transient failures, not as a proactive rate limiter. Waiting Work Items hold no Worker Slot and no Agent Turn permit."@en ;
+  skos:definition "The durable shared retry deadline for one constrained provider scope. It is keyed by Agent Backend, a provider or account identity when a non-credential identifier is available, and Agent Model. Model-specific overload does not cover unrelated models or providers. An explicit provider-wide rate limit uses that broader scope and omits the model. Credentials are never stored as identifiers. It exists only to coordinate Provider Recovery after classified transient failures, not as a proactive rate limiter. Waiting Work Items take no capacity."@en ;
   skos:hiddenLabel "proactive rate limiter"@en, "credential identifier"@en .
 
 [
@@ -3410,7 +3394,7 @@ rfa:ProviderRecoveryCooldown
 rfa:ProviderRecoveryProbe
   a owl:Class, skos:Concept, rfa:ContextTerm ;
   skos:prefLabel "Provider Recovery Probe"@en ;
-  skos:definition "The single recovery attempt admitted for a cooling Provider Recovery Cooldown. Other Work Items in that scope keep waiting until the probe fails, which extends the shared backoff, or succeeds, which releases them through ordinary fair admission at staggered times. Ownership is persisted so restart cannot admit a second probe, and abandoned ownership is recovered. A paused, cancelled, or removed owner is not resumed and does not keep the probe; another eligible Work Item may claim it."@en ;
+  skos:definition "The single recovery attempt admitted for a cooling Provider Recovery Cooldown. Other Work Items in that scope keep waiting until the probe fails, which extends the shared backoff, or succeeds, which releases them through ordinary capacity scheduling at staggered times. Ownership is persisted so restart cannot admit a second probe, and abandoned ownership is recovered. A paused, cancelled, or removed owner is not resumed and does not keep the probe; another eligible Work Item may claim it."@en ;
   skos:hiddenLabel "burst retry"@en, "in-process lock"@en .
 
 [
@@ -3432,7 +3416,7 @@ rfa:ProviderRecoveryProbe
 rfa:PauseWorkItem
   a owl:Class, skos:Concept, rfa:ContextTerm ;
   skos:prefLabel "Pause Work Item"@en ;
-  skos:definition "An explicit operator request that marks an unfinished Work Item paused so it will not start further Lifecycle Steps until Start, or until explicit Retry of an otherwise-retryable idle Needs Human handoff. A running Step Run is not interrupted; after it finishes, the next step is neither enqueued nor started while paused. A paused Work Item with a running Step Run may be stopped with Interrupt Work Item. Step Runs still queued (not running) are cancelled. A pending Provider Recovery Episode is cancelled and is not resumed by Start. If the Work Item was Admitted and no Step Run is running, Pause releases its Worker Slot immediately; if a Step Run is still running, the Worker Slot is held until that Step Run finishes, then released. Pause is idempotent when already paused and is rejected for missing, terminal, or Waiting for blockers Work Items (the hold already means do not run; cancel with Reset). A paused Work Item remains unfinished and still blocks Implement Now and Queue for that Issue. The harness also applies Pause Work Item when Issue revalidation finds the Issue closed or missing while the Work Item still owns a Work Item PR that is open, closed unmerged, or of indeterminate lifecycle status, recording an operator-visible reason for that branch—never an invisible non-terminal park with no pause flag and no reason. A confirmed merged PR advances to local cleanup instead of Pause. Start after reopening the Issue resumes the current Lifecycle Step; reopening alone does not auto-Start. A later Refresh Job that finds the Work Item PR merged still supersedes this pause and advances cleanup toward Complete. Closed-unmerged Abandon remains limited to Needs Human after Decide PR Merge, Merge PR, or Resolve PR Merge Conflict. Distinct from Repository Paused."@en ;
+  skos:definition "An explicit operator request that marks an unfinished Work Item paused so it will not start further Lifecycle Steps until Start, or until explicit Retry of an otherwise-retryable idle Needs Human handoff. A running Step Run is not interrupted; after it finishes, the next step is neither enqueued nor started while paused. A paused Work Item with a running Step Run may be stopped with Interrupt Work Item. Step Runs still queued (not running) are cancelled. A pending Provider Recovery Episode is cancelled and is not resumed by Start. A Step Run Waiting for its first capacity counts as queued. A running Step Run keeps its capacity until the work using it ends. Pause is idempotent when already paused and is rejected for missing, terminal, or Waiting for blockers Work Items (the hold already means do not run; cancel with Reset). A paused Work Item remains unfinished and still blocks Implement Now and Queue for that Issue. The harness also applies Pause Work Item when Issue revalidation finds the Issue closed or missing while the Work Item still owns a Work Item PR that is open, closed unmerged, or of indeterminate lifecycle status, recording an operator-visible reason for that branch—never an invisible non-terminal park with no pause flag and no reason. A confirmed merged PR advances to local cleanup instead of Pause. Start after reopening the Issue resumes the current Lifecycle Step; reopening alone does not auto-Start. A later Refresh Job that finds the Work Item PR merged still supersedes this pause and advances cleanup toward Complete. Closed-unmerged Abandon remains limited to Needs Human after Decide PR Merge, Merge PR, or Resolve PR Merge Conflict. Distinct from Repository Paused."@en ;
   skos:hiddenLabel "Suspend"@en, "hold"@en, "Abandon"@en, "Repository Paused"@en, "Waiting for blockers"@en, "silent park"@en, "Interrupt Work Item"@en .
 
 [
@@ -3494,7 +3478,7 @@ rfa:PauseWorkItem
 rfa:InterruptWorkItem
   a owl:Class, skos:Concept, rfa:ContextTerm ;
   skos:prefLabel "Interrupt Work Item"@en ;
-  skos:definition "An explicit operator request that stops a running Step Run on a paused Work Item without deleting the Work Item. It is legal only while the Work Item is paused and a Step Run is running. The Step Run is interrupted with reason paused; the paused flag is cleared; the worktree and Session are kept; the Worker Slot is released after that Step Run finishes. A pending Provider Recovery Episode is cancelled. Resume is Retry, not Start. Distinct from Pause Work Item, which does not interrupt a running Step Run, and from Reset, which erases the Work Item."@en ;
+  skos:definition "An explicit operator request that stops a running Step Run on a paused Work Item without deleting the Work Item. It is legal only while the Work Item is paused and a Step Run is running. The Step Run is interrupted with reason paused; the paused flag is cleared; the worktree and Session are kept; its capacity is released, or its capacity request withdrawn. A pending Provider Recovery Episode is cancelled. Resume is Retry, not Start. Distinct from Pause Work Item, which does not interrupt a running Step Run, and from Reset, which erases the Work Item."@en ;
   skos:hiddenLabel "Pause Work Item"@en, "Reset"@en, "Stop"@en, "terminate"@en, "cancel"@en, "Start"@en .
 
 [
@@ -3548,7 +3532,7 @@ rfa:InterruptWorkItem
 rfa:StartWorkItem
   a owl:Class, skos:Concept, rfa:ContextTerm ;
   skos:prefLabel "Start Work Item"@en ;
-  skos:definition "An explicit operator request that clears a Work Item's paused flag and attempts to re-acquire a Worker Slot. If a Step Run is still running (Pause has not yet released the slot), only the paused flag is cleared so normal advancement resumes when that Step Run finishes. If no Step Run is running and a Worker Slot is free, the Work Item is re-Admitted and a new Step Run for the current Lifecycle Step is enqueued once when the latest run does not require Retry. If no Worker Slot is free and no Step Run is running, the Work Item becomes Waiting for Worker Slot and no Step Run is enqueued until re-admission. Start is idempotent when not paused except that a due Postponed Step Run receives ordinary Worker Slot admission: before its postponedUntil deadline Start may clear Pause but neither admits nor enqueues, and at or after that deadline it re-enters admission for the same Step. Start is rejected for missing, terminal, or Waiting for blockers Work Items (blockers cannot be bypassed; the hold lifts only when the Issue is Implementable). When a paused Attention Work Item does not own a Work Item PR and its Issue is no longer Relevant, Start advances local cleanup toward Complete instead of resuming the paused step."@en ;
+  skos:definition "An explicit operator request that clears a Work Item's paused flag. If a Step Run is still running, only the paused flag is cleared so normal advancement resumes when that Step Run finishes. If no Step Run is running, a new Step Run for the current Lifecycle Step is enqueued once when the latest run does not require Retry. Start is idempotent when not paused except for a due Postponed Step Run: before its postponedUntil deadline Start may clear Pause but does not enqueue, and at or after that deadline it enqueues a fresh Step Run for the same Step. Start is rejected for missing, terminal, or Waiting for blockers Work Items (blockers cannot be bypassed; the hold lifts only when the Issue is Implementable). When a paused Attention Work Item does not own a Work Item PR and its Issue is no longer Relevant, Start advances local cleanup toward Complete instead of resuming the paused step."@en ;
   skos:hiddenLabel "Resume"@en, "unpause"@en, "Retry"@en .
 
 [
@@ -3578,7 +3562,7 @@ rfa:StartWorkItem
 rfa:Abandon
   a owl:Class, skos:Concept, rfa:ContextTerm ;
   skos:prefLabel "Abandon"@en ;
-  skos:definition "A transition that moves a Work Item with no running Step Run to the terminal Abandoned state while preserving its history. A pending Provider Recovery Episode is cancelled. From an operational Lifecycle Step it does not remove the worktree and releases any Worker Slot; from Needs Human it must re-acquire a Worker Slot, run local cleanup, and only Abandons if cleanup succeeds—if no slot is free, the Work Item becomes Waiting for Worker Slot until admitted for that cleanup. It may be operator-directed (including from Needs Human) or applied automatically when a Refresh Job finds that a Needs Human Work Item whose latest step was Decide PR Merge, Merge PR, or Resolve PR Merge Conflict has a Work Item PR closed unmerged. Repository removal may apply it to non-running Work Items before deleting that Repository's lifecycle history. An Abandoned Work Item no longer prevents a later Implement Now request for the same Issue. Pause does not block Abandon. Abandon of a Work Item that is only Waiting for Worker Slot (never admitted, or waiting after Start) is immediate with no cleanup and no slot involved."@en ;
+  skos:definition "A transition that moves a Work Item with no running Step Run to the terminal Abandoned state while preserving its history. A pending Provider Recovery Episode is cancelled. From an operational Lifecycle Step it does not remove the worktree and withdraws any capacity request; from Needs Human it runs local cleanup and only Abandons if cleanup succeeds. It may be operator-directed (including from Needs Human) or applied automatically when a Refresh Job finds that a Needs Human Work Item whose latest step was Decide PR Merge, Merge PR, or Resolve PR Merge Conflict has a Work Item PR closed unmerged. Repository removal may apply it to non-running Work Items before deleting that Repository's lifecycle history. An Abandoned Work Item no longer prevents a later Implement Now request for the same Issue. Pause does not block Abandon. Abandon of a Work Item whose Step Run is still queued is immediate."@en ;
   skos:hiddenLabel "Delete"@en, "cancel"@en .
 
 [
@@ -3600,7 +3584,7 @@ rfa:Abandon
 rfa:Reset
   a owl:Class, skos:Concept, rfa:ContextTerm ;
   skos:prefLabel "Reset"@en ;
-  skos:definition "An operator-directed erasure of a Work Item that stops queued or running Step Runs, removes the Git worktree and branch, and deletes the Work Item, its Step Run history, and any Provider Recovery Episode so the Issue returns to Not Implemented when it remains Relevant. Unlike Abandon, Reset does not preserve history. Reset is allowed while paused, Waiting for GitHub, Waiting for Worker Slot, or Waiting for blockers and removes the Work Item entirely, releasing a Worker Slot if one was held (including when a Step Run is still finishing after Pause). Waiting for blockers has no worktree yet; Reset is the operator cancel for a queued intent. Reset does not close, update, or otherwise mutate a competing Issue-closing PR."@en ;
+  skos:definition "An operator-directed erasure of a Work Item that stops queued or running Step Runs, removes the Git worktree and branch, and deletes the Work Item, its Step Run history, and any Provider Recovery Episode so the Issue returns to Not Implemented when it remains Relevant. Unlike Abandon, Reset does not preserve history. Reset is allowed while paused, Waiting for GitHub, Waiting for Capacity, or Waiting for blockers and removes the Work Item entirely, releasing any capacity it held (including when a Step Run is still finishing after Pause). Waiting for blockers has no worktree yet; Reset is the operator cancel for a queued intent. Reset does not close, update, or otherwise mutate a competing Issue-closing PR."@en ;
   skos:hiddenLabel "Abandon"@en, "Retry"@en, "cancel"@en, "Interrupt Work Item"@en .
 
 [
@@ -3668,7 +3652,7 @@ rfa:FailedWorkItem
 rfa:DecisionNeeded
   a owl:Class, skos:Concept, rfa:ContextTerm ;
   skos:prefLabel "Decision needed"@en ;
-  skos:definition "A Needs Human handoff recorded when an agent reports a genuine unresolved scope or operator decision. The Work Item stops immediately, appears in Attention as Decision needed rather than Failed or Complete, and keeps its worktree, session, and scope handoff. Waiting releases the Worker Slot, survives restart, and is never retried or advanced autonomously. The operator answers in the existing agent session through OpenCode or Jump; chatting does not resume the harness, and the harness has no answer form or embedded chat. For a Spec Validation Work Item, explicit Resume returns to validation with its evidence and the operator's answer intact, waiting if a descendant is still open. For implementation work, explicit Resume continues that session at Implement rather than retrying late Commit against unfinished implementation; fresh verification and review follow before publication. If the decision is still unresolved, Resume returns to the same handoff. This Resume does not continue a Decide PR Merge handoff; that handoff re-enters Decide PR Merge instead of restarting implementation. Distinct from Retry and from other Needs Human outcomes."@en ;
+  skos:definition "A Needs Human handoff recorded when an agent reports a genuine unresolved scope or operator decision. The Work Item stops immediately, appears in Attention as Decision needed rather than Failed or Complete, and keeps its worktree, session, and scope handoff. Waiting takes no capacity, survives restart, and is never retried or advanced autonomously. The operator answers in the existing agent session through OpenCode or Jump; chatting does not resume the harness, and the harness has no answer form or embedded chat. For a Spec Validation Work Item, explicit Resume returns to validation with its evidence and the operator's answer intact, waiting if a descendant is still open. For implementation work, explicit Resume continues that session at Implement rather than retrying late Commit against unfinished implementation; fresh verification and review follow before publication. If the decision is still unresolved, Resume returns to the same handoff. This Resume does not continue a Decide PR Merge handoff; that handoff re-enters Decide PR Merge instead of restarting implementation. Distinct from Retry and from other Needs Human outcomes."@en ;
   skos:hiddenLabel "Failed Work Item"@en, "answer form"@en, "embedded chat"@en .
 
 [
@@ -3698,7 +3682,7 @@ rfa:DecisionNeeded
 rfa:NeedsHumanWorkItem
   a owl:Class, skos:Concept, rfa:ContextTerm ;
   skos:prefLabel "Needs Human Work Item"@en ;
-  skos:definition "A Work Item that cannot continue autonomously: either a Status Check Handoff cannot be processed autonomously or requires a human decision, Classify or `off` reaches the Check-Start Deadline without a successful status-check aggregate, Resolve PR Merge Conflict cannot rebase autonomously, Decide PR Merge requires a human (including when the effective Merge Policy is `off`), Merge PR cannot proceed after its revalidation budget is exhausted or the Forge rejects an unchanged mergeable PR or revalidation finds no successful checks except Always after the Check-Start Deadline with `no_checks`, Review exhausts its Review Fix Round limit without a clean or deferred outcome, Review cannot classify an unchanged apply-findings turn after one verdict-repair turn, or a Refresh Job observes an active Issue-closing PR that is not owned by this Work Item. It records a concise intervention reason. Entering Needs Human releases its Worker Slot. It is terminal for ordinary Lifecycle Step advancement, Pause, and Start, and it blocks a second Implement Now or Implement Locally for the same Issue. A Needs Human outcome from Investigate PR Status Checks, from a missing successful status-check aggregate on an autonomous merge path, from exhausting Review Fix Rounds, or from an unparseable unchanged apply-findings verdict may be retried after intervention, including by explicit Retry while paused and idle; other Needs Human outcomes are not eligible for Retry, including a competing Issue-closing PR stop. The operator inspects the remote PR and Resets this Work Item to discard the local attempt. A Decide PR Merge handoff is not Retryable; explicit Resume continues it at Decide PR Merge in the existing session after the operator clarifies it, without resetting history. Chatting does not resume the harness. Resume acquires a Worker Slot, is idempotent, and is not a Merge Policy override. Already Needs Human Work Items keep their original intervention reason. A Refresh Job may still leave Needs Human when a Work Item PR is present: a merged Work Item PR advances to local cleanup toward Complete (superseding the handoff). When the latest step was Decide PR Merge, Merge PR, or Resolve PR Merge Conflict and the PR was closed unmerged, Refresh Abandons after local cleanup succeeds. When the latest step was Decide PR Merge or Merge PR and the open PR is conflicting, Refresh advances to Resolve PR Merge Conflict. When the latest step was Resolve PR Merge Conflict and the open PR is no longer conflicting, Refresh advances to Watch PR Status Checks so merge decision can run again; a still-conflicting Resolve handoff stays parked. Those Refresh-driven resumptions must re-acquire a Worker Slot; if none is free, the Work Item becomes Waiting for Worker Slot until admitted. Other Needs Human causes are not auto-resumed by Refresh when the PR is still open. A Needs Human Work Item that does not own a Work Item PR Completes via local cleanup when Refresh, Retry, or Start finds the Issue no longer Relevant, except a competing Issue-closing PR stop which stays parked for Reset. A Decision needed handoff is a Needs Human outcome that Attention shows as Decision needed and that Resume continues; it is not Retry and not a Failed Work Item."@en ;
+  skos:definition "A Work Item that cannot continue autonomously: either a Status Check Handoff cannot be processed autonomously or requires a human decision, Classify or `off` reaches the Check-Start Deadline without a successful status-check aggregate, Resolve PR Merge Conflict cannot rebase autonomously, Decide PR Merge requires a human (including when the effective Merge Policy is `off`), Merge PR cannot proceed after its revalidation budget is exhausted or the Forge rejects an unchanged mergeable PR or revalidation finds no successful checks except Always after the Check-Start Deadline with `no_checks`, Review exhausts its Review Fix Round limit without a clean or deferred outcome, Review cannot classify an unchanged apply-findings turn after one verdict-repair turn, or a Refresh Job observes an active Issue-closing PR that is not owned by this Work Item. It records a concise intervention reason. It is terminal for ordinary Lifecycle Step advancement, Pause, and Start, and it blocks a second Implement Now or Implement Locally for the same Issue. A Needs Human outcome from Investigate PR Status Checks, from a missing successful status-check aggregate on an autonomous merge path, from exhausting Review Fix Rounds, or from an unparseable unchanged apply-findings verdict may be retried after intervention, including by explicit Retry while paused and idle; other Needs Human outcomes are not eligible for Retry, including a competing Issue-closing PR stop. The operator inspects the remote PR and Resets this Work Item to discard the local attempt. A Decide PR Merge handoff is not Retryable; explicit Resume continues it at Decide PR Merge in the existing session after the operator clarifies it, without resetting history. Chatting does not resume the harness. Resume queues an ordinary Step Run, is idempotent, and is not a Merge Policy override. Already Needs Human Work Items keep their original intervention reason. A Refresh Job may still leave Needs Human when a Work Item PR is present: a merged Work Item PR advances to local cleanup toward Complete (superseding the handoff). When the latest step was Decide PR Merge, Merge PR, or Resolve PR Merge Conflict and the PR was closed unmerged, Refresh Abandons after local cleanup succeeds. When the latest step was Decide PR Merge or Merge PR and the open PR is conflicting, Refresh advances to Resolve PR Merge Conflict. When the latest step was Resolve PR Merge Conflict and the open PR is no longer conflicting, Refresh advances to Watch PR Status Checks so merge decision can run again; a still-conflicting Resolve handoff stays parked. Those Refresh-driven resumptions are scheduled like any other Step Run. Other Needs Human causes are not auto-resumed by Refresh when the PR is still open. A Needs Human Work Item that does not own a Work Item PR Completes via local cleanup when Refresh, Retry, or Start finds the Issue no longer Relevant, except a competing Issue-closing PR stop which stays parked for Reset. A Decision needed handoff is a Needs Human outcome that Attention shows as Decision needed and that Resume continues; it is not Retry and not a Failed Work Item."@en ;
   skos:hiddenLabel "Failed Work Item"@en, "Failed Step Run"@en .
 
 [

@@ -249,8 +249,6 @@ describe("Provider Recovery", () => {
         const result = yield* seeded.lifecycle.runStep(seeded.implementRunId)
         expect(result._tag).toBe("processed")
         if (result._tag !== "processed") return
-        expect(result.workItem.holdsWorkerSlot).toBe(false)
-        expect(result.workItem.waitingSince).toBeNull()
         expect(result.workItem.sessionId).toBe("ses_kept")
         expect(result.workItem.worktreePath).toBe(
           "/tmp/worktrees/acme-widgets-42",
@@ -333,7 +331,6 @@ describe("Provider Recovery", () => {
           step: "implement",
           status: "queued",
         })
-        expect(resumed.holdsWorkerSlot).toBe(true)
       }),
     )
   })
@@ -663,93 +660,6 @@ describe("Provider Recovery", () => {
         expect(
           after.stepRuns.filter((run) => run.status === "queued"),
         ).toHaveLength(1)
-      }),
-    )
-  })
-
-  it("releases the Worker Slot while waiting and re-enters admission when due", async () => {
-    const steps: LifecycleStepsShape = {
-      ...successfulSteps,
-      implement: () => Effect.fail(capacityError()),
-    }
-    await run(
-      steps,
-      Effect.gen(function* () {
-        const seeded = yield* seedImplementRun
-        yield* seeded.db.updateConfig({
-          selectedAgentBackend: "codex",
-          defaultModel: "gpt-5.5",
-          defaultThinkingLevel: "low",
-          reviewModel: null,
-          reviewThinkingLevel: null,
-          maxConcurrentAgentTurns: 2,
-          maxConcurrentWorkItems: 1,
-        })
-        yield* seeded.sql.unsafe(
-          `UPDATE work_item SET holds_worker_slot = 1, waiting_since = NULL WHERE id = ?`,
-          [seeded.workItemId],
-        )
-        yield* seeded.db.storeIssue({
-          repositoryId: seeded.repositoryId,
-          issueNumber: 2,
-          title: "Other",
-          body: "body",
-          url: "https://github.com/acme/widgets/issues/2",
-          state: "OPEN",
-          githubCreatedAt: new Date(),
-          issueAuthor: null,
-          parent: null,
-          parentPosition: null,
-          hasChildren: false,
-          blockedBy: [],
-        })
-        const other = yield* seeded.lifecycle.implementNow(
-          seeded.repositoryId,
-          "2",
-        )
-        expect(other.holdsWorkerSlot).toBe(false)
-        expect(other.waitingSince).not.toBeNull()
-
-        const failed = yield* seeded.lifecycle.runStep(seeded.implementRunId)
-        expect(failed._tag).toBe("processed")
-        if (failed._tag !== "processed") return
-        expect(failed.workItem.holdsWorkerSlot).toBe(false)
-        const admittedOther = yield* seeded.lifecycle.getWorkItem(other.id)
-        expect(admittedOther.holdsWorkerSlot).toBe(true)
-
-        const episode = yield* loadEpisode(seeded.sql, seeded.workItemId)
-        yield* isolateRecoveryJob(seeded.sql)
-        yield* TestClock.adjust((episode?.next_attempt_at ?? 0) - 1_000_000)
-        const queue = yield* QueueService
-        const wake = yield* queue.rawClaim(WORK_ITEM_LIFECYCLE_QUEUE)
-        if (Option.isNone(wake)) {
-          return yield* Effect.die("expected provider recovery wake")
-        }
-        const payload = wake.value.payload as {
-          readonly generation: number
-          readonly nextAttemptAt: number
-        }
-        expect(
-          yield* seeded.lifecycle.wakeProviderRecovery({
-            workItemId: seeded.workItemId,
-            generation: payload.generation,
-            nextAttemptAt: payload.nextAttemptAt,
-          }),
-        ).toEqual({ _tag: "woke" })
-        const waiting = yield* seeded.lifecycle.getWorkItem(seeded.workItemId)
-        expect(waiting.holdsWorkerSlot).toBe(false)
-        expect(waiting.waitingSince).not.toBeNull()
-        expect(
-          waiting.stepRuns.filter((run) => run.status === "queued"),
-        ).toHaveLength(0)
-
-        yield* seeded.lifecycle.pause(other.id)
-        const reentered = yield* seeded.lifecycle.getWorkItem(seeded.workItemId)
-        expect(reentered.stepRuns.at(-1)).toMatchObject({
-          step: "implement",
-          status: "queued",
-        })
-        expect(reentered.sessionId).toBe("ses_kept")
       }),
     )
   })

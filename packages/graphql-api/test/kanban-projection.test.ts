@@ -85,28 +85,14 @@ describe("kanbanLaneFor", () => {
       status: "waiting_for_blockers",
       lane: "QUEUE",
     },
-    {
-      state: "create_worktree",
-      status: "waiting_for_worker_slot",
-      lane: "QUEUE",
-    },
-    {
-      state: "implement",
-      status: "waiting_for_worker_slot",
-      lane: "QUEUE",
-    },
-    {
-      state: "merge_pr",
-      status: "waiting_for_worker_slot",
-      lane: "QUEUE",
-    },
+    { state: "create_worktree", status: "queued", lane: "QUEUE" },
     {
       state: "create_worktree",
       status: "waiting_for_ci_repair",
       lane: "QUEUE",
     },
   ] as const)(
-    "places blocked or not-admitted $state in Queue",
+    "places work that has not started ($state / $status) in Queue",
     ({ state, status, lane }) => {
       expect(kanbanLaneFor({ state, status })).toBe(lane)
     },

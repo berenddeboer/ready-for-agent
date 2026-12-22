@@ -9,6 +9,7 @@ import {
   AssessChangesStartingCommitMissingError,
   AssessChangesWorktreeContextMissingError,
 } from "./assess-changes-errors.js"
+import { asAgentDecision } from "./capacity-gate.js"
 import { runGitInWorktree } from "./checkout-execution.js"
 import { buildCiRepairNoChangeConfirmationPrompt } from "./ci-repair-work-item.js"
 import { GitCommandError } from "./create-worktree-errors.js"
@@ -209,6 +210,7 @@ const confirmNoObservableChange = (
           context.maxDuration ?? DEFAULT_LIFECYCLE_MAX_DURATIONS.assess_changes,
       })
       .pipe(
+        asAgentDecision,
         Effect.mapError(
           (cause) =>
             new AssessChangesOpenCodeError({

@@ -64,10 +64,13 @@ export function ProviderRecoveryStatus({
   recovery,
   nowMs,
   paused,
+  queuedMessage = null,
 }: {
   readonly recovery: ProviderRecoveryView | null
   readonly nowMs: number
   readonly paused: boolean
+  /** What a Queued retry waits for, shown instead of "retrying". */
+  readonly queuedMessage?: string | null
 }) {
   if (recovery === null) {
     return null
@@ -116,7 +119,7 @@ export function ProviderRecoveryStatus({
     return (
       <div data-provider-recovery="retrying">
         <p className={ui.statusMessage} role="status">
-          {PROVIDER_RECOVERY_RETRYING_MESSAGE}
+          {queuedMessage ?? PROVIDER_RECOVERY_RETRYING_MESSAGE}
         </p>
         {episode.escalated ? (
           <div data-provider-recovery-escalation="true">

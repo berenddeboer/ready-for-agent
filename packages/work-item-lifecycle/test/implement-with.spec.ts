@@ -382,7 +382,6 @@ describe("implementWith", () => {
           expect(unblocked.autoMergeOverride).toBe(true)
           expect(unblocked.pauseBeforeStep).toBeNull()
           expect(unblocked.waitingForBlockers).toBe(false)
-          expect(unblocked.holdsWorkerSlot).toBe(true)
           expect(unblocked.stepRuns).toHaveLength(1)
 
           const blocked = covered[1]!
@@ -393,7 +392,6 @@ describe("implementWith", () => {
           expect(blocked.autoMergeOverride).toBe(true)
           expect(blocked.pauseBeforeStep).toBeNull()
           expect(blocked.waitingForBlockers).toBe(true)
-          expect(blocked.holdsWorkerSlot).toBe(false)
           expect(blocked.stepRuns).toHaveLength(0)
 
           expect(yield* lifecycle.listWorkItemsForIssue(repo.id, "33")).toEqual(
@@ -449,8 +447,7 @@ describe("implementWith", () => {
                  worktree_path = '/tmp/worktrees/parent-adopt',
                  pull_request_number = 88,
                  failure_code = 'needs_human',
-                 failure_message = 'Human merge required',
-                 holds_worker_slot = 0
+                 failure_message = 'Human merge required'
              WHERE id = ?`,
             [existing.id],
           )
@@ -531,7 +528,6 @@ describe("implementWith", () => {
 
           const released = yield* lifecycle.getWorkItem(held.id)
           expect(released.waitingForBlockers).toBe(false)
-          expect(released.holdsWorkerSlot).toBe(true)
           expect(released.pauseBeforeStep).toBeNull()
           expect(released.executionProfile).toEqual(
             expectedExplicitReviewProfile,
@@ -1432,14 +1428,12 @@ describe("implementWith", () => {
         })
         yield* storeOpenLeafIssue(db, repo.id, 11)
         yield* storeOpenLeafIssue(db, repo.id, 12)
-        const first = yield* lifecycle.implementNow(repo.id, "11")
-        expect(first.waitingSince).toBeNull()
+        yield* lifecycle.implementNow(repo.id, "11")
         const [waiter] = yield* lifecycle.implementWith(
           repo.id,
           "12",
           sameAsBuildProfile,
         )
-        expect(waiter.waitingSince).not.toBeNull()
         expect(waiter.executionProfile).toEqual({
           agentBackend: "opencode",
           build: { model: "build-model", thinkingLevel: "high" },
@@ -1996,7 +1990,6 @@ describe("implementWith", () => {
         expect(yield* lifecycle.releaseWaitingForBlockers(repo.id)).toBe(1)
         const released = yield* lifecycle.getWorkItem(child.id)
         expect(released.waitingForBlockers).toBe(false)
-        expect(released.holdsWorkerSlot).toBe(true)
         expect(released.stepRuns).toHaveLength(1)
       }).pipe(Effect.provide(lifecycleLayer(catalogLayer()))),
     )

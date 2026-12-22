@@ -120,8 +120,8 @@ export function kanbanLaneFor(workItem: {
 
   if (
     status === "WAITING_FOR_BLOCKERS" ||
-    status === "WAITING_FOR_WORKER_SLOT" ||
-    (status === "WAITING_FOR_CI_REPAIR" && state === "CREATE_WORKTREE")
+    ((status === "QUEUED" || status === "WAITING_FOR_CI_REPAIR") &&
+      state === "CREATE_WORKTREE")
   ) {
     return "QUEUE"
   }

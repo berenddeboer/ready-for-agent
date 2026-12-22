@@ -122,7 +122,6 @@ describe("refreshLoadedRepository", () => {
                   )
                   return 1
                 }),
-              admitWaitingWorkItems: Effect.succeed(0),
               completeParkedAttentionWhenIssueNoLongerRelevant: (
                 repositoryId,
               ) =>
@@ -204,7 +203,6 @@ describe("refreshLoadedRepository", () => {
     timingHistory: unused,
     continueAfterHumanPrOutcome: unused,
     stopForCompetingIssueClosingPullRequests: () => Effect.succeed(0),
-    admitWaitingWorkItems: Effect.succeed(0),
     completeParkedAttentionWhenIssueNoLongerRelevant: () => Effect.succeed(0),
     releaseWaitingForBlockers: () => Effect.succeed(0),
     releaseWaitingForCiRepair: () => Effect.succeed(0),

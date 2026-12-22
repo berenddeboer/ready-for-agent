@@ -13,7 +13,7 @@ import { LinearService } from "@ready-for-agent/linear-service"
 import { SqliteQueueServiceLive } from "@ready-for-agent/sqlite-queue-service"
 import {
   type CheckoutExecutionShape,
-  SharedAgentTurnAdmissionLive,
+  SharedCapacityGateLive,
   WorkItemLifecycle,
   WorkItemLifecycleLive,
   localCheckoutExecution,
@@ -213,7 +213,7 @@ it.each(
     const layers = () =>
       Layer.merge(WorkItemLifecycleLive, IssueReconcilerLive).pipe(
         Layer.provideMerge(makeLifecycleStepsLive(checkout)),
-        Layer.provideMerge(SharedAgentTurnAdmissionLive),
+        Layer.provideMerge(SharedCapacityGateLive),
         Layer.provideMerge(
           stubActiveAgentBackendLayer({
             startTurn: (_id, turn) => validate(turn, `validator-${++sessions}`),
@@ -331,7 +331,6 @@ it.each(
             })
             const held = yield* run(item.id, "validate_spec")
             expect(held.state).toBe("validate_spec")
-            expect(held.holdsWorkerSlot).toBe(false)
           }
           yield* poll
           expect(

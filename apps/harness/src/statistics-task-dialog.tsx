@@ -212,9 +212,9 @@ export function StatisticsTaskDialog({
       </div>
       <p className="mt-5 text-xs text-ink-dim">
         Execution is summed start-to-finish time, including internal waits and
-        fix loops. Queueing does not include all Worker Slot holds, pauses or
-        human attention. Historical data does not support a reliable split of
-        all elapsed time into those categories.
+        fix loops. Queueing does not include all capacity waits, pauses or human
+        attention. Historical data does not support a reliable split of all
+        elapsed time into those categories.
       </p>
     </dialog>
   )

@@ -1,6 +1,7 @@
 import { dirname } from "node:path"
 import { Effect, FileSystem } from "effect"
 import { AgentBackend, agentBackendLabel } from "@ready-for-agent/agent-backend"
+import { LOCAL_WORK, withCapacity } from "./capacity-gate.js"
 import { runGitInWorktree } from "./checkout-execution.js"
 import { parseDecisionNeeded } from "./decision-needed.js"
 import type { LifecycleStepContext } from "./lifecycle-steps.js"
@@ -188,12 +189,15 @@ export const preCommit = (context: LifecycleStepContext) =>
         })
       }
 
-      const hook = yield* runGitInWorktree(worktreePath, [
-        "hook",
-        "run",
-        "--ignore-missing",
-        "pre-commit",
-      ])
+      const hook = yield* withCapacity(
+        LOCAL_WORK,
+        runGitInWorktree(worktreePath, [
+          "hook",
+          "run",
+          "--ignore-missing",
+          "pre-commit",
+        ]),
+      )
       if (hook.exitCode === 0) {
         return
       }

@@ -71,6 +71,19 @@ describe("ProviderRecoveryStatus", () => {
     expect(html).not.toContain("Retry to continue")
   })
 
+  test("names the concurrency limit a retry waits for", () => {
+    const html = renderToStaticMarkup(
+      <ProviderRecoveryStatus
+        recovery={recovery({ status: "IN_ATTEMPT", nextAttemptAt: null })}
+        nowMs={now}
+        paused={false}
+        queuedMessage="Waiting for local machine concurrency"
+      />,
+    )
+    expect(html).toContain("Waiting for local machine concurrency")
+    expect(html).not.toContain("Retrying the same model")
+  })
+
   test("recovered clears the outage warning", () => {
     const html = renderToStaticMarkup(
       <ProviderRecoveryStatus

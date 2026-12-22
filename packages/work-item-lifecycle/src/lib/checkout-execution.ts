@@ -21,6 +21,8 @@ export interface CheckoutExecutionShape {
   ) => string
   readonly runWithSecrets: typeof runOwnedWithSecrets
   readonly spawn: typeof spawnOwned
+  /** The checkout runs elsewhere, so its work takes no local capacity. */
+  readonly remote?: boolean
 }
 
 export const localCheckoutExecution: CheckoutExecutionShape = {

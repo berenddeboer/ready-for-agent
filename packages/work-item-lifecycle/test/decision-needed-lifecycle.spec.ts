@@ -178,7 +178,6 @@ describe("Decision needed lifecycle handoff", () => {
             "signed enrollment",
           )
           expect(afterImplement.workItem.sessionId).toBe("ses_decision")
-          expect(afterImplement.workItem.holdsWorkerSlot).toBe(false)
           expect(afterImplement.workItem.worktreePath).toBe(worktree)
           expect(
             afterImplement.workItem.stepRuns.some(

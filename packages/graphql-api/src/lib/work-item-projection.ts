@@ -18,11 +18,11 @@ import {
   STEP_RUN_REASON,
   type StatusCheckHandoffOutcome,
   type StepRunRecord,
-  WAITING_FOR_WORKER_SLOT_MESSAGE,
   type WorkItemRecord,
   formatProviderRecoveryApiMessage,
   formatWaitingForBlockersMessage,
   formatWaitingForCiRepairMessage,
+  isCapacityWaitReason,
   isMergeAssessmentResumeHandoff,
   isRetryableFailedWorkItem,
   isRetryableNeedsHumanWorkItem,
@@ -99,7 +99,6 @@ export type WorkItemStatus =
   | "abandoned"
   | "needs_human"
   | "needs_human_review"
-  | "waiting_for_worker_slot"
   | "waiting_for_blockers"
   | "waiting_for_ci_repair"
   | "waiting_for_ci_to_finish"
@@ -190,14 +189,14 @@ const isWaitingForCiToFinish = (workItem: WorkItemRecord): boolean => {
   )
 }
 
-/** Running Step Run blocked on maxConcurrentAgentTurns → operator Queued. */
-const isWaitingForAgentTurn = (stepRun: StepRunRecord): boolean =>
-  stepRun.status === "running" &&
-  (stepRun.reasonCode === STEP_RUN_REASON.waitingForAgentTurn ||
+/** Step Run waiting for model or local machine capacity → operator Queued. */
+const isWaitingForCapacity = (stepRun: StepRunRecord): boolean =>
+  (stepRun.status === "queued" || stepRun.status === "running") &&
+  (isCapacityWaitReason(stepRun.reasonCode) ||
     stepRun.reasonCode === "waiting_for_opencode_session")
 
 const stepRunDisplayStatus = (stepRun: StepRunRecord): WorkItemStatus =>
-  isWaitingForAgentTurn(stepRun) ? "queued" : stepRun.status
+  isWaitingForCapacity(stepRun) ? "queued" : stepRun.status
 
 export const workItemIsTerminal = (
   workItem: WorkItemRecord,
@@ -225,7 +224,6 @@ const higherPriorityWorkItemStatus = (
     // Readmitting a postponed poll does not end the CI wait.
     return "waiting_for_ci_to_finish"
   }
-  if (workItem.waitingSince !== null) return "waiting_for_worker_slot"
   if (workItem.paused) return "needs_human_review"
   if (workItem.waitingForCiRepair) return "waiting_for_ci_repair"
   return null
@@ -241,7 +239,6 @@ export const workItemPostponedUntil = (
 ): Date | null => {
   if (
     higherPriorityWorkItemStatus(workItem) !== null ||
-    workItem.holdsWorkerSlot ||
     hasActiveStepRunBeforeLatest(workItem)
   ) {
     return null
@@ -320,11 +317,7 @@ const decisionNeededLabel = (workItem: WorkItemRecord): string | null =>
     : null
 
 export const workItemCanRetry = (workItem: WorkItemRecord): boolean => {
-  if (
-    workItem.waitingSince != null ||
-    workItem.waitingForBlockers ||
-    workItem.waitingForCiRepair
-  ) {
+  if (workItem.waitingForBlockers || workItem.waitingForCiRepair) {
     return false
   }
 
@@ -402,6 +395,7 @@ export const workItemStatusLabel = (
   if (
     episode?.status === "in_attempt" &&
     workItemHasActiveStepRun(workItem) &&
+    status !== "queued" &&
     !workItem.paused
   ) {
     return "Retrying"
@@ -447,11 +441,12 @@ export const workItemStatusMessage = (
   if (higherPriorityWorkItemStatus(workItem) === "waiting_for_ci_to_finish") {
     return "Failed jobs will be retried when the remaining jobs finish."
   }
-  if (workItem.waitingSince != null) {
-    return WAITING_FOR_WORKER_SLOT_MESSAGE
-  }
   if (workItem.paused) {
     return workItem.failureMessage
+  }
+  const waiting = latestStepRun(workItem)
+  if (waiting !== undefined && isWaitingForCapacity(waiting)) {
+    return waiting.reasonMessage
   }
   const recoveryMessage =
     options?.providerRecovery == null

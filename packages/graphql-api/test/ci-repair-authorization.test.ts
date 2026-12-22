@@ -600,7 +600,6 @@ describe("Authorize incident-scoped CI Repair", () => {
       }),
     )
     expect(record.waitingForCiRepair).toBe(false)
-    expect(record.holdsWorkerSlot).toBe(true)
     expect(record.stepRuns.length).toBeGreaterThan(0)
   })
 
@@ -821,7 +820,7 @@ describe("Authorize incident-scoped CI Repair", () => {
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient
         yield* sql.unsafe(
-          `UPDATE work_item SET state = 'complete', holds_worker_slot = 0 WHERE id = ?`,
+          `UPDATE work_item SET state = 'complete' WHERE id = ?`,
           [created.id],
         )
       }),
@@ -866,16 +865,14 @@ describe("Authorize incident-scoped CI Repair", () => {
         yield* sql.unsafe(
           `UPDATE work_item
            SET state = 'failed',
-               failure_code = ?,
-               holds_worker_slot = 0
+               failure_code = ?
            WHERE id = ?`,
           [RETRYABLE_FAILED_WORK_ITEM_CODE, created.retryable.id],
         )
         yield* sql.unsafe(
           `UPDATE work_item
            SET state = 'failed',
-               failure_code = 'handler_failed',
-               holds_worker_slot = 0
+               failure_code = 'handler_failed'
            WHERE id = ?`,
           [created.finished.id],
         )
@@ -950,7 +947,7 @@ describe("Authorize incident-scoped CI Repair", () => {
     )
   })
 
-  test("a CI Repair waits for an ordinary Worker Slot when capacity is full", async () => {
+  test("a CI Repair is queued at once even when the local limit is one", async () => {
     const setup = await seedRepository(47, 1)
     await addIssue(setup.repository.id, 48)
     await closeGate(setup.repository)
@@ -979,9 +976,7 @@ describe("Authorize incident-scoped CI Repair", () => {
         }
       }
     }
-    expect(secondPayload.data?.implementCiRepair.status).toBe(
-      "WAITING_FOR_WORKER_SLOT",
-    )
+    expect(secondPayload.data?.implementCiRepair.status).toBe("QUEUED")
     expect(secondPayload.data?.implementCiRepair.ciRepair.active).not.toBeNull()
 
     const record = await runtime.runPromise(
@@ -993,9 +988,7 @@ describe("Authorize incident-scoped CI Repair", () => {
       }),
     )
     expect(record.waitingForCiRepair).toBe(false)
-    expect(record.holdsWorkerSlot).toBe(false)
-    expect(record.waitingSince).not.toBeNull()
-    expect(record.stepRuns).toHaveLength(0)
+    expect(record.stepRuns).toHaveLength(1)
   })
 
   test("multiple CI Repairs may be authorized for one incident", async () => {
@@ -1033,7 +1026,7 @@ describe("Authorize incident-scoped CI Repair", () => {
         ]
       }),
     )
-    expect(records.every((item) => item.holdsWorkerSlot)).toBe(true)
+    expect(records.every((item) => item.stepRuns.length === 1)).toBe(true)
     expect(records.every((item) => !item.waitingForCiRepair)).toBe(true)
   })
 

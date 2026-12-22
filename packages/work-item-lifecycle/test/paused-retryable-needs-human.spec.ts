@@ -189,7 +189,6 @@ describe("explicit Retry of a paused idle retryable Needs Human handoff", () => 
     }
     expect(afterReview.workItem.state).toBe("needs_human")
     expect(afterReview.workItem.failureCode).toBe("needs_human")
-    expect(afterReview.workItem.holdsWorkerSlot).toBe(false)
     return { repository, created: afterReview.workItem, lifecycle }
   })
 
@@ -255,7 +254,6 @@ describe("explicit Retry of a paused idle retryable Needs Human handoff", () => 
         expect(drained.workItem.paused).toBe(true)
         expect(drained.workItem.state).toBe("needs_human")
         expect(drained.workItem.failureMessage).toBe(reason)
-        expect(drained.workItem.holdsWorkerSlot).toBe(false)
         expect(
           drained.workItem.stepRuns.some(
             (run) => run.status === "queued" || run.status === "running",
@@ -320,69 +318,6 @@ describe("explicit Retry of a paused idle retryable Needs Human handoff", () => 
           step: "review",
           status: "queued",
         })
-      }),
-    )
-  })
-
-  it("enters Waiting for Worker Slot on Retry and later creates exactly one Review Step Run", () => {
-    const reason = REVIEW_FIX_LIMIT_REASON
-    const steps: LifecycleStepsShape = {
-      ...successfulSteps,
-      review: () => Effect.succeed({ _tag: "needs_human" as const, reason }),
-    }
-
-    return runWithSteps(
-      steps,
-      Effect.gen(function* () {
-        const db = yield* DbService
-        const { created, lifecycle } = yield* driveToReviewNeedsHuman
-        yield* persistPaused(created.id)
-
-        const config = yield* db.getConfig
-        yield* db.updateConfig({
-          selectedAgentBackend: config.selectedAgentBackend,
-          defaultModel: config.defaultModel,
-          defaultThinkingLevel: config.defaultThinkingLevel,
-          reviewModel: config.reviewModel,
-          reviewThinkingLevel: config.reviewThinkingLevel,
-          maxConcurrentAgentTurns: config.maxConcurrentAgentTurns,
-          maxConcurrentWorkItems: 1,
-        })
-
-        const holderSeed = yield* seedIssue({
-          projectPath: "acme/holder",
-          issueNumber: 101,
-        })
-        const held = yield* lifecycle.implementNow(
-          holderSeed.repository.id,
-          holderSeed.issue.nativeId,
-        )
-        expect(held.holdsWorkerSlot).toBe(true)
-
-        const retried = yield* lifecycle.retry(created.id)
-        expect(retried.paused).toBe(false)
-        expect(retried.state).toBe("review")
-        expect(retried.waitingSince).not.toBeNull()
-        expect(retried.holdsWorkerSlot).toBe(false)
-        expect(
-          retried.stepRuns.filter(
-            (run) => run.status === "queued" || run.status === "running",
-          ),
-        ).toHaveLength(0)
-
-        yield* lifecycle.reset(held.id)
-        const afterReset = yield* lifecycle.getWorkItem(created.id)
-        if (afterReset.waitingSince !== null) {
-          expect(yield* lifecycle.admitWaitingWorkItems).toBeGreaterThan(0)
-        }
-        const admitted = yield* lifecycle.getWorkItem(created.id)
-        expect(admitted.waitingSince).toBeNull()
-        expect(admitted.holdsWorkerSlot).toBe(true)
-        expect(
-          admitted.stepRuns.filter(
-            (run) => run.step === "review" && run.status === "queued",
-          ),
-        ).toHaveLength(1)
       }),
     )
   })
@@ -517,8 +452,7 @@ describe("explicit Retry of a paused idle retryable Needs Human handoff", () => 
            SET state = 'needs_human',
                paused = 1,
                failure_code = 'needs_human',
-               failure_message = ?,
-               holds_worker_slot = 0
+               failure_message = ?
            WHERE id = ?`,
           [decideReason, decideItem.id],
         )

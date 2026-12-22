@@ -199,7 +199,6 @@ export const snapshotRetryTargets = (input: {
             paused: workItem.paused,
             waitingForBlockers: workItem.waitingForBlockers,
             waitingForCiRepair: workItem.waitingForCiRepair,
-            waitingSince: workItem.waitingSince,
             pullRequestNumber: workItem.pullRequestNumber,
             failureCode: workItem.failureCode,
             latestStatus: latest?.status,

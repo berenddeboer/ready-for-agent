@@ -492,13 +492,19 @@ rfa:WaitingForAgentTurnReason
   a rfa:StepRunReason ;
   skos:notation "waiting_for_agent_turn" ;
   skos:definition
-    "Mid-run: the Step Run is Running but blocked on maxConcurrentAgentTurns."@en .
+    "Waiting for model capacity because maxConcurrentAgentTurns is reached. A Step Run still waiting for its first capacity stays Queued; a later wait is mid-run."@en .
+
+rfa:WaitingForLocalCapacityReason
+  a rfa:StepRunReason ;
+  skos:notation "waiting_for_local_capacity" ;
+  skos:definition
+    "Waiting for local machine capacity because maxConcurrentWorkItems is reached. A Step Run still waiting for its first capacity stays Queued; a later wait is mid-run."@en .
 
 rfa:WaitingForSpecHierarchyReason
   a rfa:StepRunReason ;
   skos:notation "waiting_for_spec_hierarchy" ;
   skos:definition
-    "Validate Spec did not start an Agent Turn because the original Issue Tracker did not confirm a complete, nonempty, closed hierarchy. Release the Worker Slot and wait for a new all-closed observation."@en .
+    "Validate Spec did not start an Agent Turn because the original Issue Tracker did not confirm a complete, nonempty, closed hierarchy. Take no capacity and wait for a new all-closed observation."@en .
 
 rfa:WorkerRestartedReason
   a rfa:StepRunReason ;
@@ -657,7 +663,7 @@ rfa:DecidePrMerge
   rfa:retryable true ;
   skos:prefLabel "Decide PR Merge"@en ;
   skos:definition
-    "The Lifecycle Step that decides whether a settled Work Item PR may be merged by the harness or requires a human. A Needs Human handoff from this step, including an already-persisted generic needs_human record whose latest succeeded Step Run is Decide PR Merge with a null reason, exposes explicit Resume. Resume re-enters this step in the existing session, reconciles the operator's clarification, and does not restart Implement, recreate the PR, or reset history. Chatting in the session does not resume the harness and is not merge authorization. A stale interactive CLANKER_MERGE marker does not bypass a fresh assessment or the normal merge path. If the assessment is still unresolved, the Work Item remains an explained resumable Needs Human handoff. An approved decision continues to Merge PR. Resume acquires an ordinary Worker Slot, is idempotent, and is not a Merge Policy override; Off does not become an automated merge."@en .
+    "The Lifecycle Step that decides whether a settled Work Item PR may be merged by the harness or requires a human. A Needs Human handoff from this step, including an already-persisted generic needs_human record whose latest succeeded Step Run is Decide PR Merge with a null reason, exposes explicit Resume. Resume re-enters this step in the existing session, reconciles the operator's clarification, and does not restart Implement, recreate the PR, or reset history. Chatting in the session does not resume the harness and is not merge authorization. A stale interactive CLANKER_MERGE marker does not bypass a fresh assessment or the normal merge path. If the assessment is still unresolved, the Work Item remains an explained resumable Needs Human handoff. An approved decision continues to Merge PR. Resume queues an ordinary Step Run, is idempotent, and is not a Merge Policy override; Off does not become an automated merge."@en .
 
 rfa:MergePr
   a owl:Class, owl:NamedIndividual, skos:Concept,
@@ -954,7 +960,7 @@ rfa:InterruptWorkItem
   owl:disjointWith rfa:PauseWorkItem, rfa:Reset .
 
 rfa:WaitingForBlockers
-  owl:disjointWith rfa:AdmittedWorkItem .
+  owl:disjointWith rfa:WaitingForCapacity .
 
 rfa:MergePolicyOff
   a owl:Class ;

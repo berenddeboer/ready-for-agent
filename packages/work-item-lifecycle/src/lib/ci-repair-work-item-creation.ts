@@ -87,14 +87,6 @@ export interface CiRepairWorkItemCreationDeps {
     WorkItemRecord,
     WorkItemNotFoundError | WorkItemLifecycleDatabaseError
   >
-  readonly maxWorkerSlots: () => Effect.Effect<
-    number,
-    WorkItemLifecycleDatabaseError | DatabaseError
-  >
-  readonly countOccupiedWorkerSlots: () => Effect.Effect<
-    number,
-    WorkItemLifecycleDatabaseError
-  >
   readonly enqueueStepRunForWorkItem: (
     workItemId: string,
     step: OperationalLifecycleStep,
@@ -295,10 +287,6 @@ const createCiRepairWorkItem = (
         return yield* deps.sql
           .withTransaction(
             Effect.gen(function* () {
-              const limit = yield* deps.maxWorkerSlots()
-              const occupied = yield* deps.countOccupiedWorkerSlots()
-              const admit = occupied < limit
-              const waitingSince = admit ? null : now
               yield* deps.sql.unsafe(
                 `INSERT INTO work_item (
                    id, repository_id, origin,
@@ -307,8 +295,7 @@ const createCiRepairWorkItem = (
                    issue_number, issue_tracker, issue_native_id,
                    issue_display_id, issue_url, agent_backend,
                    issue_title, state, state_ready_at, paused,
-                   waiting_since, waiting_for_blockers, waiting_for_ci_repair,
-                   merge_mode, holds_worker_slot,
+                   waiting_for_blockers, waiting_for_ci_repair, merge_mode,
                    pause_before_step, created_at, updated_at
                  ) VALUES (
                    ?, ?, 'ci_repair',
@@ -316,8 +303,7 @@ const createCiRepairWorkItem = (
                    NULL, NULL, NULL,
                    NULL, NULL, ?,
                    ?, ?, ?, 0,
-                   ?, 0, 0,
-                   'ordinary', ?,
+                   0, 0, 'ordinary',
                    NULL, ?, ?
                  )`,
                 [
@@ -330,15 +316,11 @@ const createCiRepairWorkItem = (
                   ciRepairIssueTitle(evidence.defaultBranch),
                   step,
                   now,
-                  waitingSince,
-                  admit ? 1 : 0,
                   now,
                   now,
                 ],
               )
-              if (admit) {
-                yield* deps.enqueueStepRunForWorkItem(workItemId, step, now)
-              }
+              yield* deps.enqueueStepRunForWorkItem(workItemId, step, now)
               return workItemId
             }),
           )

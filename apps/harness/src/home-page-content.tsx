@@ -315,7 +315,6 @@ type WorkItemStatus =
   | "ABANDONED"
   | "NEEDS_HUMAN"
   | "NEEDS_HUMAN_REVIEW"
-  | "WAITING_FOR_WORKER_SLOT"
   | "WAITING_FOR_BLOCKERS"
   | "WAITING_FOR_CI_REPAIR"
   | "WAITING_FOR_CI_TO_FINISH"
@@ -4793,6 +4792,7 @@ export function WorkItemLifecycleStatus({
         }
         nowMs={nowMs}
         paused={workItem.paused}
+        queuedMessage={status === "QUEUED" ? workItem.statusMessage : null}
       />
       {workItem.decisionRequest != null ? (
         <div

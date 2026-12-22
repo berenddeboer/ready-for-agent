@@ -29,6 +29,7 @@ import {
   forgeDisplayName,
   resolveAgentTurnForgeAuth,
 } from "./agent-turn-forge-auth.js"
+import { asAgentDecision } from "./capacity-gate.js"
 import { forgeObservation } from "./forge-observation.js"
 import type { LifecycleStepContext } from "./lifecycle-steps.js"
 import {
@@ -1182,7 +1183,7 @@ export const investigatePrStatusChecks = (context: LifecycleStepContext) =>
           const fallback = yield* continueInvestigationTurn(
             buildInvestigationOutcomeFallbackPrompt(repository.forge),
             fallbackPhase,
-          )
+          ).pipe(asAgentDecision)
           outcome = parseReply(fallback).outcome
         }
         if (outcome === null) {

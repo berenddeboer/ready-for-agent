@@ -56,12 +56,10 @@ const baseWorkItem = {
   state: "implement",
   stateReadyAt: new Date("2026-07-14T08:00:00.000Z"),
   paused: false,
-  waitingSince: null,
   waitingForBlockers: false,
   waitingForCiRepair: false,
   mergeMode: "ordinary",
   autoMergeOverride: null,
-  holdsWorkerSlot: false,
   pauseBeforeStep: null,
   worktreePath: null,
   startingCommitOid: null,
@@ -231,7 +229,6 @@ describe("snapshotRetryTargets", () => {
     issueNumber: 34,
     state: "needs_human",
     paused: true,
-    holdsWorkerSlot: false,
     stepRuns: [{ ...baseStepRun, step: "review", status: "succeeded" }],
   })
   const postponed = workItemWith({
@@ -250,13 +247,7 @@ describe("snapshotRetryTargets", () => {
   const running = workItemWith({
     id: "wi-running",
     issueNumber: 27,
-    holdsWorkerSlot: true,
     stepRuns: [{ ...baseStepRun, status: "running", finishedAt: null }],
-  })
-  const waitingSlot = workItemWith({
-    id: "wi-waiting-slot",
-    issueNumber: 28,
-    waitingSince: new Date("2026-07-14T08:05:00.000Z"),
   })
   const waitingBlockers = workItemWith({
     id: "wi-waiting-blockers",
@@ -296,7 +287,6 @@ describe("snapshotRetryTargets", () => {
     complete,
     terminalFailed,
     waitingBlockers,
-    waitingSlot,
     running,
     postponed,
     paused,

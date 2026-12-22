@@ -125,8 +125,8 @@ describe("lifecycleFocusLaneFor", () => {
     ).toBeNull()
     expect(
       lifecycleFocusLaneFor({
-        state: "IMPLEMENT",
-        status: "WAITING_FOR_WORKER_SLOT",
+        state: "CREATE_WORKTREE",
+        status: "QUEUED",
       }),
     ).toBeNull()
     expect(

@@ -93,7 +93,6 @@ const isValidProbeOwner = (sql: SqlClient, workItemId: string) =>
     const rows = (yield* sql.unsafe(
       `SELECT e.status AS episode_status,
               w.paused AS paused,
-              w.waiting_since AS waiting_since,
               w.waiting_for_blockers AS waiting_for_blockers,
               w.waiting_for_ci_repair AS waiting_for_ci_repair,
               w.state AS state,
@@ -109,7 +108,6 @@ const isValidProbeOwner = (sql: SqlClient, workItemId: string) =>
     )) as readonly {
       readonly episode_status: string
       readonly paused: number | boolean
-      readonly waiting_since: number | null
       readonly waiting_for_blockers: number | boolean
       readonly waiting_for_ci_repair: number | boolean
       readonly state: string
@@ -131,10 +129,7 @@ const isValidProbeOwner = (sql: SqlClient, workItemId: string) =>
     if (row.episode_status !== "in_attempt") {
       return false
     }
-    if (Number(row.active_steps) > 0) {
-      return true
-    }
-    return row.waiting_since !== null && row.waiting_since !== undefined
+    return Number(row.active_steps) > 0
   })
 
 const clearAbandonedProbe = (sql: SqlClient, cooldownId: string, now: number) =>
@@ -1001,7 +996,7 @@ export const settleProviderRecoveryCooldown = (input: {
 
 /**
  * Admit at most one probe for a cooling scope. A lost race or a still-valid
- * owner does not take a Worker Slot.
+ * owner does not start a Step Run.
  */
 export const gateProviderRecoveryProbe = (input: {
   readonly sql: SqlClient
@@ -1134,8 +1129,8 @@ const hasPendingRecoveryJob = (
   })
 
 /**
- * Restart recovery: a probe lease with no queued or running Step Run and no
- * slot wait is abandoned. Re-schedule that owner, or the next eligible item,
+ * Restart recovery: a probe lease with no queued or running Step Run
+ * is abandoned. Re-schedule that owner, or the next eligible item,
  * without extending backoff merely because the process died.
  */
 export const reconcileAbandonedProviderRecoveryProbes = (input: {
@@ -1161,7 +1156,6 @@ export const reconcileAbandonedProviderRecoveryProbes = (input: {
              AND e.status = 'in_attempt'
              AND w.paused = 0
              AND w.waiting_for_blockers = 0
-             AND w.waiting_since IS NULL
              AND w.waiting_for_ci_repair = 0
              AND NOT EXISTS (
                SELECT 1 FROM step_run s

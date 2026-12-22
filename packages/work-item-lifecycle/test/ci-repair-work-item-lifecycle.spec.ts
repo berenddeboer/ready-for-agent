@@ -414,7 +414,6 @@ describe("CI Repair Work Item lifecycle", () => {
           },
         ])
         expect(started.waitingForCiRepair).toBe(false)
-        expect(started.holdsWorkerSlot).toBe(true)
         expect(started.state).toBe("create_worktree")
 
         const authorizations = (yield* sql.unsafe(
@@ -480,7 +479,6 @@ describe("CI Repair Work Item lifecycle", () => {
         const repair = yield* lifecycle.startCiRepair(repository.id)
         expect(repair.origin).toBe("ci_repair")
         expect(repair.waitingForCiRepair).toBe(false)
-        expect(repair.holdsWorkerSlot).toBe(true)
 
         const ordinary = yield* lifecycle.implementNow(
           repository.id,
@@ -581,110 +579,6 @@ describe("CI Repair Work Item lifecycle", () => {
         expect(yield* lifecycle.considerAutomaticCiRepair(ready.id)).toBeNull()
         const manual = yield* lifecycle.startCiRepair(ready.id)
         expect(manual.id).toBe(started?.id)
-      }),
-    ))
-
-  it("waits behind a running holder, then takes the next Worker Slot ahead of an older ordinary waiter", () =>
-    run(
-      Effect.gen(function* () {
-        const lifecycle = yield* WorkItemLifecycle
-        const db = yield* DbService
-        const config = yield* db.getConfig
-        yield* db.updateConfig({
-          selectedAgentBackend: "opencode",
-          defaultModel:
-            config.defaultModel ?? "opencode/deepseek-v4-flash-free",
-          defaultThinkingLevel: config.defaultThinkingLevel ?? "low",
-          reviewModel: config.reviewModel,
-          reviewThinkingLevel: config.reviewThinkingLevel,
-          maxConcurrentAgentTurns: config.maxConcurrentAgentTurns,
-          maxConcurrentWorkItems: 1,
-        })
-        const repository = yield* seedRepository({
-          localPath: "/repos/acme/queue.git",
-          paused: false,
-          automaticCiRepair: false,
-          closed: false,
-        })
-        const store = (issueNumber: number) =>
-          db.storeIssue({
-            repositoryId: repository.id,
-            issueNumber,
-            title: `Issue ${issueNumber}`,
-            body: "body",
-            url: `https://github.com/acme/widgets/issues/${issueNumber}`,
-            state: "OPEN",
-            githubCreatedAt: new Date("2026-01-15T12:00:00.000Z"),
-            issueAuthor: null,
-            parent: null,
-            parentPosition: null,
-            hasChildren: false,
-            blockedBy: [],
-          })
-        const firstIssue = yield* store(7)
-        const holder = yield* lifecycle.implementNow(
-          repository.id,
-          firstIssue.nativeId,
-        )
-        expect(holder.holdsWorkerSlot).toBe(true)
-        const secondIssue = yield* store(8)
-        const waiter = yield* lifecycle.implementNow(
-          repository.id,
-          secondIssue.nativeId,
-        )
-        expect(waiter.holdsWorkerSlot).toBe(false)
-        expect(waiter.waitingSince).not.toBeNull()
-
-        yield* db.commitCiGateSnapshot({
-          repositoryId: repository.id,
-          defaultBranch: "main",
-          lastObservedAt: new Date("2026-10-19T00:00:00.000Z"),
-          observations: [
-            {
-              identity: "build",
-              lastObservedAt: new Date("2026-10-19T00:00:00.000Z"),
-              lastRunIdentity: "10:1",
-              lastRunHtmlUrl: "https://ci.example/10",
-              lastHeadSha: "abc123",
-              lastHeadRef: "refs/heads/main",
-              lastEvent: "push",
-              lastRawStatus: "completed",
-              lastRawConclusion: "failure",
-              lastRunCreatedAt: new Date("2026-10-19T00:00:00.000Z"),
-              lastRunUpdatedAt: new Date("2026-10-19T00:00:00.000Z"),
-              failureLatched: true,
-              latchedRunIdentity: "10:1",
-              latchedRunHtmlUrl: "https://ci.example/10",
-              observationError: null,
-              observationErrorKind: null,
-            },
-          ],
-          incidentsToUpsert: [],
-        })
-        const repair = yield* lifecycle.startCiRepair(repository.id)
-        expect(repair.holdsWorkerSlot).toBe(false)
-        expect(repair.waitingForCiRepair).toBe(false)
-        expect(repair.waitingSince).not.toBeNull()
-        const holderAfter = yield* lifecycle.getWorkItem(holder.id)
-        expect(holderAfter.holdsWorkerSlot).toBe(true)
-
-        yield* db.updateConfig({
-          selectedAgentBackend: "opencode",
-          defaultModel:
-            config.defaultModel ?? "opencode/deepseek-v4-flash-free",
-          defaultThinkingLevel: config.defaultThinkingLevel ?? "low",
-          reviewModel: config.reviewModel,
-          reviewThinkingLevel: config.reviewThinkingLevel,
-          maxConcurrentAgentTurns: config.maxConcurrentAgentTurns,
-          maxConcurrentWorkItems: 2,
-        })
-        yield* lifecycle.admitWaitingWorkItems
-        const admittedRepair = yield* lifecycle.getWorkItem(repair.id)
-        const stillWaiting = yield* lifecycle.getWorkItem(waiter.id)
-        expect(admittedRepair.holdsWorkerSlot).toBe(true)
-        expect(admittedRepair.waitingSince).toBeNull()
-        expect(stillWaiting.holdsWorkerSlot).toBe(false)
-        expect(stillWaiting.waitingSince).not.toBeNull()
       }),
     ))
 

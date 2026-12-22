@@ -186,11 +186,11 @@ describe("CI Gate Definition migration", () => {
         yield* sql.unsafe(
           `INSERT INTO work_item (
              id, repository_id, issue_number, state, state_ready_at,
-             paused, waiting_for_blockers, holds_worker_slot, created_at, updated_at
+             paused, waiting_for_blockers, created_at, updated_at
            ) VALUES (
              'wi-01ARZ3NDEKTSV4RRFFQ69G5FAV',
              'repo-01ARZ3NDEKTSV4RRFFQ69G5FAV',
-             42, 'merge_pr', 1, 0, 0, 1, 1, 1
+             42, 'merge_pr', 1, 0, 0, 1, 1
            )`,
         )
 
@@ -199,20 +199,17 @@ describe("CI Gate Definition migration", () => {
         const rows = (yield* sql.unsafe(
           `SELECT waiting_for_ci_repair AS waitingForCiRepair,
                   waiting_for_blockers AS waitingForBlockers,
-                  holds_worker_slot AS holdsWorkerSlot,
                   state
            FROM work_item
            WHERE id = 'wi-01ARZ3NDEKTSV4RRFFQ69G5FAV'`,
         )) as readonly {
           readonly waitingForCiRepair: number | boolean
           readonly waitingForBlockers: number | boolean
-          readonly holdsWorkerSlot: number | boolean
           readonly state: string
         }[]
         expect(rows).toHaveLength(1)
         expect(Number(rows[0]?.waitingForCiRepair)).toBe(0)
         expect(Number(rows[0]?.waitingForBlockers)).toBe(0)
-        expect(Number(rows[0]?.holdsWorkerSlot)).toBe(1)
         expect(rows[0]?.state).toBe("merge_pr")
       }).pipe(Effect.provide(SqliteTest)),
     )
@@ -252,11 +249,11 @@ describe("CI Gate Definition migration", () => {
           `INSERT INTO work_item (
              id, repository_id, issue_number, state, state_ready_at,
              paused, waiting_for_blockers, waiting_for_ci_repair,
-             holds_worker_slot, created_at, updated_at
+             created_at, updated_at
            ) VALUES (
              'wi-01ARZ3NDEKTSV4RRFFQ69G5FAV',
              'repo-01ARZ3NDEKTSV4RRFFQ69G5FAV',
-             42, 'merge_pr', 1, 0, 0, 0, 1, 1, 1
+             42, 'merge_pr', 1, 0, 0, 0, 1, 1
            )`,
         )
 

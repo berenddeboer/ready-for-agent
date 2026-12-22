@@ -8,6 +8,7 @@ import {
   forgeDisplayName,
   resolveAgentTurnForgeAuth,
 } from "./agent-turn-forge-auth.js"
+import { asAgentDecision } from "./capacity-gate.js"
 import { resumeAnswerPromptSections } from "./decision-needed.js"
 import type { LifecycleStepContext } from "./lifecycle-steps.js"
 import {
@@ -237,6 +238,7 @@ export const decidePrMerge = (context: LifecycleStepContext) =>
           DEFAULT_LIFECYCLE_MAX_DURATIONS.decide_pr_merge,
       })
       .pipe(
+        asAgentDecision,
         Effect.mapError(
           (cause) =>
             new DecidePrMergeOpenCodeError({

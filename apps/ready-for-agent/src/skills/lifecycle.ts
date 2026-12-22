@@ -70,6 +70,6 @@ ${terminalRows}
 | --- | --- |
 ${reasonRows}
 
-Mid-run codes (\`native\`, \`waiting_for_agent_turn\`, \`copy_generation\`, review-progress codes) mean the step is working, not stuck. Load \`recovery\` to map a stop reason to an operator action.
+Mid-run codes (\`native\`, \`copy_generation\`, review-progress codes) mean the step is working, not stuck. \`waiting_for_agent_turn\` and \`waiting_for_local_capacity\` mean it is waiting for model or local machine concurrency. Load \`recovery\` to map a stop reason to an operator action.
 `
 }

@@ -662,7 +662,15 @@ type Config {
   default. A non-null value must be advertised by the governing review model.
   """
   reviewThinkingLevel: String
+  """
+  Model concurrency: maximum simultaneous agent interactions across local and
+  remote workers.
+  """
   maxConcurrentAgentTurns: Int!
+  """
+  Local machine concurrency: maximum simultaneous resource-intensive workloads
+  on this machine. Does not limit how many Work Items are open.
+  """
   maxConcurrentWorkItems: Int!
   """
   Maximum elapsed Provider Recovery wait in milliseconds, measured from the
@@ -1306,8 +1314,8 @@ type RetryWorkItemsError {
 }
 
 """
-Successful Retry of one Work Item through ordinary Work Item Retry, including
-Worker Slot re-admission (which may leave the item Waiting for Worker Slot).
+Successful Retry of one Work Item through ordinary Work Item Retry. The
+new Step Run may stay Queued until capacity is free.
 """
 type RetryWorkItemsRetried {
   """
@@ -1413,16 +1421,15 @@ enum WorkItemStatus {
   ABANDONED
   NEEDS_HUMAN
   NEEDS_HUMAN_REVIEW
-  WAITING_FOR_WORKER_SLOT
   """
   Work Item created by Queue while its Issue still has listed blockers.
-  Distinct from Waiting for Worker Slot and from Step Run / Agent Turn Queued.
+  Distinct from Step Run Queued.
   """
   WAITING_FOR_BLOCKERS
   """
   Durable hold on an ordinary remote Work Item while its Repository CI Gate is
-  Closed. New remote work waits before admission; merge-approved work stays at
-  Merge PR without a Worker Slot. This is not a Work Item lifecycle state.
+  Closed. New remote work waits before its next Step Run; merge-approved work
+  stays at Merge PR. This is not a Work Item lifecycle state.
   """
   WAITING_FOR_CI_REPAIR
   """
@@ -1812,7 +1819,15 @@ input UpdateConfigInput {
   Whitespace is stored as null.
   """
   reviewThinkingLevel: String
+  """
+  Model concurrency: maximum simultaneous agent interactions across local and
+  remote workers.
+  """
   maxConcurrentAgentTurns: Int!
+  """
+  Local machine concurrency: maximum simultaneous resource-intensive workloads
+  on this machine. Does not limit how many Work Items are open.
+  """
   maxConcurrentWorkItems: Int!
   """
   Maximum elapsed Provider Recovery wait in milliseconds, measured from the
@@ -1913,8 +1928,8 @@ type Mutation {
   implementNow(repositoryId: ID!, nativeId: String!): WorkItem!
   """
   Create a Work Item with CI Gate Bypass for the active Closed CI Failure
-  Incident. Fails when no Closed incident is active. Competes for ordinary
-  Worker Slots and does not bypass Work Item-local PR safety. The repository
+  Incident. Fails when no Closed incident is active. Takes ordinary
+  capacity and does not bypass Work Item-local PR safety. The repository
   CI view uses startRepositoryCiRepair to create a CI Repair Work Item.
   Existing authorized Work Items keep the policy recorded here.
   """
@@ -1968,7 +1983,7 @@ type Mutation {
   implementAllWithAutoMerge(repositoryId: ID!, nativeId: String!): [WorkItem!]!
   """
   Queue a Relevant open leaf Issue that has listed blockers: creates a Work Item
-  in Waiting for blockers (no Worker Slot, no Step Run).
+  in Waiting for blockers (no Step Run).
   """
   queue(repositoryId: ID!, nativeId: String!): WorkItem!
   """

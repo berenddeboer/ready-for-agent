@@ -70,7 +70,6 @@ describe("work-item-progress-chrome", () => {
 
   test("all derived waits share hold treatment, distinct from Queued", () => {
     const blockers = statusBadgeClassNameForStatus("WAITING_FOR_BLOCKERS")
-    const workerSlot = statusBadgeClassNameForStatus("WAITING_FOR_WORKER_SLOT")
     const github = statusBadgeClassNameForStatus("WAITING_FOR_GITHUB")
     const provider = statusBadgeClassNameForStatus("WAITING_FOR_PROVIDER")
     const ciRepair = statusBadgeClassNameForStatus("WAITING_FOR_CI_REPAIR")
@@ -78,14 +77,12 @@ describe("work-item-progress-chrome", () => {
     const running = statusBadgeClassNameForStatus("RUNNING")
 
     expect(blockers).toBe(cx(ui.statusTag, ui.statusTagHold))
-    expect(workerSlot).toBe(cx(ui.statusTag, ui.statusTagHold))
     expect(github).toBe(cx(ui.statusTag, ui.statusTagHold))
     expect(provider).toBe(cx(ui.statusTag, ui.statusTagHold))
     expect(ciRepair).toBe(cx(ui.statusTag, ui.statusTagHold))
     expect(queued).toBe(cx(ui.statusTag, ui.statusTagPlain))
     expect(running).toBe(cx(ui.statusTag, ui.statusTagPlain))
 
-    expect(blockers).toBe(workerSlot)
     expect(blockers).toBe(github)
     expect(blockers).toBe(ciRepair)
     expect(blockers).not.toBe(queued)
@@ -94,9 +91,6 @@ describe("work-item-progress-chrome", () => {
 
   test("status message tone marks alarm statuses for ▲ prefix", () => {
     expect(statusMessageClassNameForStatus("WAITING_FOR_BLOCKERS")).toBe(
-      ui.statusMessage,
-    )
-    expect(statusMessageClassNameForStatus("WAITING_FOR_WORKER_SLOT")).toBe(
       ui.statusMessage,
     )
     expect(statusMessageClassNameForStatus("QUEUED")).toBe(ui.statusMessage)

@@ -48,7 +48,7 @@ using CI Gate Bypass to move ordinary work across a Closed gate.
   0083](0083-ci-repair-observes-failed-job-retry.md) amends the original
   rerun-as-No-Change design: GitHub retry is requested during Implement and
   the replacement result returns to the same repair before it concludes.
-- It goes to the front of the Worker Slot queue. It does not preempt running
+- It is granted capacity before ordinary work (ADR 0087). It does not preempt running
   work.
 - The pipeline shows it as a CI Repair card ("Repair CI on <default branch>"
   with the triggering commit) linking the failing runs instead of an Issue.

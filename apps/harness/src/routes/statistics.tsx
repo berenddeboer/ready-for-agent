@@ -342,9 +342,8 @@ function StatisticsPage() {
           <p>
             Execution sums recorded start-to-finish durations, including
             failed/interrupted attempts, internal fix loops, external waits
-            inside a step, and Agent Turn slot waits. Elapsed is creation to
-            Complete. Overlapping attempts can make summed execution exceed
-            elapsed.
+            inside a step, and capacity waits. Elapsed is creation to Complete.
+            Overlapping attempts can make summed execution exceed elapsed.
           </p>
           <p>
             Averages and percentiles use only complete timings for the selected

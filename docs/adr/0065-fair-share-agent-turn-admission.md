@@ -1,5 +1,7 @@
 # Fair-share Agent Turn admission across repositories
 
+Status: superseded by [ADR 0087](0087-shared-model-and-local-machine-capacity-gate.md)
+
 `maxConcurrentAgentTurns` (ADR 0031) admits Agent Turns repository-aware and
 fair by default: when a permit frees up and more than one Repository has
 pending demand, whichever contending Repository was least recently granted a

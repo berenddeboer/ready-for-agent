@@ -8,11 +8,16 @@ import {
   publicationCopyOptions,
   workItemOriginPolicy,
 } from "@ready-for-agent/lifecycle-model"
-import { CurrentStepRun } from "./agent-turn-limiter.js"
 import {
   buildNoChangeConfirmationPrompt,
   parseAssessChangesResult,
 } from "./assess-changes.js"
+import {
+  CurrentStepRun,
+  LOCAL_WORK,
+  asAgentDecision,
+  withCapacity,
+} from "./capacity-gate.js"
 import { runGitInWorktree } from "./checkout-execution.js"
 import { buildCiRepairNoChangeConfirmationPrompt } from "./ci-repair-work-item.js"
 import {
@@ -393,6 +398,7 @@ const generatePublicationCopy = (
         timeout,
       })
       .pipe(
+        asAgentDecision,
         Effect.mapError(
           (cause) =>
             new CommitOpenCodeError({
@@ -425,6 +431,7 @@ const generatePublicationCopy = (
           timeout,
         })
         .pipe(
+          asAgentDecision,
           Effect.mapError(
             (cause) =>
               new CommitOpenCodeError({
@@ -662,14 +669,17 @@ const attemptNativeCommit = (worktreePath: string, message: string) =>
     // so a global commit.gpgsign=true cannot hang waiting for pinentry.
     // Verbatim cleanup keeps Markdown headings (`##`) in canonical publication
     // copy; strip/comment cleanup treats `#` as git commentary.
-    const commitResult = yield* runGitInWorktree(worktreePath, [
-      "-c",
-      "commit.gpgsign=false",
-      "commit",
-      "--cleanup=verbatim",
-      "-m",
-      message,
-    ])
+    const commitResult = yield* withCapacity(
+      LOCAL_WORK,
+      runGitInWorktree(worktreePath, [
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--cleanup=verbatim",
+        "-m",
+        message,
+      ]),
+    )
     if (commitResult.exitCode !== 0) {
       return {
         ok: false as const,
@@ -752,6 +762,7 @@ const confirmLateNoChange = (
         timeout: context.maxDuration ?? DEFAULT_LIFECYCLE_MAX_DURATIONS.commit,
       })
       .pipe(
+        asAgentDecision,
         Effect.mapError(
           (cause) =>
             new CommitOpenCodeError({

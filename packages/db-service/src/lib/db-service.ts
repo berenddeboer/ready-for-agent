@@ -541,7 +541,7 @@ export interface DbServiceShape {
   >
   /**
    * Fleet-wide unfinished Work Item total (not terminal complete/failed/
-   * abandoned; includes Needs Human, paused, and Waiting for Worker Slot).
+   * abandoned; includes Needs Human, and paused).
    * Visibility/UI only — backend-change gates use scoped blocking counts
    * (inheriting repos for harness default; one repository for override).
    */

@@ -606,7 +606,7 @@ Ledger tones map to lane logic:
 | --- | --- |
 | FAILED / INTERRUPTED | **Alarm**: `--lane-attention` fill, `#151515` text |
 | NEEDS_HUMAN / NEEDS_HUMAN_REVIEW | **Alarm** (same fill — distinction lives in the label) |
-| WAITING_FOR_BLOCKERS / WAITING_FOR_WORKER_SLOT | **Hold**: dashed 1.5px ink border, `--ink-dim` text |
+| WAITING_FOR_BLOCKERS | **Hold**: dashed 1.5px ink border, `--ink-dim` text |
 | COMPLETE / SUCCEEDED | Solid `--ink` fill, `--paper` text (only where shown — the archive stamps nothing complete) |
 | ABANDONED / CANCELLED | **Ghost**: dashed `--ink-faint` border, `--ink-dim` text |
 | Default (QUEUED / RUNNING / in progress) | Plain: 1.5px ink border, `--ink-dim` text |

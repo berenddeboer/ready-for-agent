@@ -180,7 +180,6 @@ describe("competing Issue-closing PR stop", () => {
         expect(workItem.failureCode).toBe("issue_closing_pull_request_unowned")
         expect(workItem.failureMessage).toBe(expectedMessage)
         expect(workItem.id).toBe(created.id)
-        expect(workItem.holdsWorkerSlot).toBe(false)
         expect(workItem.paused).toBe(false)
         expect(workItem.waitingForBlockers).toBe(false)
         const queued = workItem.stepRuns.find(
@@ -305,7 +304,6 @@ describe("competing Issue-closing PR stop", () => {
         const workItem = yield* lifecycle.getWorkItem(queued.id)
         expect(workItem.state).toBe("needs_human")
         expect(workItem.waitingForBlockers).toBe(false)
-        expect(workItem.holdsWorkerSlot).toBe(false)
       }),
     ))
 

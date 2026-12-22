@@ -29,7 +29,7 @@ The board has six ordered lanes:
 
 | Lane | Meaning | Derived from |
 | --- | --- | --- |
-| Queue | Work cannot begin yet: waiting for blockers, a worker slot, or pre-admission CI repair. | `WAITING_FOR_BLOCKERS`, `WAITING_FOR_WORKER_SLOT`, pre-admission `WAITING_FOR_CI_REPAIR` |
+| Queue | Work cannot begin yet: waiting for blockers, its first turn to run, or CI repair before it starts. | `WAITING_FOR_BLOCKERS`; `CREATE_WORKTREE` while `QUEUED` or `WAITING_FOR_CI_REPAIR` |
 | Build | Startup and implementation work (including queued later Build steps). | `CREATE_WORKTREE`, `INSTALL_DEPENDENCIES`, `IMPLEMENT`, `ASSESS_CHANGES`, `PRE_COMMIT` |
 | Review | Local review or independent Spec Validation is in progress or queued. | `REVIEW`, `VALIDATE_SPEC` |
 | PR | Commit through cleanup on the pull-request path (including queued Watch and later PR steps). | `COMMIT`, `CREATE_PR`, `WATCH_PR_STATUS_CHECKS`, `RESOLVE_PR_MERGE_CONFLICT`, `INVESTIGATE_PR_STATUS_CHECKS`, `MARK_PR_READY_FOR_REVIEW`, `DECIDE_PR_MERGE`, `MERGE_PR`, `CLOSE_ISSUE`, `LOCAL_CLEANUP` |
@@ -40,9 +40,9 @@ Lane assignment is a pure function of the current Work Item state and status.
 Placement is driven by **lifecycle progress**, not scheduler status:
 
 - Attention and Merged take precedence over every lifecycle lane.
-- Queue is only for genuine blocked or not-admitted work. A `QUEUED` step run
-  (status-check poll, agent turn, or later lifecycle step) stays in Build,
-  Review, or PR according to its state. Pre-admission Waiting for CI Repair
+- Queue is only for blocked work and work that has not started. A later
+  `QUEUED` step run (status-check poll, agent turn, or any step after worktree
+  creation) stays in Build, Review, or PR according to its state. Pre-admission Waiting for CI Repair
   belongs in Queue. Merge-approved Waiting for CI Repair stays in PR; it is
   not a Queue hold.
 - Once work has entered Build, Review, or PR, queued execution of a later step
@@ -232,7 +232,7 @@ Shared pieces:
 - Attention wins over lifecycle-step placement; terminal status wins over
   lifecycle-step placement.
 - Queued status-check polls and other queued later steps stay in their
-  lifecycle lane; only blockers / worker-slot holds appear in Queue.
+  lifecycle lane; only blocked work and work that has not started appear in Queue.
 - Every ticket preserves access to its existing operational actions.
 - Pipeline and Completed remain available and keyboard accessible.
 - Repository filtering applies consistently to both board and Completed list.
