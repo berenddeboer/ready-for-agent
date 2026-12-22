@@ -13,6 +13,7 @@ import {
   AgentBackendTimeoutError,
   type OnSessionId,
   PROMPT_ARGV_BYTE_LIMIT,
+  type PendingImplementStop,
 } from "@ready-for-agent/agent-backend"
 import { Opencode } from "../src/index.js"
 import { OPENCODE_CATALOG_EMPTY_MESSAGE } from "../src/lib/parse-model-catalog.js"
@@ -928,7 +929,13 @@ describe("Opencode AgentBackend adapter", () => {
 
   it("still fails startup when a known session has no task subagent activity", async () => {
     await withExecutable(
-      'case " $* " in *"/model "*|*"/interrupt"*) exit 0 ;; esac\nsleep 100',
+      [
+        'case " $* " in',
+        '  *"/model "*|*"/interrupt"*) exit 0 ;;',
+        '  *"/session/active"*) echo \'{"data":{}}\'; exit 0 ;;',
+        "esac",
+        "sleep 100",
+      ].join("\n"),
       async (binary) => {
         const error = await Effect.runPromise(
           Effect.gen(function* () {
@@ -966,6 +973,98 @@ describe("Opencode AgentBackend adapter", () => {
       },
     )
   })
+
+  it.each([
+    ["trackTurnStop", true],
+    ["trackImplementStop", false],
+  ] as const)(
+    "after a configured server restarts, %s accepts its idle replacement: %p",
+    async (tracker, accepted) => {
+      const directory = await mkdtemp(join(tmpdir(), "opencode-restart-"))
+      const pid = join(directory, "pid")
+      const active = join(directory, "active")
+      await writeFile(pid, "101")
+      try {
+        await withExecutable(
+          [
+            'case " $* " in',
+            `  *"/api/info "*) [ -f "${pid}" ] && echo "{\\"pid\\":$(cat "${pid}")}" && exit 0 ;;`,
+            `  *"/session/active "*) [ -f "${active}" ] && cat "${active}" && exit 0 ;;`,
+            `  " run "*) rm "${pid}" ;;`,
+            "esac",
+            "exit 1",
+          ].join("\n"),
+          async (binary) => {
+            const use = <A>(
+              baseUrl: string,
+              run: (
+                backend: AgentBackend["Service"],
+              ) => Effect.Effect<A, unknown>,
+            ) =>
+              Effect.runPromise(
+                Effect.flatMap(AgentBackend, run).pipe(
+                  Effect.provide(
+                    Opencode.layer({ binary, server: { baseUrl } }).pipe(
+                      Layer.provide(BunServices.layer),
+                    ),
+                  ),
+                ),
+              )
+            const url = "http://127.0.0.1:4999"
+            let saved: PendingImplementStop | undefined
+            const turn = await use(url, (backend) =>
+              backend
+                .startTurn({
+                  cwd: process.cwd(),
+                  prompt: "Review the worktree.",
+                  model: "test/model",
+                  thinkingLevel: null,
+                  [tracker]: {
+                    started: (target: PendingImplementStop) =>
+                      Effect.sync(() => {
+                        saved = target
+                      }),
+                    stopped: () => Effect.die("the stop was not confirmed"),
+                  },
+                })
+                .pipe(Effect.exit),
+            )
+            expect(Exit.isFailure(turn)).toBe(true)
+            if (saved === undefined) throw new Error("Missing saved stop")
+            const target = saved
+            const verify = (baseUrl: string, forRetry: boolean) =>
+              use(baseUrl, (backend) =>
+                backend.verifyImplementStopped === undefined
+                  ? Effect.die("Missing stop verification")
+                  : backend
+                      .verifyImplementStopped({
+                        ...target,
+                        cwd: process.cwd(),
+                        forRetry,
+                      })
+                      .pipe(Effect.exit, Effect.map(Exit.isSuccess)),
+              )
+
+            await writeFile(pid, "202")
+            // Retry and Reset both wait for the session on the replacement.
+            await writeFile(
+              active,
+              JSON.stringify({ data: { [target.sessionId]: {} } }),
+            )
+            expect(await verify(url, true)).toBe(false)
+            await writeFile(active, '{"data":{}}')
+            expect(await verify(url, true)).toBe(accepted)
+            expect(await verify(url, false)).toBe(accepted)
+            // Another address says nothing about the original server.
+            expect(await verify("http://127.0.0.1:4998", true)).toBe(false)
+          },
+        )
+      } finally {
+        await rm(directory, { recursive: true, force: true })
+      }
+    },
+    20_000,
+  )
 
   it("retries a silent known-Session continuation once and returns the second result", async () => {
     const directory = await mkdtemp(join(tmpdir(), "opencode-retry-"))

@@ -8,6 +8,7 @@ import type {
   InspectInput,
   InspectResult,
   StartTurnInput,
+  TrackImplementStop,
 } from "@ready-for-agent/agent-backend"
 import { AgentBackend } from "@ready-for-agent/agent-backend"
 import { DbService, type DbServiceShape } from "@ready-for-agent/db-service"
@@ -61,6 +62,16 @@ export const CurrentCapturedAgentBackendId =
     "@ready-for-agent/work-item-lifecycle/CurrentCapturedAgentBackendId",
     { defaultValue: () => null },
   )
+
+/**
+ * Records the stop obligation of each turn the current Step Run starts, so an
+ * unconfirmed stop outlives the Step Run. Implement passes its own tracker.
+ */
+export const CurrentTurnStopTracker = Context.Reference<
+  TrackImplementStop | undefined
+>("@ready-for-agent/work-item-lifecycle/CurrentTurnStopTracker", {
+  defaultValue: () => undefined,
+})
 
 type SavedStepRunReason = {
   readonly reasonCode: string | null

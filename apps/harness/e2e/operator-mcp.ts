@@ -31,6 +31,8 @@ const resumeAnswers: (string | undefined)[] = []
 const resetWorktrees: string[] = []
 const executing = Promise.withResolvers<void>()
 const proceed = Promise.withResolvers<void>()
+const interruptible = Promise.withResolvers<void>()
+let holdInstall = true
 const steps = Layer.mock(LifecycleSteps, {
   createWorktree: (ctx) => {
     if (ctx.issueNumber === 3)
@@ -44,7 +46,13 @@ const steps = Layer.mock(LifecycleSteps, {
       return { worktreePath: "/tmp/mcp-fixture", startingCommitOid: "abc123" }
     })
   },
-  installDependencies: () => Effect.void,
+  installDependencies: () =>
+    Effect.suspend(() => {
+      if (!holdInstall) return Effect.void
+      holdInstall = false
+      interruptible.resolve()
+      return Effect.never
+    }),
   implement: (ctx) => {
     selections.push(ctx.model)
     resumeAnswers.push(ctx.resumeAnswer)
@@ -237,6 +245,7 @@ try {
     "cancel-subscription",
     "candidates",
     "intake",
+    "interrupt",
     "list-subscriptions",
     "models",
     "pause",
@@ -254,7 +263,7 @@ try {
       .sort(),
     ["candidates", "list-subscriptions", "models", "status"],
   )
-  for (const name of [authorize, "pause", "unpause"]) {
+  for (const name of [authorize, "pause", "interrupt", "unpause"]) {
     const tool = tools.find((tool) => tool.name === name)
     assert.equal(tool?.annotations?.readOnlyHint, false)
     assert.deepEqual(tool?.inputSchema.required, ["workItemId"])
@@ -410,7 +419,7 @@ try {
   const queuedId = z.string().parse(queued.workItemId)
   const other = { workItemId: queuedId }
   const beforePause = await call("status", other)
-  for (const name of ["pause", "unpause"]) {
+  for (const name of ["pause", "interrupt", "unpause"]) {
     await rejects(name, { workItemId: id, all: true })
     await expectToolError(
       name,
@@ -459,9 +468,36 @@ try {
     (await call("status", target)).workItems,
   )
   assert.deepEqual(await stepStatuses(), ["succeeded"])
+  await expectToolError(
+    "interrupt",
+    id,
+    "INTERRUPT_NOT_ELIGIBLE",
+    /no running Step Run/,
+  )
   await checkPause("unpause")
   await checkPause("unpause")
   assert.deepEqual(await stepStatuses(), ["succeeded", "queued"])
+  const interrupting = runNext(id)
+  await interruptible.promise
+  await expectToolError(
+    "interrupt",
+    id,
+    "INTERRUPT_NOT_ELIGIBLE",
+    /not paused.*Call pause first/,
+  )
+  assert.deepEqual(await stepStatuses(), ["succeeded", "running"])
+  await call("pause", target)
+  const interruptedItem = (await call("interrupt", target)).workItem
+  z.object({
+    id: z.literal(id),
+    paused: z.literal(false),
+    canRetry: z.literal(true),
+    latestStepRunReason: z.object({ code: z.literal("paused") }),
+  }).parse(interruptedItem)
+  await interrupting
+  assert.deepEqual(await stepStatuses(), ["succeeded", "interrupted"])
+  assert.deepEqual((await call("status", target)).workItems, [interruptedItem])
+  await call("retry", { repository, workItemId: id })
   await runNext(id)
   await runNext(id)
   assert.deepEqual(selections, [pinned, "default"])

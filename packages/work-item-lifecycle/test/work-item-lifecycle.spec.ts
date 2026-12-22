@@ -58,6 +58,7 @@ import {
   BuildModelNotConfiguredError,
   CHECK_START_DEADLINE_MS,
   COMMIT_REPAIR_MESSAGE,
+  CheckoutExecution,
   CloseIssueEligibilityError,
   CommitOpenCodeError,
   CreatePrOpenCodeError,
@@ -71,6 +72,7 @@ import {
   type LifecycleStepContext,
   LifecycleStepFailedError,
   LifecycleSteps,
+  LifecycleStepsLive,
   type LifecycleStepsShape,
   MISSING_SUCCESSFUL_CHECKS_REASON,
   MISSING_SUCCESSFUL_CHECKS_REASON_EXPECTED,
@@ -84,6 +86,7 @@ import {
   ResetCleanupError,
   RetryNotEligibleError,
   STEP_RUN_REASON,
+  SharedAgentTurnAdmissionLive,
   UnfinishedWorkItemExistsError,
   UnsupportedIssueHierarchyError,
   WORK_ITEM_LIFECYCLE_QUEUE,
@@ -101,6 +104,7 @@ import {
   implement,
   investigatePrStatusChecks,
   isTerminalWorkItemState,
+  localCheckoutExecution,
   makeWorkItemLifecycleLive,
   review,
   stubActiveAgentBackendLayer,
@@ -12691,6 +12695,161 @@ describe("WorkItemLifecycle", () => {
       )
     })
 
+    it.each(["confirmed", "unconfirmed"] as const)(
+      "records a %s OpenCode stop during Review and gates Retry on it",
+      async (outcome) => {
+        const dir = await mkdtemp(join(tmpdir(), "rfa-review-stop-"))
+        await Bun.$`git init -q && git -c user.name=Test -c user.email=test@example.org commit -qm initial --allow-empty`
+          .cwd(dir)
+          .quiet()
+        const started = await Effect.runPromise(Deferred.make<void>())
+        const target = {
+          sessionId: "ses_test_implement_session",
+          serverKey: "original",
+          localPid: 12345,
+        }
+        let serverActive = true
+        let turns = 0
+        const backend: Parameters<typeof stubActiveAgentBackendLayer>[0] = {
+          continueTurn: (_backendId, input) =>
+            Effect.gen(function* () {
+              turns += 1
+              const track = input.trackTurnStop
+              if (track === undefined)
+                return yield* Effect.die("Review turn has no stop tracker")
+              yield* track.started(target).pipe(Effect.orDie)
+              if (turns > 1) {
+                yield* track.stopped(target).pipe(Effect.orDie)
+                return {
+                  sessionId: target.sessionId,
+                  assistantText: "READY_FOR_AGENT_RESULT: REVIEW_CLEAN",
+                }
+              }
+              return yield* Deferred.succeed(started, undefined).pipe(
+                Effect.andThen(Effect.never),
+                Effect.onInterrupt(() =>
+                  outcome === "confirmed"
+                    ? track.stopped(target).pipe(Effect.orDie)
+                    : Effect.void,
+                ),
+              )
+            }),
+          verifyImplementStopped: (_backendId, input) =>
+            Effect.suspend(() => {
+              expect(input).toMatchObject({ ...target, forRetry: true })
+              return serverActive
+                ? Effect.fail(
+                    new AgentBackendConfigError({
+                      message: "2 of its subagent sessions are still running.",
+                    }),
+                  )
+                : Effect.void
+            }),
+        }
+        // The production Review step and turn routing, over a scripted backend.
+        const steps = Layer.effect(
+          LifecycleSteps,
+          Effect.gen(function* () {
+            const live = yield* LifecycleSteps
+            return LifecycleSteps.of({
+              ...successfulSteps,
+              createWorktree: () =>
+                Effect.succeed({
+                  worktreePath: dir,
+                  startingCommitOid: "abc123",
+                }),
+              review: live.review,
+            })
+          }),
+        ).pipe(
+          Layer.provide(
+            LifecycleStepsLive.pipe(
+              Layer.provide(SharedAgentTurnAdmissionLive),
+              Layer.provide(
+                Layer.succeed(CheckoutExecution, localCheckoutExecution),
+              ),
+              Layer.provide(Layer.mock(AgentBackend, {})),
+              Layer.provide(disabledKeymaxxerLayer),
+              Layer.provide(stubActiveAgentBackendLayer(backend)),
+              Layer.provide(stubGitHubServiceLayer()),
+              Layer.provide(stubLinearServiceLayer()),
+              Layer.provide(stubGitLabServiceLayer()),
+              Layer.provide(stubAzureDevOpsServiceLayer()),
+              Layer.provide(BunServices.layer),
+            ),
+          ),
+        )
+        const mayBeRunning =
+          "OpenCode session ses_test_implement_session or its subagents may still be running."
+        try {
+          await Effect.runPromise(
+            Effect.gen(function* () {
+              const lifecycle = yield* WorkItemLifecycle
+              const { repository, issue } = yield* seedActionableIssue
+              const { id } = yield* lifecycle.implementNow(
+                repository.id,
+                issue.nativeId,
+              )
+              const runQueued = Effect.gen(function* () {
+                const next = (yield* lifecycle.getWorkItem(id)).stepRuns.find(
+                  (run) => run.status === "queued",
+                )
+                if (next === undefined)
+                  return yield* Effect.die("Expected a queued Step Run")
+                return yield* lifecycle.runStep(next.id)
+              })
+              while ((yield* lifecycle.getWorkItem(id)).state !== "review")
+                yield* runQueued
+              const running = yield* runQueued.pipe(Effect.forkChild)
+              yield* Deferred.await(started).pipe(Effect.timeout("3 seconds"))
+              yield* lifecycle.pause(id)
+              const interrupted = yield* lifecycle.interrupt(id)
+              yield* Fiber.join(running)
+              const stopped = interrupted.stepRuns.at(-1)
+              expect(stopped).toMatchObject({
+                step: "review",
+                status: "interrupted",
+                reasonCode: STEP_RUN_REASON.paused,
+              })
+              expect(interrupted.holdsWorkerSlot).toBe(false)
+
+              if (outcome === "confirmed") {
+                expect(stopped?.reasonMessage).not.toContain("may still be")
+              } else {
+                expect(stopped?.reasonMessage).toContain(mayBeRunning)
+                yield* lifecycle.retry(id)
+                yield* runQueued
+                const blocked = yield* lifecycle.getWorkItem(id)
+                expect(turns).toBe(1)
+                expect(blocked.stepRuns.at(-1)).toMatchObject({
+                  step: "review",
+                  status: "failed",
+                })
+                expect(blocked.stepRuns.at(-1)?.reasonMessage).toContain(
+                  `${mayBeRunning} Wait for them to finish or stop them in OpenCode, then retry. No new turn was started. 2 of its subagent`,
+                )
+                serverActive = false
+              }
+              yield* lifecycle.retry(id)
+              yield* runQueued
+              expect(turns).toBe(2)
+              const resumed = yield* lifecycle.getWorkItem(id)
+              expect(resumed.sessionId).toBe("ses_test_implement_session")
+              expect(
+                resumed.stepRuns.findLast((run) => run.step === "review"),
+              ).toMatchObject({ status: "succeeded" })
+            }).pipe(
+              Effect.provide(
+                makeRestartTestLayer(steps, join(dir, "test.db"), backend),
+              ),
+            ),
+          )
+        } finally {
+          await rm(dir, { recursive: true, force: true })
+        }
+      },
+    )
+
     it("rejects Interrupt when the Work Item is not paused or has no running Step Run", () =>
       runTest(
         Effect.gen(function* () {
@@ -13359,6 +13518,9 @@ describe("WorkItemLifecycle", () => {
             }).pipe(Effect.provide(makeRestartTestLayer(steps, dbPath))),
           )
           let blocked: string | undefined
+          // File timestamps can lag Date.now() by a clock tick. Without a gap,
+          // a later change can look older than the completed reply.
+          if (movedBranch || changedAfterCrash) await Bun.sleep(20)
           if (movedBranch) {
             const commit =
               await Bun.$`git -c user.name=Test -c user.email=test@example.org commit-tree HEAD^{tree} -p HEAD -m later`

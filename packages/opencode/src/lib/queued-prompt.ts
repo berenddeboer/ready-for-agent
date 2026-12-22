@@ -13,6 +13,11 @@ import {
 } from "./build-args.js"
 import { readPromptExecution } from "./parse-command-transcript.js"
 import { openCodePromptExitError } from "./parse-error-classification.js"
+import {
+  type SessionTreeApi,
+  runningInTree,
+  stopSessionTree,
+} from "./session-tree-stop.js"
 
 type Client = ReturnType<typeof OpenCode.make>
 
@@ -59,6 +64,29 @@ const api = <A>(
     catch: () => apiError(operation),
   })
 
+export const clientSessionTree = (client: Client): SessionTreeApi => ({
+  active: api("read running sessions", (signal) =>
+    client.session.active({ signal }),
+  ).pipe(Effect.map((active) => Object.keys(active))),
+  parentOf: (sessionID) =>
+    api("read a running session", (signal) =>
+      client.session.get({ sessionID }, { signal }),
+    ).pipe(Effect.map((session) => session.parentID ?? undefined)),
+  interrupt: (sessionID) =>
+    api("interrupt a running session", (signal) =>
+      client.session.interrupt({ sessionID }, { signal }),
+    ),
+})
+
+/**
+ * Subagents still running below an idle session. An active session itself may
+ * be on a later operator turn, which a queued prompt waits behind.
+ */
+const leftoverSubagents = (tree: SessionTreeApi, sessionID: string) =>
+  runningInTree(tree, sessionID).pipe(
+    Effect.map((running) => (running.includes(sessionID) ? [] : running)),
+  )
+
 export const verifyQueuedPromptStopped = (
   client: Client,
   sessionID: string,
@@ -69,11 +97,13 @@ export const verifyQueuedPromptStopped = (
     if (inbox.some((item) => item.id === promptId)) {
       throw new Error("Queued prompt is still pending")
     }
-    const active = await client.session.active({ signal })
-    if (Object.hasOwn(active, sessionID)) {
-      throw new Error("Session is still running")
-    }
   }).pipe(
+    Effect.andThen(runningInTree(clientSessionTree(client), sessionID)),
+    Effect.filterOrFail(
+      (running) => running.length === 0,
+      () => apiError("verify the queued prompt stopped"),
+    ),
+    Effect.asVoid,
     Effect.timeoutOrElse({
       duration: "5 seconds",
       orElse: () =>
@@ -123,7 +153,15 @@ export const reconcileQueuedPrompt = (
           ...outcome.reply,
         }
       }
-      if (execution.settlement === "idle") return undefined
+      if (execution.settlement === "idle") {
+        const leftover = yield* leftoverSubagents(
+          clientSessionTree(client),
+          sessionID,
+        )
+        return leftover.length === 0
+          ? undefined
+          : yield* blocked("subagents of this session are still running.")
+      }
     }
 
     if (execution.kind === "missing") {
@@ -256,15 +294,22 @@ export const runQueuedPrompt = (input: {
             if (submission !== "acknowledged") return yield* stopError()
             return
           }
-          if (execution.settlement === "idle") return execution
+          const tree = clientSessionTree(client)
+          if (execution.settlement === "idle") {
+            if (allowInterrupt) {
+              const leftover = yield* leftoverSubagents(tree, sessionID).pipe(
+                Effect.mapError(stopError),
+              )
+              if (leftover.length > 0) yield* stopSessionTree(tree, sessionID)
+            }
+            return execution
+          }
           if (
             execution.settlement === "open" &&
             execution.outcome?.kind !== "reply"
           ) {
             if (!allowInterrupt) return yield* stopError()
-            yield* api("interrupt the delivered prompt", (signal) =>
-              client.session.interrupt({ sessionID }, control(signal)),
-            ).pipe(Effect.mapError(stopError))
+            yield* stopSessionTree(tree, sessionID)
           }
           yield* wait.pipe(Effect.mapError(stopError))
           if (track?.replyReady === undefined) return

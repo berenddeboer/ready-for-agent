@@ -44,6 +44,7 @@ const UNKNOWN_MODEL = "ready-for-agent-contract/no-such-model"
 const MODEL_UNAVAILABLE = `Model unavailable: ${UNKNOWN_MODEL}`
 const BLOCKED_MODEL = "contract-loopback/blocked"
 const REPLY_MODEL = "contract-loopback/reply"
+const SUBAGENT_MODEL = "contract-loopback/subagents"
 const PREVIOUS_HANDOFF = "BER-57 previous handoff"
 const CURRENT_HANDOFF = "BER-57 current handoff\nInvestigate the status checks."
 const REPAIR_OUTPUT = "ber126-hook-passed"
@@ -62,6 +63,9 @@ const RESUME_REPLY =
   "Should the migration be included?\nREADY_FOR_AGENT_RESULT: DECISION_NEEDED"
 const RESUME_TOOL_PROMPT = "BER-82 Resume with a tool permission"
 const RESUME_TOOL_OUTPUT = "ber82-tool-finished"
+const SPAWN_PROMPT = "BER-145 spawn subagents"
+const HELD_PARENT = "BER-145 hold the parent"
+const SUBAGENT_PROMPT = "BER-145 subagent work"
 const UNRECOGNIZED_VERBOSE =
   "Unrecognized flag: --verbose in command opencode models"
 const CASE_TIMEOUT_MS = 45_000
@@ -464,6 +468,41 @@ const openFixture = async (): Promise<Fixture> => {
             )
           : chatReply({ content: "Machine step done." })
       }
+      if (parsed?.model === "subagents") {
+        const messages = Array.isArray(parsed.messages) ? parsed.messages : []
+        const last: unknown = messages.at(-1)
+        const content = isRecord(last) ? JSON.stringify(last.content) : ""
+        if (!Array.isArray(parsed.tools) || !parsed.tools.length)
+          return chatReply({ content: "Title" })
+        // A plain run waits for subagents after its parent goes idle. A
+        // command turn ends there, so its parent stays open instead.
+        if (
+          isRecord(last) &&
+          last.role === "tool" &&
+          !body.includes(HELD_PARENT)
+        )
+          return chatReply({ content: "Waiting for the subagents." })
+        if (content.includes(SPAWN_PROMPT))
+          return chatReply(
+            {
+              tool_calls: [0, 1].map((index) => ({
+                index,
+                id: `call_ber145_${index}`,
+                type: "function",
+                function: {
+                  name: "subagent",
+                  arguments: JSON.stringify({
+                    agent: "general",
+                    description: "Hold a subagent open",
+                    prompt: `${SUBAGENT_PROMPT} ${index}`,
+                  }),
+                },
+              })),
+            },
+            "tool_calls",
+          )
+        // Subagents, and a parent woken by their cancellation, stay open.
+      }
       if (parsed?.model === "reply") {
         const last: unknown = Array.isArray(parsed.messages)
           ? parsed.messages.at(-1)
@@ -596,6 +635,7 @@ const openFixture = async (): Promise<Fixture> => {
             excluded: { name: "Excluded", disabled: true },
             blocked: { name: "Blocked contract model" },
             reply: { name: "Reply contract model" },
+            subagents: { name: "Subagent contract model" },
           },
         },
       },
@@ -2593,6 +2633,136 @@ describe("installed OpenCode V2 production CLI contract", () => {
         expect(run?.args).toContain("--standalone")
         expect(run?.args).not.toContain("--server")
         logCase("private plain prompt interrupt", records)
+      })
+    },
+    CASE_TIMEOUT_MS,
+  )
+
+  test(
+    "cancelling a turn stops its running subagents and a parent they wake",
+    async () => {
+      await exclusive(async () => {
+        const current = requireFixture()
+        const edited = join(current.cwd, "uncommitted.txt")
+        await writeFile(edited, "uncommitted work")
+        for (const mode of ["explicit", "default"] as const) {
+          for (const command of [undefined, "review"]) {
+            const label = `${mode} ${command ?? "plain"}`
+            const records: LaunchRecord[] = []
+            await runOwned(mode, records, (backend) =>
+              Effect.gen(function* () {
+                const verify = backend.verifyImplementStopped
+                if (verify === undefined)
+                  throw new Error("Missing stop verification")
+                let pending: PendingImplementStop | undefined
+                const settings = { cwd: current.cwd, thinkingLevel: null }
+                const active = Effect.promise(() =>
+                  activeSessions(current.owned),
+                )
+                const decoy = yield* backend
+                  .startTurn({
+                    ...settings,
+                    model: BLOCKED_MODEL,
+                    prompt: `BER-145 unrelated work (${label})`,
+                    trackTurnStop: {
+                      started: () => Effect.void,
+                      stopped: () => Effect.void,
+                    },
+                  })
+                  .pipe(Effect.forkChild)
+                while ((yield* active).length !== 1)
+                  yield* Effect.sleep("25 millis")
+                const [decoyId = ""] = yield* active
+
+                const prompt = `${SPAWN_PROMPT} (${label})${command === undefined ? "" : ` ${HELD_PARENT}`}`
+                const turn = yield* backend
+                  .startTurn({
+                    ...settings,
+                    model: SUBAGENT_MODEL,
+                    prompt,
+                    ...(command === undefined ? {} : { command }),
+                    trackTurnStop: {
+                      started: (target) =>
+                        Effect.sync(() => {
+                          pending = target
+                        }),
+                      stopped: () =>
+                        Effect.sync(() => {
+                          pending = undefined
+                        }),
+                    },
+                  })
+                  .pipe(Effect.forkChild)
+                const parentActive = command !== undefined
+                let family: string[] = []
+                while (
+                  pending === undefined ||
+                  family.length !== (parentActive ? 3 : 2) ||
+                  family.includes(pending.sessionId) !== parentActive
+                ) {
+                  yield* Effect.sleep("25 millis")
+                  family = (yield* active).filter((id) => id !== decoyId)
+                }
+                const target: PendingImplementStop = pending
+                const subagents = family.filter((id) => id !== target.sessionId)
+                const parentIds = yield* Effect.promise(() =>
+                  Promise.all(
+                    subagents.map(async (id) => sessionBody(current.owned, id)),
+                  ),
+                )
+                expect(parentIds.map((session) => session.parentID)).toEqual([
+                  target.sessionId,
+                  target.sessionId,
+                ])
+                const recovery = { ...target, cwd: current.cwd, forRetry: true }
+                const blocked = yield* verify(recovery).pipe(Effect.flip)
+                expect(blocked.message).toContain(
+                  parentActive
+                    ? "is idle."
+                    : "subagent sessions are still running",
+                )
+
+                yield* Fiber.interrupt(turn)
+                expect(pending).toBeUndefined()
+                expect(yield* active).toEqual([decoyId])
+                yield* verify(recovery)
+                // No later wake-up: the stop outlasted the cancellations.
+                yield* Effect.sleep("1 second")
+                expect(yield* active).toEqual([decoyId])
+
+                const interrupted = records
+                  .flatMap((record) => record.args)
+                  .filter((arg) => arg.endsWith("/interrupt"))
+                for (const id of [...subagents, target.sessionId])
+                  expect(
+                    interrupted,
+                    diagnostic(records, current.secrets),
+                  ).toContain(`/api/session/${id}/interrupt`)
+                expect(interrupted).not.toContain(
+                  `/api/session/${decoyId}/interrupt`,
+                )
+                const history = yield* Effect.promise(() =>
+                  sessionMessages(current.owned, target.sessionId),
+                )
+                assertStoredOnce(
+                  history,
+                  command === undefined ? prompt : `Review ${prompt}`,
+                )
+                const retried = yield* backend.continueTurn({
+                  ...settings,
+                  sessionId: target.sessionId,
+                  model: REPLY_MODEL,
+                  prompt: `BER-145 retry (${label})`,
+                  replyToPromptOnly: true,
+                })
+                expect(retried.assistantText).toContain("PROCESSED")
+                yield* Fiber.interrupt(decoy)
+              }).pipe(Effect.timeout("20 seconds")),
+            )
+            logCase(`${label} turn with subagents`, records)
+          }
+        }
+        expect(await readFile(edited, "utf8")).toBe("uncommitted work")
       })
     },
     CASE_TIMEOUT_MS,

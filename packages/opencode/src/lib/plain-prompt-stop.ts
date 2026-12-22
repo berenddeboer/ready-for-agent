@@ -5,17 +5,17 @@ import {
   type PendingImplementStop,
   type TrackImplementStop,
 } from "@ready-for-agent/agent-backend"
-import {
-  buildSessionInterruptApiArgs,
-  buildSessionRecentUserMessagesApiArgs,
-  buildSessionWaitApiArgs,
-} from "./build-args.js"
+import { buildSessionRecentUserMessagesApiArgs } from "./build-args.js"
 import { type StopCapture, jsonRecord } from "./implement-stop-target.js"
+import { cliSessionTree, stopSessionTree } from "./session-tree-stop.js"
 
 const normalizePrompt = (text: string): string =>
   text.trim().replace(/\s+/g, " ")
 
-const promptIds = (stdout: string, prompt: string): string[] | undefined => {
+const promptIds = (
+  stdout: string,
+  prompt: string | undefined,
+): string[] | undefined => {
   const data = jsonRecord(stdout)?.data
   if (!Array.isArray(data)) return undefined
   return data.flatMap((message: unknown) =>
@@ -27,20 +27,21 @@ const promptIds = (stdout: string, prompt: string): string[] | undefined => {
     message.type === "user" &&
     typeof message.id === "string" &&
     typeof message.text === "string" &&
-    normalizePrompt(message.text) === prompt
+    (prompt === undefined || normalizePrompt(message.text) === prompt)
       ? [message.id]
       : [],
   )
 }
 
 /**
- * Keep the run client alive during cancellation until the server has admitted
+ * Keep the client alive during cancellation until the server has admitted
  * its prompt or the client has finished normally. An idle response before
- * submission is not a stop: the run client could still submit after it.
+ * submission is not a stop: the client could still submit after it.
  */
-export const runStoppablePlainPrompt = <A>(input: {
+export const runStoppableTurn = <A>(input: {
   readonly target: PendingImplementStop
-  readonly prompt: string
+  /** Omit for an Agent Command: OpenCode stores its expanded template. */
+  readonly prompt?: string
   readonly resumed: boolean
   readonly capture: StopCapture
   readonly run: Effect.Effect<A, AgentBackendError>
@@ -52,18 +53,28 @@ export const runStoppablePlainPrompt = <A>(input: {
       Effect.gen(function* () {
         const { target, track } = input
         const { sessionId } = target
-        const prompt = normalizePrompt(input.prompt)
+        const prompt =
+          input.prompt === undefined ? undefined : normalizePrompt(input.prompt)
         // Assistant output can fill a page long before the turn goes idle.
         // Filter on the server so the submitted user prompt stays visible.
         const messages = input
           .capture(buildSessionRecentUserMessagesApiArgs(sessionId))
-          .pipe(Effect.map(({ stdout }) => promptIds(stdout, prompt)))
+          .pipe(
+            Effect.map(({ stdout }) =>
+              // `run` recreates a session OpenCode no longer has. Implement
+              // decides that itself, so its turns still fail here.
+              target.promptDigest === undefined &&
+              jsonRecord(stdout)?._tag === "SessionNotFoundError"
+                ? []
+                : promptIds(stdout, prompt),
+            ),
+          )
         // Snapshot only resumed sessions. The fresh ID is reserved by this
         // invocation; there is no earlier prompt to mistake for its submission.
         const previous = input.resumed ? yield* restore(messages) : []
         if (previous === undefined) {
           return yield* new AgentBackendConfigError({
-            message: `OpenCode could not read session ${sessionId} before resuming Implement.`,
+            message: `OpenCode could not read session ${sessionId} before continuing it.`,
           })
         }
         // A retry may have waited for a turn permit since reconciliation.
@@ -72,7 +83,7 @@ export const runStoppablePlainPrompt = <A>(input: {
           yield* restore(input.verifyIdle)
         const failure = (cause: unknown) =>
           new AgentBackendConfigError({
-            message: `Could not confirm that OpenCode session ${sessionId} stopped. Make sure OpenCode is reachable and wait for that session to finish, then retry Implement.`,
+            message: `Could not confirm that OpenCode session ${sessionId} and its subagents stopped. It may still be running. Make sure OpenCode is reachable and wait for that session to finish, then retry.`,
             cause,
           })
         yield* track.started(target).pipe(Effect.mapError(failure))
@@ -88,15 +99,7 @@ export const runStoppablePlainPrompt = <A>(input: {
             )
             if (completed()) return
             if (current?.some((id) => !previous.includes(id)) === true) {
-              const { stdout } = yield* input.capture(
-                buildSessionInterruptApiArgs(sessionId),
-              )
-              if (typeof jsonRecord(stdout)?.interrupted !== "boolean") {
-                return yield* Effect.fail(
-                  "OpenCode did not acknowledge the interrupt",
-                )
-              }
-              yield* input.capture(buildSessionWaitApiArgs(sessionId))
+              yield* stopSessionTree(cliSessionTree(input.capture), sessionId)
               return
             }
             if (finished !== undefined) {

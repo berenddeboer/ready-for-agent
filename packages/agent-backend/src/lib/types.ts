@@ -57,6 +57,7 @@ export type OnSessionId = (
   sessionId: string,
 ) => Effect.Effect<void, unknown, never>
 
+/** A turn to prove stopped. Named for Implement, used for every Lifecycle Step. */
 export interface AttachedImplementStop {
   readonly sessionId: string
   readonly serverKey: string
@@ -134,6 +135,8 @@ export interface StartTurnInput {
   readonly onTerminalReply?: (reply: AgentTurnResult) => Effect.Effect<void>
   /** Persist a stop obligation before submitting an Implement prompt. */
   readonly trackImplementStop?: TrackImplementStop
+  /** The same obligation for any other turn, without Implement's reply recovery. */
+  readonly trackTurnStop?: TrackImplementStop
   readonly command?: string
   /** Collect a plain prompt's reply. "verbatim" preserves text across OpenCode part boundaries. */
   readonly replyToPromptOnly?: boolean | "verbatim"
