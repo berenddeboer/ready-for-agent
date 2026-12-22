@@ -16,7 +16,7 @@ import {
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
-import { type BrowserContext, chromium } from "@playwright/test"
+import { type BrowserContext, chromium, expect } from "@playwright/test"
 import {
   mintOpenCodeSessionHandoff,
   openCodeBasicAuthHeaders,
@@ -123,25 +123,30 @@ const startOpenCode = async (label: string): Promise<IsolatedServer> => {
 const createSession = async (
   server: IsolatedServer,
   title: string,
-): Promise<string> => {
+  location?: { directory: string },
+) => {
   const response = await fetch(`${server.baseUrl}/api/session`, {
     method: "POST",
     headers: {
       ...openCodeBasicAuthHeaders(server.password),
       "content-type": "application/json",
     },
-    body: JSON.stringify({ title }),
+    body: JSON.stringify({ title, location }),
   })
   if (!response.ok) {
     throw new Error(`create session failed ${response.status}`)
   }
-  const body = (await response.json()) as { data?: { id?: string } }
-  const id = body.data?.id
-  if (id === undefined || !id.startsWith("ses_")) {
-    throw new Error("isolated server did not return a session id")
+  const body = (await response.json()) as {
+    data?: { id?: string; projectID?: string }
   }
-  return id
+  const { id, projectID } = body.data ?? {}
+  if (!id?.startsWith("ses_") || !projectID) {
+    throw new Error("isolated server did not return session and project IDs")
+  }
+  return { id, projectID }
 }
+
+const homeAction = /^(Search sessions|Add project|New session)$/
 
 // OpenCode 2.4 sets a cookie on redirect; 2.6 finishes signing in within
 // OpenCode Web. Wait for the app to load its authenticated session list.
@@ -169,10 +174,7 @@ const redeemInFreshBrowser = async (input: {
       throw new Error("Could not open OpenCode sign-in")
     })
     await ready
-    await page
-      .getByText(/^(Search sessions|Add project)$/)
-      .first()
-      .waitFor()
+    await page.getByText(homeAction).first().waitFor()
     await page.goto(input.sessionUrl)
     await page.getByText(input.title, { exact: true }).first().waitFor()
     if (
@@ -237,11 +239,14 @@ const assertMode = async (input: {
   })
 }
 
-const WORK_ITEM_ID = "wi-01KZD5HAND0FF0000000000001"
-const REPOSITORY_ID = "repo-01KZD5HAND0FF000000000001"
-const ISSUE_ID = "issue-01KZD5HAND0FF00000000001"
-
-const seedWorkItem = (dbPath: string, sessionId: string): void => {
+const seedWorkItem = (
+  dbPath: string,
+  sessionId: string,
+  repo: 1 | 2,
+): string => {
+  const workItemId = `wi-01KZD5HAND0FF000000000000${repo}`
+  const repositoryId = `repo-01KZD5HAND0FF00000000000${repo}`
+  const issueId = `issue-01KZD5HAND0FF0000000000${repo}`
   const db = new Database(dbPath)
   const now = Date.now()
   db.exec(`
@@ -258,15 +263,15 @@ const seedWorkItem = (dbPath: string, sessionId: string): void => {
       id, forge, forge_host, project_path, local_path, is_bare, paused,
       issues_reconciled_at, created_at, updated_at
     ) VALUES (
-      '${REPOSITORY_ID}', 'github', 'github.com', 'e2e/opencode-handoff',
-      '/tmp/${REPOSITORY_ID}', 0, 1, ${now}, ${now}, ${now}
+      '${repositoryId}', 'github', 'github.com', 'e2e/opencode-handoff-${repo}',
+      '/tmp/${repositoryId}', 0, 1, ${now}, ${now}, ${now}
     );
     INSERT INTO issue (
       id, repository_id, issue_number, issue_tracker, issue_native_id,
       issue_display_id, title, body, url, state,
       github_created_at, has_children, created_at, updated_at
     ) VALUES (
-      '${ISSUE_ID}', '${REPOSITORY_ID}', 901, 'github', '901', '901',
+      '${issueId}', '${repositoryId}', 901, 'github', '901', '901',
       'OpenCode handoff fixture', '', 'https://example.invalid/issues/901',
       'OPEN', ${now}, 0, ${now}, ${now}
     );
@@ -276,12 +281,13 @@ const seedWorkItem = (dbPath: string, sessionId: string): void => {
       state, state_ready_at, paused, session_id,
       created_at, updated_at
     ) VALUES (
-      '${WORK_ITEM_ID}', '${REPOSITORY_ID}', 901, 'github', '901', '901',
+      '${workItemId}', '${repositoryId}', 901, 'github', '901', '901',
       'https://example.invalid/issues/901', 'OpenCode handoff fixture', 'opencode',
       'implement', ${now}, 0, '${sessionId}', ${now}, ${now}
     );
   `)
   db.close()
+  return workItemId
 }
 
 const waitForHealth = async (url: string): Promise<void> => {
@@ -308,16 +314,25 @@ const waitForHealth = async (url: string): Promise<void> => {
 const run = async (): Promise<void> => {
   const target = await startOpenCode("target")
   const decoy = await startOpenCode("decoy")
-  const sessionId = await createSession(target, "handoff fixture")
-  const secondId = await createSession(target, "second fixture")
-  await createSession(decoy, "decoy session")
   let harness: ChildProcess | undefined
   try {
+    const runDir = mkdtempSync(join(tmpdir(), "rfa-handoff-harness-"))
+    const { id: sessionId, projectID } = await createSession(
+      target,
+      "handoff fixture",
+    )
+    const { id: secondId } = await createSession(target, "second fixture")
+    const { id: otherRepoSession, projectID: otherProjectID } =
+      await createSession(target, "other repository", {
+        directory: mkdtempSync(join(runDir, "other-repo-")),
+      })
+    expect(otherProjectID).not.toBe(projectID)
+    await createSession(decoy, "decoy session")
+
     for (const mode of ["owned", "explicit", "shared"] as const) {
       await assertMode({ mode, target, decoy, sessionId })
     }
 
-    const runDir = mkdtempSync(join(tmpdir(), "rfa-handoff-harness-"))
     const dbPath = join(runDir, "harness.db")
     const binDir = join(runDir, "bin")
     const stateDir = join(runDir, "state")
@@ -369,7 +384,8 @@ exit 0
       },
     )
     await waitForHealth(`${harnessUrl}/graphql`)
-    seedWorkItem(dbPath, sessionId)
+    const workItemId = seedWorkItem(dbPath, sessionId, 1)
+    const otherWorkItemId = seedWorkItem(dbPath, otherRepoSession, 2)
 
     const browser = await chromium.launch({ headless: true })
     try {
@@ -385,17 +401,46 @@ exit 0
       page.on("request", (request) => {
         if (request.postData()?.includes("openOpenCodeSession")) pairRequests++
       })
-      await page.goto(`${harnessUrl}/session/${WORK_ITEM_ID}/telemetry`)
+      await page.goto(`${harnessUrl}/session/${workItemId}/telemetry`)
+      const usage = page.getByRole("dialog")
+      const link = usage.getByRole("link", { name: "Open in OpenCode" })
+      const connectButton = usage.getByRole("button", {
+        name: "Connect to OpenCode",
+      })
+      const help = usage.getByText("Need help signing in?", { exact: true })
+      const guidance = usage.getByText(
+        /In this browser profile, one sign-in works across repositories/,
+      )
+      await expect(link).toBeVisible()
+      await expect(connectButton).toBeVisible()
+      expect(await link.evaluate((el) => el.clientWidth)).toBeGreaterThan(
+        await connectButton.evaluate((el) => el.clientWidth),
+      )
+      await expect(usage).not.toContainText("First time using this server")
+      await expect(help).toBeVisible()
+      await expect(guidance).toBeHidden()
+      await connectButton.focus()
+      await page.keyboard.press("Shift+Tab")
+      await expect(link).toBeFocused()
+      await page.keyboard.press("Shift+Tab")
+      await expect(help).toBeFocused()
+      await page.keyboard.press("Enter")
+      await expect(guidance).toBeVisible()
+      await expect(guidance).toContainText("same OpenCode server")
+      await expect(guidance).toContainText(
+        "Connect to OpenCode, sign in, then return here and choose Open in OpenCode",
+      )
+      await page.keyboard.press("Space")
+      await expect(guidance).toBeHidden()
+      expect(pairRequests).toBe(0)
+
       const connect = async () => {
         const ready = signedIn(context, target.baseUrl)
         const opened = context.waitForEvent("page")
-        await page.getByRole("button", { name: "Connect to OpenCode" }).click()
+        await connectButton.click()
         const signIn = await opened
         await ready
-        await signIn
-          .getByText(/^(Search sessions|Add project)$/)
-          .first()
-          .waitFor()
+        await signIn.getByText(homeAction).first().waitFor()
         await signIn.close()
       }
       const open = async (
@@ -404,7 +449,6 @@ exit 0
         expectedRequests: number,
         clearSiteData = false,
       ) => {
-        const link = page.getByRole("link", { name: "Open in OpenCode" })
         const expected = await link.getAttribute("href")
         const key = Buffer.from(target.baseUrl).toString("base64url")
         if (
@@ -434,23 +478,38 @@ exit 0
       await page.evaluate(() =>
         history.pushState(history.state, "", location.href),
       )
-      const usage = page.getByRole("dialog")
       await usage.getByRole("button", { name: "Close" }).click()
       await page.waitForURL(`${harnessUrl}/`)
       const db = new Database(dbPath)
       db.query("UPDATE work_item SET session_id = ? WHERE id = ?").run(
         secondId,
-        WORK_ITEM_ID,
+        workItemId,
       )
       db.close()
       // Back reopens the same Work Item without clearing the query cache.
       await page.goBack()
       await open(secondId, "second fixture", 1)
+
+      // One sign-in also covers a different repository on the same server.
+      await page.goto(`${harnessUrl}/session/${otherWorkItemId}/telemetry`)
+      await open(otherRepoSession, "other repository", 1)
       await page.reload()
-      await open(secondId, "second fixture", 1, true)
+      await open(otherRepoSession, "other repository", 1, true)
       await context.clearCookies()
       await connect()
-      await open(secondId, "second fixture", 2)
+      await open(otherRepoSession, "other repository", 2)
+
+      await expect(guidance).toBeHidden()
+      await page.route("**/graphql", (route) =>
+        route.request().postData()?.includes("openOpenCodeSession")
+          ? route.abort()
+          : route.continue(),
+      )
+      await connectButton.click()
+      const failure = usage.getByRole("alert")
+      await expect(failure).toBeVisible()
+      await expect(failure).toContainText("try Connect to OpenCode again")
+      await expect(guidance).toBeHidden()
     } finally {
       await browser.close()
     }

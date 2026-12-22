@@ -331,13 +331,17 @@ export function SessionUsageDialog({
           </table>
         )}
         {showOpenInOpenCode ? (
-          <p className="mt-3 text-sm">
-            First time using this server in this browser profile? Choose Connect
-            to OpenCode. A new tab opens the OpenCode home page after sign-in.
-            Return here and choose Open in OpenCode to view this session.
-            Connect again if sign-in fails, cookies expire or the server
-            password changes.
-          </p>
+          <details className="text-sm">
+            <summary className="cursor-pointer font-semibold">
+              Need help signing in?
+            </summary>
+            <p className="mt-2">
+              In this browser profile, one sign-in works across repositories
+              that use the same OpenCode server. If sign-in is required or has
+              expired, choose <strong>Connect to OpenCode</strong>, sign in,
+              then return here and choose <strong>Open in OpenCode</strong>.
+            </p>
+          </details>
         ) : null}
         {launchError !== null ? (
           <Banner
@@ -361,6 +365,7 @@ export function SessionUsageDialog({
         className={cx(
           ui.dialogFooter,
           ui.dialogFooterCompact,
+          showOpenInOpenCode && "flex-wrap",
           (showTailAction || showOpenInOpenCode || claudeUrl) &&
             "justify-between",
         )}
@@ -379,7 +384,6 @@ export function SessionUsageDialog({
           <OpenCodeSessionActions
             sessionUrl={sessionUrl}
             workItemId={workItemId}
-            className={ui.plateMini}
             onUnavailable={(message) => {
               setLaunchError(message.length > 0 ? message : null)
             }}
