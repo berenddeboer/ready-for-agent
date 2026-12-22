@@ -39,6 +39,7 @@ import {
   ReviewSessionContextMissingError,
   ReviewWorktreeContextMissingError,
   STEP_RUN_REASON,
+  buildDesignCheckPrompt,
   buildRerunAssessmentPrompt,
   buildReviewingPrompt,
   formatAcceptedReviewSummary,
@@ -46,6 +47,7 @@ import {
   formatReviewNoProgressTimeoutMessage,
   makeWorkItemId,
   parseApplyReviewResult,
+  parseDesignCheckResult,
   parseRerunAssessmentResult,
   parseReviewResult,
   review,
@@ -645,6 +647,12 @@ describe("parseRerunAssessmentResult", () => {
 const isReviewingTurn = (input: { readonly prompt: string }): boolean =>
   input.prompt.startsWith(buildReviewingPrompt())
 
+const isDesignCheckTurn = (input: { readonly prompt: string }): boolean =>
+  input.prompt.startsWith(buildDesignCheckPrompt())
+
+const DESIGN_CONTINUE =
+  "READY_FOR_AGENT_RESULT: REVIEW_DESIGN_CONTINUE: unrelated defects"
+
 const isAssessmentTurn = (input: { readonly prompt: string }): boolean =>
   input.prompt === buildRerunAssessmentPrompt() ||
   input.prompt.includes("REVIEW_RERUN_NOT_REQUIRED")
@@ -671,6 +679,223 @@ describe("buildReviewingPrompt", () => {
   })
 })
 
+describe("parseDesignCheckResult", () => {
+  it("accepts only a reasoned continue marker", () => {
+    expect(parseDesignCheckResult(`Assessed.\n${DESIGN_CONTINUE}`)).toEqual({
+      _tag: "continue",
+      reason: "unrelated defects",
+    })
+    for (const output of [
+      "",
+      "READY_FOR_AGENT_RESULT: REVIEW_DESIGN_CONTINUE",
+      "READY_FOR_AGENT_RESULT: REVIEW_CLEAN",
+      "READY_FOR_AGENT_RESULT: REVIEW_CLEARED: accepted",
+    ])
+      expect(parseDesignCheckResult(output)).toBeNull()
+  })
+})
+
+/** Scripted Review whose repairs always change the worktree. */
+const scriptedReview = (
+  root: string,
+  script: {
+    readonly severity?: (reviewPass: number) => string
+    readonly designCheck?: (prompt: string) => string
+    readonly repair?: (repairPass: number) => string
+  },
+) => {
+  const turns: string[] = []
+  const count = (role: string) => turns.filter((turn) => turn === role).length
+  const backend = stubOpencode({
+    continueTurn: (input) =>
+      Effect.promise(async () => {
+        const reply = (assistantText: string) => ({
+          sessionId: input.sessionId,
+          assistantText,
+        })
+        if (isDesignCheckTurn(input)) {
+          turns.push("design")
+          expect(input.model).toBe("opencode/reviewer")
+          return reply(script.designCheck?.(input.prompt) ?? DESIGN_CONTINUE)
+        }
+        if (isReviewingTurn(input)) {
+          turns.push("review")
+          const pass = count("review")
+          const severity = script.severity?.(pass) ?? "medium"
+          return reply(
+            severity === "clean"
+              ? "READY_FOR_AGENT_RESULT: REVIEW_CLEAN"
+              : `Finding ${pass}: stale count after credential change ${pass}.\nREADY_FOR_AGENT_RESULT: REVIEW_HAS_FINDINGS: ${severity}`,
+          )
+        }
+        if (isAssessmentTurn(input)) {
+          turns.push("assessment")
+          return reply("READY_FOR_AGENT_RESULT: REVIEW_RERUN_REQUIRED: unsure")
+        }
+        turns.push("repair")
+        const pass = count("repair")
+        await writeFile(join(root, `repair-${pass}.txt`), `${turns.length}\n`)
+        return reply(
+          script.repair?.(pass) ??
+            `Repair ${pass}: track another credential signal.\nREADY_FOR_AGENT_RESULT: REVIEW_FIXED`,
+        )
+      }),
+  })
+  return { backend, turns, count }
+}
+
+describe("review design check", () => {
+  const setup = async (root: string) => {
+    await writeHook(root, "#!/usr/bin/env bash\nexit 0\n")
+    return baseContext(root, {
+      issueTitle: "BER-133: Serve Repos PR counts without blocking",
+      reviewModel: "opencode/reviewer",
+    })
+  }
+  const request =
+    "Every finding comes from caching counts per credential. Simplest alternative: a short expiry, relaxing immediate invalidation. Adopt it, accept the findings as limitations, or continue repairing? I recommend the expiry."
+
+  it("replays BER-133 to a design decision after three rounds, then honours a choice to continue", () =>
+    withTempGit(async (root) => {
+      const context = await setup(root)
+      const { backend, turns, count } = scriptedReview(root, {
+        severity: (pass) => (pass <= 8 ? "medium" : "clean"),
+        designCheck: (prompt) => {
+          if (prompt.includes("Operator chose to continue repairing"))
+            return DESIGN_CONTINUE
+          expect(prompt).toContain(
+            "<issue_title>BER-133: Serve Repos PR counts without blocking</issue_title>",
+          )
+          expect(prompt).toContain(
+            "Current size of the change: 3 files changed, 3 insertions(+)",
+          )
+          for (const pass of [1, 2, 3, 4])
+            expect(prompt).toContain(
+              `Finding ${pass}: stale count after credential change ${pass}.`,
+            )
+          for (const pass of [1, 2, 3])
+            expect(prompt).toContain(
+              `Repair ${pass}: track another credential signal.`,
+            )
+          return `${request}\nREADY_FOR_AGENT_RESULT: DECISION_NEEDED`
+        },
+      })
+      expect(await run(review(context), backend)).toEqual({
+        _tag: "decision_needed",
+        request,
+      })
+      const threeRounds = ["review", "repair"]
+      expect(turns).toEqual([
+        ...threeRounds,
+        ...threeRounds,
+        ...threeRounds,
+        "review",
+        "design",
+      ])
+
+      await writeFile(
+        scopeHandoffPath(root),
+        "Operator chose to continue repairing the per-credential cache.",
+      )
+      expect(await run(review(context), backend)).toEqual({ _tag: "clean" })
+      expect(count("design")).toBe(2)
+      expect(count("repair")).toBe(7)
+    }))
+
+  it("records why unrelated findings continue, keeps six rounds, and resets on Retry", () =>
+    withTempGit(async (root) => {
+      const context = await setup(root)
+      const { backend, count } = scriptedReview(root, {})
+      const stepRunId = "srun-01JREVIEWDESIGN00000000001"
+      const { repositoryId, workItemId } = context
+      await run(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient
+          yield* sql.unsafe(
+            `INSERT INTO repository (
+               id, forge, forge_host, project_path, local_path, is_bare, paused,
+               issues_reconciled_at, created_at, updated_at
+             ) VALUES (?, 'github', 'github.com', 'o/r', '/tmp/design', 1, 0, NULL, 0, 0)`,
+            [repositoryId],
+          )
+          yield* sql.unsafe(
+            `INSERT INTO work_item (
+               id, repository_id, issue_number, state, state_ready_at, worktree_path,
+               session_id, failure_code, failure_message, created_at, updated_at
+             ) VALUES (?, ?, 91, 'review', 0, ?, 'ses_implement_session', NULL, NULL, 0, 0)`,
+            [workItemId, repositoryId, root],
+          )
+          yield* sql.unsafe(
+            `INSERT INTO step_run (
+               id, work_item_id, step, status, queue_job_id, queued_at,
+               started_at, finished_at, reason_code, reason_message,
+               created_at, updated_at
+             ) VALUES (?, ?, 'review', 'running', NULL, 0, 0, NULL, NULL, NULL, 0, 0)`,
+            [stepRunId, workItemId],
+          )
+          const limit = { _tag: "needs_human", reason: REVIEW_FIX_LIMIT_REASON }
+          expect(
+            yield* review(context).pipe(
+              Effect.provideService(CurrentStepRun, {
+                stepRunId,
+                repositoryId,
+              }),
+            ),
+          ).toEqual(limit)
+          expect(count("repair")).toBe(6)
+          expect(count("design")).toBe(1)
+          const rows = yield* sql.unsafe<{ reason_detail: string }>(
+            "SELECT reason_detail FROM step_run WHERE id = ?",
+            [stepRunId],
+          )
+          expect(JSON.parse(rows[0]?.reason_detail ?? "null")).toEqual({
+            reviewDesignCheck: "unrelated defects",
+          })
+
+          expect(yield* review(context)).toEqual(limit)
+          expect(count("repair")).toBe(12)
+          expect(count("design")).toBe(2)
+        }),
+        backend,
+      )
+    }))
+
+  it("waits for medium or high findings and never runs for low ones", () =>
+    withTempGit(async (root) => {
+      const context = await setup(root)
+      const { backend, turns } = scriptedReview(root, {
+        severity: (pass) =>
+          pass <= 4 ? "low" : pass === 5 ? "medium" : "clean",
+      })
+      expect(await run(review(context), backend)).toEqual({ _tag: "clean" })
+      expect(turns.slice(-5)).toEqual([
+        "assessment",
+        "review",
+        "design",
+        "repair",
+        "review",
+      ])
+    }))
+
+  it("cannot clear findings and keeps high-severity protection", () =>
+    withTempGit(async (root) => {
+      const context = await setup(root)
+      const { backend, turns } = scriptedReview(root, {
+        severity: () => "high",
+        designCheck: () => "READY_FOR_AGENT_RESULT: REVIEW_CLEAN",
+        repair: (pass) =>
+          pass <= 3
+            ? "READY_FOR_AGENT_RESULT: REVIEW_FIXED"
+            : "READY_FOR_AGENT_RESULT: REVIEW_DEFERRED: low: later",
+      })
+      expect(await run(review(context), backend)).toEqual({
+        _tag: "needs_human",
+        reason: REVIEW_HIGH_UNCHANGED_REASON,
+      })
+      expect(turns.slice(-3)).toEqual(["review", "design", "repair"])
+    }))
+})
+
 describe("review", () => {
   it("replays BER-133 through compaction, a final scope decision and explicit acceptance", () =>
     withTempGit(async (root) => {
@@ -692,6 +917,9 @@ describe("review", () => {
       const backend = stubOpencode({
         continueTurn: ({ prompt, promptFromHistory, sessionId, model }) =>
           Effect.promise(async () => {
+            // Design-check behaviour has its own replay below.
+            if (isDesignCheckTurn({ prompt }))
+              return { sessionId, assistantText: DESIGN_CONTINUE }
             if (!promptFromHistory) throw new Error("Expected substantive turn")
             expect(promptFromHistory([])).toBe(prompt)
             expect(
@@ -1890,9 +2118,9 @@ describe("review", () => {
         }),
       )
 
-      // 7 reviewing passes + 6 apply passes (no 7th apply)
+      // 7 reviewing passes + 6 apply passes (no 7th apply) + 1 design check
       expect(MAX_REVIEW_FIX_ROUNDS).toBe(6)
-      expect(turn).toBe(13)
+      expect(turn).toBe(14)
       expect(result).toEqual({
         _tag: "needs_human",
         reason:
@@ -1968,6 +2196,12 @@ describe("review", () => {
                   reviewingPasses <= MAX_REVIEW_FIX_ROUNDS
                     ? "READY_FOR_AGENT_RESULT: REVIEW_HAS_FINDINGS: medium"
                     : "READY_FOR_AGENT_RESULT: REVIEW_CLEAN",
+              })
+            }
+            if (isDesignCheckTurn(input)) {
+              return Effect.succeed({
+                sessionId: "ses_implement_session",
+                assistantText: DESIGN_CONTINUE,
               })
             }
             applyPasses += 1

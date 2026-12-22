@@ -19,6 +19,7 @@ import {
   STEP_RUN_REASON,
   WORK_ITEM_LIFECYCLE_QUEUE,
   WorkItemLifecycle,
+  buildDesignCheckPrompt,
   formatReviewNoProgressTimeoutMessage,
   makeWorkItemLifecycleLive,
   review,
@@ -296,7 +297,11 @@ const withTempGit = async (assert: (root: string) => Promise<void>) => {
   }
 }
 
+const isDesignCheckTurn = (prompt: string): boolean =>
+  prompt.startsWith(buildDesignCheckPrompt())
+
 const isReviewingTurn = (prompt: string): boolean =>
+  !isDesignCheckTurn(prompt) &&
   prompt.includes("READY_FOR_AGENT_RESULT: REVIEW_HAS_FINDINGS") &&
   prompt.includes("Do not edit product files, commit, push")
 
@@ -634,6 +639,13 @@ describe("Review no-progress timeout", () => {
       return runWithSteps(
         reviewSteps(root, (input) =>
           Effect.gen(function* () {
+            if (isDesignCheckTurn(input.prompt)) {
+              return {
+                sessionId: "ses_implement_session",
+                assistantText:
+                  "READY_FOR_AGENT_RESULT: REVIEW_DESIGN_CONTINUE: unrelated defects",
+              }
+            }
             if (isReviewingTurn(input.prompt)) {
               reviewingTurns += 1
               return {
