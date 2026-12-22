@@ -87,6 +87,13 @@ const identifyTarget = (input: {
     }
   })
 
+/**
+ * Identifies a configured server by address alone. Its process ID can't be
+ * checked from here, so after a restart nothing could prove the old one exited.
+ */
+export const serverAddressKey = (serverUrl: string): string =>
+  createHash("sha256").update(serverUrl).digest("hex")
+
 export const identifyImplementTarget = (input: {
   readonly sessionId: string
   readonly serverUrl: string
@@ -143,17 +150,3 @@ export const localImplementServerExited = (
     return isRecord(error) && error.code === "ESRCH"
   }
 }
-
-export const verifyImplementIdle = (
-  sessionId: string,
-  capture: StopCapture,
-): Effect.Effect<void, AgentBackendError> =>
-  Effect.gen(function* () {
-    const { stdout } = yield* capture(["api", "get", "/api/session/active"])
-    const active = jsonRecord(stdout)?.data
-    if (!isRecord(active) || Object.hasOwn(active, sessionId)) {
-      return yield* new AgentBackendConfigError({
-        message: `OpenCode did not confirm that session ${sessionId} is idle.`,
-      })
-    }
-  })

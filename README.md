@@ -308,7 +308,8 @@ clients write access.
 
 To hold one Work Item, call [`pause`](docs/command-reference.md#pause-and-unpause-a-work-item)
 with `{"workItemId":"wi-..."}`. The current Step Run can finish. Call `unpause`
-with the same ID to allow further work. For a Needs Human decision, use
+with the same ID to allow further work, or `interrupt` to stop the running Step
+Run now. For a Needs Human decision, use
 [`resume`](docs/command-reference.md#resume-a-work-item) instead, for example
 `{"workItemId":"wi-...","answer":"Keep the current defaults."}`.
 

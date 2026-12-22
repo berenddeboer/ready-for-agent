@@ -89,6 +89,7 @@ import {
 import {
   CurrentCapturedAgentBackendId,
   CurrentStepRun,
+  CurrentTurnStopTracker,
 } from "./agent-turn-limiter.js"
 import { captureEffectiveAgentBackend } from "./capture-effective-agent-backend.js"
 import {
@@ -670,6 +671,12 @@ const decodePendingImplementStop = Schema.decodeUnknownEffect(
     ]),
   ),
 )
+
+const interruptReasonMessage =
+  "Work Item was interrupted while the Step Run was Running"
+
+const sessionMayBeRunning = (sessionId: string) =>
+  `OpenCode session ${sessionId} or its subagents may still be running. Wait for them to finish or stop them in OpenCode, then retry.`
 
 type ExecutionProfileColumns = {
   readonly agent_backend: string
@@ -2200,6 +2207,57 @@ export const makeWorkItemLifecycleLive = (
             ),
           )
           return reply
+        })
+
+      /** Outside Implement there is no reply to recover: only prove it stopped. */
+      const settleEarlierTurn = (
+        workItem: WorkItemRow,
+        stepRunId: string,
+        record: string,
+      ) =>
+        Effect.gen(function* () {
+          const target = yield* decodePendingImplementStop(record).pipe(
+            Effect.mapError(
+              () =>
+                new LifecycleStepFailedError({
+                  message:
+                    "Could not verify the earlier turn: its saved stop record is invalid.",
+                }),
+            ),
+          )
+          if ("backend" in target) return
+          const stillRunning = (detail: string) =>
+            new LifecycleStepFailedError({
+              message: `${sessionMayBeRunning(target.sessionId)} No new turn was started. ${detail}`,
+            })
+          const verify = activeAgentBackend.verifyImplementStopped
+          if (verify === undefined || workItem.agent_backend !== "opencode") {
+            return yield* stillRunning("Stop verification is unavailable.")
+          }
+          yield* verify("opencode", {
+            ...target,
+            cwd: workItem.worktree_path ?? inspectInput.cwd,
+            forRetry: true,
+          }).pipe(Effect.mapError((cause) => stillRunning(cause.message ?? "")))
+          yield* replaceImplementStop(workItem.id, stepRunId, record, null)
+        })
+
+      /** Add a warning when the Step Run ended without a confirmed stop. */
+      const withUnconfirmedStop = (workItemId: string, message: string) =>
+        Effect.gen(function* () {
+          const record = (yield* loadWorkItemRow(workItemId))
+            ?.pending_implement_stop
+          if (record == null) return message
+          const target = yield* decodePendingImplementStop(record).pipe(
+            Effect.orElseSucceed(() => null),
+          )
+          // A confirmed Implement stop keeps its record, with a worktree
+          // snapshot, so Retry can recover the reply.
+          return target === null ||
+            "backend" in target ||
+            target.attempt?.worktree !== undefined
+            ? message
+            : `${message.replace(/\.$/, "")}. ${sessionMayBeRunning(target.sessionId)}`
         })
 
       const loadRetryInputHistory = (workItem: WorkItemRow) =>
@@ -7726,6 +7784,17 @@ export const makeWorkItemLifecycleLive = (
                           const recovered =
                             recovery === undefined ? undefined : yield* recovery
                           if (recovered === undefined) {
+                            if (
+                              needsAgentTurn &&
+                              stepRun.step !== "implement" &&
+                              workItem.pending_implement_stop !== null
+                            ) {
+                              yield* settleEarlierTurn(
+                                workItem,
+                                afterStart.id,
+                                workItem.pending_implement_stop,
+                              )
+                            }
                             return yield* runHandler(
                               stepRun.step,
                               context,
@@ -7771,6 +7840,15 @@ export const makeWorkItemLifecycleLive = (
                           Effect.provideService(
                             CurrentCapturedAgentBackendId,
                             workItem.agent_backend,
+                          ),
+                          Effect.provideService(
+                            CurrentTurnStopTracker,
+                            workItem.agent_backend === "opencode"
+                              ? {
+                                  started: (target) => saveTurn(target, false),
+                                  stopped: (target) => saveTurn(target, true),
+                                }
+                              : undefined,
                           ),
                           Effect.raceFirst(productiveTimeout),
                         ),
@@ -7851,10 +7929,12 @@ export const makeWorkItemLifecycleLive = (
                       yield* completeInterruptedStep({
                         stepRun: afterStart,
                         reasonCode: controller.reasonCode,
-                        reasonMessage:
+                        reasonMessage: yield* withUnconfirmedStop(
+                          workItem.id,
                           controller.reasonCode === STEP_RUN_REASON.paused
-                            ? "Work Item was interrupted while the Step Run was Running"
+                            ? interruptReasonMessage
                             : "Lifecycle Step was interrupted before an outcome could be established",
+                        ),
                         cause: handlerExit.cause,
                       })
                       const interrupted = yield* getWorkItem(workItem.id).pipe(
@@ -7892,7 +7972,12 @@ export const makeWorkItemLifecycleLive = (
                       stepRun: afterStart,
                       workItem,
                       reasonCode: classification.reasonCode,
-                      reasonMessage: timeoutMessage,
+                      reasonMessage: isTimeout
+                        ? yield* withUnconfirmedStop(
+                            workItem.id,
+                            timeoutMessage,
+                          )
+                        : timeoutMessage,
                       cause: handlerExit.cause,
                       identity: {
                         provider: capturedStatus?.provider ?? null,
@@ -8176,9 +8261,6 @@ export const makeWorkItemLifecycleLive = (
         return paused
       })
 
-      const interruptReasonMessage =
-        "Work Item was interrupted while the Step Run was Running"
-
       const interrupt = Effect.fn("WorkItemLifecycle.interrupt")(function* (
         workItemId: string,
       ) {
@@ -8246,6 +8328,10 @@ export const makeWorkItemLifecycleLive = (
         )
 
         const now = yield* Clock.currentTimeMillis
+        const reasonMessage = yield* withUnconfirmedStop(
+          workItemId,
+          interruptReasonMessage,
+        )
         yield* sql
           .withTransaction(
             Effect.gen(function* () {
@@ -8270,13 +8356,7 @@ export const makeWorkItemLifecycleLive = (
                  WHERE id = ?
                    AND status IN ('running', 'interrupted')
                  RETURNING id`,
-                [
-                  now,
-                  STEP_RUN_REASON.paused,
-                  interruptReasonMessage,
-                  now,
-                  running.id,
-                ],
+                [now, STEP_RUN_REASON.paused, reasonMessage, now, running.id],
               )) as readonly { readonly id: string }[]
 
               if (interruptedRows[0] === undefined) {

@@ -588,6 +588,36 @@ export async function handleOperatorMcp(
         return { workItem }
       }),
   )
+  server.registerTool(
+    "interrupt",
+    {
+      inputSchema: pauseToolConfig.inputSchema,
+      outputSchema: operatorResults.updatedWorkItem,
+      annotations: { ...write, destructiveHint: true, idempotentHint: false },
+      description:
+        "Stop the running Step Run of a paused Work Item, including its agent session. Call pause first. Keeps the worktree and session and clears the pause; continue with retry. If latestStepRunReason says the session may still be running, retry starts no new turn until it is idle.",
+    },
+    (args) =>
+      result(async () => {
+        try {
+          const { interruptWorkItem: workItem } = await client.mutation({
+            interruptWorkItem: { __args: args, ...itemStatus },
+          })
+          return { workItem }
+        } catch (cause) {
+          const extensions =
+            cause instanceof GenqlError && cause.errors[0]?.extensions
+          if (extensions && extensions.code === "INTERRUPT_NOT_ELIGIBLE")
+            throw new OperatorError(
+              "INTERRUPT_NOT_ELIGIBLE",
+              extensions.reason === "not_paused"
+                ? `Work Item ${args.workItemId} is not paused. Call pause first, then interrupt.`
+                : `Work Item ${args.workItemId} has no running Step Run to interrupt. Use unpause to continue it.`,
+            )
+          throw cause
+        }
+      }),
+  )
   // Unpause uses Start; only resume can answer a Needs Human handoff.
   server.registerTool(
     "unpause",

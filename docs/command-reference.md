@@ -539,6 +539,21 @@ doesn't toggle the pause or queue duplicate work.
 Use `unpause` to release a pause, `retry` for a retryable failure, and
 [`resume`](#resume-a-work-item) to respond to a Needs Human handoff.
 
+### Interrupt a paused Work Item
+
+To stop a running Step Run instead of letting it finish, call `pause`, then
+`interrupt` with the same arguments. This is the UI's **Interrupt job** action. It
+keeps the worktree and the agent session, clears the pause, and returns the
+updated Work Item. Continue with `retry`, not `unpause`.
+
+With OpenCode, the call returns after the session and its subagents are
+confirmed idle, or after about 10 seconds without confirmation. In that case
+`latestStepRunReason` says the session may still be running, and `retry` starts
+no new turn until it is idle.
+
+`interrupt` fails with `INTERRUPT_NOT_ELIGIBLE` if the Work Item is not paused
+or has no running Step Run.
+
 ## Resume a Work Item
 
 For a Work Item with `canResume: true`, use the MCP `resume` tool on the

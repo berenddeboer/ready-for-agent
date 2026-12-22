@@ -65,6 +65,10 @@ glossary — use them exactly as defined there.
    Re-query `hasActiveStepRun` (step 1's query) until it reports `false`
    before continuing. Do not begin editing while it is still `true`.
 
+   Also check `latestStepRunReason { message }`. If it says the OpenCode
+   session may still be running, wait for that session and its subagents to
+   finish, or stop them in OpenCode, before editing.
+
 4. **Only once `hasActiveStepRun` is `false`, edit the worktree** at
    `worktreePath`. The harness will not start a new Step Run on this Work
    Item while it remains paused, so no admitted Agent Backend turn can write

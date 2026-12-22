@@ -216,6 +216,8 @@ const queuedResumeFixture = (
     async fetch(request) {
       const action = new URL(request.url).pathname.split("/").at(-1)
       if (action === "permission") return Response.json({ data: [] })
+      if (action === "active")
+        return Response.json({ data: finished ? {} : { [sessionId]: {} } })
       requests.push(request.method === "DELETE" ? "cancel" : (action ?? ""))
       if (action === "prompt") {
         const body: unknown = await request.json()
@@ -403,6 +405,12 @@ test("interrupts the steered turn when the step deadline expires", async () => {
         const turn = yield* Effect.forkChild(fixture.run.pipe(Effect.flip))
         yield* Effect.promise(() => fixture.waitStarted)
         yield* TestClock.adjust("6 minutes")
+        // The stop polls a real server between sleeps on the test clock.
+        yield* TestClock.adjust("100 millis").pipe(
+          Effect.andThen(Effect.promise(() => Bun.sleep(5))),
+          Effect.forever,
+          Effect.forkChild,
+        )
         return yield* Fiber.join(turn)
       }).pipe(Effect.provide(TestClock.layer())),
     )

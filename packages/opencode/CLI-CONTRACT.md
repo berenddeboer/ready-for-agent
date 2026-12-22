@@ -41,6 +41,10 @@ stays blocked. The Implement
 interruption case holds a real turn open with a streaming
 loopback provider, checks that the server reports it active before interrupt,
 then checks that only the target becomes inactive and its history remains.
+The subagent case cancels turns whose scripted model launched two real
+subagents. It covers an idle and a running parent, checks that a parent woken
+by a cancelled subagent is stopped too, and that an unrelated session in the
+same worktree keeps running.
 A replacement case stops the server during an in-flight plain prompt, checks
 that Retry leaves an active replacement session alone, then continues the
 saved session on the replacement using the same session history.
@@ -144,13 +148,13 @@ the parser misses fails the case instead of being treated as compatibility.
 | switch model | `continueTurn` command path | `POST /api/session/{id}/model` JSON body, both modes | command continuation | session model id, provider, and variant match the pin |
 | configured command, non-owned | `startTurn` / `continueTurn` with `command` | `POST .../command` `--data`, quoting-sensitive text, shared discovery or explicit non-owned server | command turn; api/export placement | stored user text is the template plus arguments |
 | configured command, owned | `startTurn` / `continueTurn` with `command` | authenticated HTTP `POST /api/session/{id}/command`, encoded worktree header, JSON body, no command subprocess | command turn; oversized owned HTTP command; lost acknowledgement | ordinary and >128 KiB quote/newline-sensitive arguments expand in OpenCode and are stored once per turn in the intended session; a dropped acknowledgement after acceptance surfaces uncertainty, without replay |
-| wait | command result collection and Implement stop confirmation | `POST /api/experimental/session/{id}/wait`, both modes | command turn; plain prompt interrupt | command wait exits 0; after an Implement interrupt, the target is no longer active |
+| wait | command result collection and queued Implement Resume | `POST /api/experimental/session/{id}/wait`, both modes | command turn; queued Implement Resume | command wait exits 0. It returns when the session itself is idle, even if its subagents still run, so it does not confirm a stop |
 | session export | command result collection | `session export --server` after `export`, both modes | command turn | export JSON contains the session id |
-| interrupt | abort or timeout of a command turn | `POST /api/session/{id}/interrupt`, explicit server; same CLI path after the switch to HTTP submission on owned servers | owned HTTP command interrupt | CLI JSON `interrupted: true` after cancellation and timeout; only the intended session stops while another remains active |
-| Implement prompt admission | `AgentBackend.startTurn` / `continueTurn` with stop confirmation | `GET /api/session/{id}/message?limit=20&order=desc&type=user`, both modes | plain prompt interrupt | filter to user messages before pagination so later assistant output cannot hide the submitted prompt; previous user messages do not count during resume |
-| Implement prompt interrupt | abort or timeout of an admitted Implement plain prompt | `POST /api/session/{id}/interrupt`, both modes | plain prompt interrupt | `interrupted: true` for the active target, then idle on the server with its history intact. Another session in the same worktree stays active. An acknowledged `false` is the idle no-op, not a substitute for proving prompt admission |
+| interrupt | abort or timeout of an untracked command turn | the same reads and interrupts as a tracked turn, without a saved stop record; same CLI path after the switch to HTTP submission on owned servers | owned HTTP command interrupt | CLI JSON `interrupted: true` after cancellation and timeout; only the intended session stops while another remains active |
+| prompt admission | tracked `AgentBackend.startTurn` / `continueTurn` | `GET /api/session/{id}/message?limit=20&order=desc&type=user`, both modes | plain prompt interrupt; subagent stop | filter to user messages before pagination so later assistant output cannot hide the submitted prompt; previous user messages do not count during resume. A command stores its expanded template, so any new user message counts for it |
+| tracked turn interrupt | abort, timeout or failure of an admitted turn in any Lifecycle Step | `GET /api/session/active`, `GET /api/session/{id}` for each running session's `parentID`, and `POST /api/session/{id}/interrupt` for the session and its running descendants, both modes; the V2 client sends the same requests for queued Implement Resume | plain prompt interrupt; subagent stop | the target and its subagents are idle on the server with history intact, including a parent woken by a cancelled subagent. Another session in the same worktree stays active and is never interrupted. Prompt admission is proven first |
 | Implement server identity, non-owned | tracked Implement start/resume and `verifyImplementStopped` | `api get /api/info` for shared discovery/startup; `api get /api/info` with `--server` for shared or non-owned explicit identity | plain prompt interrupt | discovery still launches the CLI; persist the pinned target before running and verify the same process before accepting an idle read |
-| Verify pending Implement stop | `AgentBackend.verifyImplementStopped` | `GET /api/session/active` pinned to the original server in both modes, or for Retry to the current server after the recorded local process exits | plain prompt interrupt; plain prompt server replacement | refuses an active target; accepts an idle target; recovery does not send an interrupt |
+| Verify pending stop, any Lifecycle Step | `AgentBackend.verifyImplementStopped` | `GET /api/session/active`, then `GET /api/session/{id}` to attribute other running sessions, pinned to the original server in both modes, or for Retry to the current server after the recorded local process exits | plain prompt interrupt; plain prompt server replacement; subagent stop | refuses an active target or an idle target with running subagents; accepts an idle tree; recovery does not send an interrupt |
 | Reconcile queued Implement stop | `AgentBackend.reconcileQueuedImplementStop` | authenticated HTTP reads of server identity, inbox, session export, running sessions, and cancellation log if the prompt never appears in history | queued Implement Resume | a verified cancellation before delivery keeps the decision inputs pending for Retry; an interrupted delivered turn keeps its inputs in the session; absence without a cancellation record is unverifiable; sends no prompt or interrupt |
 | Recover plain Implement turn | `AgentBackend.recoverImplementTurn` | authenticated HTTP server identity, active sessions and export; for a confirmed stopped standalone invocation, `session export <session-id>` with service disabled | Implement Retry | match the SHA-256 digest of the unique submitted prompt in the original session even after later replies; no `run` or model call |
 | `serve` | `startOwnedOpenCodeServer`, `startTemporaryOpenCodeServer` | `--hostname 127.0.0.1`, ephemeral `--port`, generated `OPENCODE_SERVER_PASSWORD`, inherited `OPENCODE_PASSWORD` removed, no `--service` | owned server and private catalog | both authenticate despite inherited client credentials; owned config contains the Keymaxxer URL; missing auth is 401; process cmdline matches; operator service URL unchanged |
@@ -167,9 +171,17 @@ Validate Spec uses the existing plain prompt stdin start contract in its own
 checkout, and the prompt-scoped continuation contract on retry. It does not
 change the CLI argv or reuse an implementation session.
 
-The harness records the Implement session and server before the prompt is
-submitted. If the first stop cannot be confirmed, the record survives a
-harness restart and blocks another harness Implement turn for that Work Item.
+The harness records the session and server before the prompt is submitted, in
+every Lifecycle Step that runs a turn. If the first stop cannot be confirmed,
+the record survives a harness restart and blocks another harness turn for that
+Work Item until the session and its subagents are idle.
+
+A stop interrupts the session and its running descendants, and repeats until
+all of them have stayed idle for one second. On 2.6.6 a cancelled subagent
+starts a new turn in its parent about 35 ms later, so one idle read is not
+enough. The stop has 10 seconds in total, including prompt admission. OpenCode
+omits an idle parent from the active sessions while its subagents run, so the
+harness finds descendants by walking up `parentID` from each running session.
 For an owned server (BER-58), tracked start/resume and stop verification use
 the official V2 client to send authenticated `GET /api/info` only to the
 existing endpoint. The CLI is not launched for this read. The PID must match
@@ -191,6 +203,10 @@ interrupt. It can continue when the original server reports the session idle
 or when the recorded local server process is gone and the replacement
 reports the session idle. A different server identity alone does not prove
 that the original process exited.
+For other Lifecycle Steps on a configured non-owned server, the record
+identifies the server by address only. The harness cannot check that server's
+process, so Retry and Reset accept an idle session at the same address after a
+restart. A different address is still refused.
 If the session is still active, the operator can wait for it to finish before
 retrying Implement. OpenCode v2 interrupts by session, so operators should let
 Reset finish before starting new work in that session.

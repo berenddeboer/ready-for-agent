@@ -28,7 +28,6 @@ import {
   buildModelCatalogApiArgs,
   buildRunArgs,
   buildSessionExportArgs,
-  buildSessionInterruptApiArgs,
   buildSessionWaitApiArgs,
   buildSwitchModelApiArgs,
   commandBodyExceedsArgvLimit,
@@ -38,11 +37,12 @@ import {
 import { makeOpencodeEnvironment } from "./environment.js"
 import type { OpencodeConfigError } from "./errors.js"
 import {
+  type StopCapture,
   identifyImplementTarget,
   identifyQueuedImplementTarget,
   jsonRecord,
   localImplementServerExited,
-  verifyImplementIdle,
+  serverAddressKey,
 } from "./implement-stop-target.js"
 import {
   type OpencodePathEnv,
@@ -74,8 +74,9 @@ import {
   providerConfigActive,
 } from "./parse-model-catalog.js"
 import { parseSessionIdFromLine } from "./parse-session-id.js"
-import { runStoppablePlainPrompt } from "./plain-prompt-stop.js"
+import { runStoppableTurn } from "./plain-prompt-stop.js"
 import {
+  clientSessionTree,
   makeQueuedPromptClient,
   reconcileQueuedPrompt,
   runQueuedPrompt,
@@ -83,6 +84,12 @@ import {
 } from "./queued-prompt.js"
 import { openCodeBasicAuthFromPassword } from "./session-handoff.js"
 import { observeOpencodeSessionModel } from "./session-model.js"
+import {
+  cliSessionTree,
+  runningInTree,
+  stopSessionTree,
+  verifySessionTreeIdle,
+} from "./session-tree-stop.js"
 import {
   type OpencodeStartupProbe,
   connectStartupReader,
@@ -233,9 +240,6 @@ export const Opencode = {
         const dedicated = options.dedicatedServer
         const blockedReason = options.openCodeBlockedReason
         const explicitServerUrl = dedicated?.baseUrl ?? options.server?.baseUrl
-        const serviceArgs = (
-          args: ReadonlyArray<string>,
-        ): ReadonlyArray<string> => withOpenCodeServer(args, explicitServerUrl)
         const readerServer =
           dedicated === undefined
             ? options.server
@@ -404,6 +408,7 @@ export const Opencode = {
             env: Record<string, string>,
             serverUrl: string | undefined,
             timeout: Duration.Input = "3 seconds",
+            allowNonZeroExit = false,
           ) =>
           (args: ReadonlyArray<string>) =>
             runCliCapture({
@@ -414,6 +419,7 @@ export const Opencode = {
               cwd,
               env,
               timeout,
+              allowNonZeroExit,
             })
 
         const implementConnection = (cwd: string, startShared: boolean) =>
@@ -561,7 +567,10 @@ export const Opencode = {
             if (originalExited && !input.forRetry) return
             const connection = yield* originalImplementConnection(input)
             const capture = captureAt(input.cwd, connection.env, connection.url)
-            if (!originalExited) {
+            if (
+              !originalExited &&
+              input.serverKey !== serverAddressKey(connection.url)
+            ) {
               const current = yield* identifyImplementTarget({
                 sessionId: input.sessionId,
                 serverUrl: connection.url,
@@ -571,7 +580,10 @@ export const Opencode = {
               })
               yield* requireOriginalImplementServer(input, current)
             }
-            yield* verifyImplementIdle(input.sessionId, capture)
+            yield* verifySessionTreeIdle(
+              cliSessionTree(capture),
+              input.sessionId,
+            )
           })
 
         const recoverImplementTurn: NonNullable<
@@ -621,15 +633,14 @@ export const Opencode = {
                 })
                 yield* requireOriginalImplementServer(input, current)
               }
+              const running = yield* runningInTree(
+                clientSessionTree(client),
+                sessionId,
+              ).pipe(Effect.timeout("15 seconds"), Effect.mapError(unavailable))
+              if (running.length > 0) return yield* unavailable()
               const history = yield* Effect.tryPromise({
-                try: async (signal) => {
-                  const active = await client.session.active({ signal })
-                  if (Object.hasOwn(active, sessionId)) throw unavailable()
-                  return client.session.export(
-                    { sessionID: sessionId },
-                    { signal },
-                  )
-                },
+                try: (signal) =>
+                  client.session.export({ sessionID: sessionId }, { signal }),
                 catch: (error) => classifyOpencodeReadError(error),
               }).pipe(
                 Effect.catch((failure) =>
@@ -741,39 +752,42 @@ export const Opencode = {
               message: `OpenCode model reference is invalid: ${input.model}`,
             })
 
-          const interruptSession = (sessionId: string) =>
-            runCliCapture({
-              spawner,
-              backend: OPENCODE_BACKEND,
-              binary,
-              args: serviceArgs(buildSessionInterruptApiArgs(sessionId)),
-              cwd: input.cwd,
-              env,
-              timeout,
-              allowNonZeroExit: true,
-            }).pipe(Effect.ignore)
-
+          // Without a tracker there is nowhere to record an unconfirmed stop.
           const stopSessionOnAbort = <A, E, R>(
             sessionId: string,
+            capture: StopCapture,
             effect: Effect.Effect<A, E, R>,
-          ) =>
-            effect.pipe(
-              Effect.onInterrupt(() => interruptSession(sessionId)),
+          ) => {
+            const stop = stopSessionTree(
+              cliSessionTree(capture),
+              sessionId,
+            ).pipe(
+              Effect.interruptible,
+              Effect.timeout("10 seconds"),
+              Effect.catch(() =>
+                Effect.logWarning(
+                  "OpenCode did not confirm that the session stopped",
+                  { sessionId },
+                ),
+              ),
+            )
+            return effect.pipe(
+              Effect.onInterrupt(() => stop),
               Effect.tapError((error) =>
                 typeof error === "object" &&
                 error !== null &&
                 "_tag" in error &&
                 (error._tag === "AgentBackendTimeoutError" ||
                   error._tag === "AgentBackendStartupTimeoutError")
-                  ? interruptSession(sessionId)
+                  ? stop
                   : Effect.void,
               ),
             )
+          }
 
-          const ensureCommandSession = (): Effect.Effect<
-            string,
-            AgentBackendError
-          > => {
+          const ensureCommandSession = (
+            capture: StopCapture,
+          ): Effect.Effect<string, AgentBackendError> => {
             if (knownSessionId !== undefined) {
               const switchArgs = buildSwitchModelApiArgs({
                 sessionId: knownSessionId,
@@ -784,15 +798,7 @@ export const Opencode = {
               if (switchArgs === undefined) {
                 return Effect.fail(invalidModel())
               }
-              return runCliCapture({
-                spawner,
-                backend: OPENCODE_BACKEND,
-                binary,
-                args: serviceArgs(switchArgs),
-                cwd: input.cwd,
-                env,
-                timeout,
-              }).pipe(Effect.as(knownSessionId))
+              return capture(switchArgs).pipe(Effect.as(knownSessionId))
             }
             const createArgs = buildCreateSessionApiArgs({
               model: input.model,
@@ -802,15 +808,7 @@ export const Opencode = {
             if (createArgs === undefined) {
               return Effect.fail(invalidModel())
             }
-            return runCliCapture({
-              spawner,
-              backend: OPENCODE_BACKEND,
-              binary,
-              args: serviceArgs(createArgs),
-              cwd: input.cwd,
-              env,
-              timeout,
-            }).pipe(
+            return capture(createArgs).pipe(
               Effect.flatMap((created) => {
                 const sessionId = parseCreatedSessionId(created.stdout)
                 if (sessionId === undefined) {
@@ -827,32 +825,12 @@ export const Opencode = {
           }
 
           const collectCommandResult = (
+            capture: StopCapture,
             sessionId: string,
             commandName: string,
           ): Effect.Effect<string, AgentBackendError> =>
-            stopSessionOnAbort(
-              sessionId,
-              runCliCapture({
-                spawner,
-                backend: OPENCODE_BACKEND,
-                binary,
-                args: serviceArgs(buildSessionWaitApiArgs(sessionId)),
-                cwd: input.cwd,
-                env,
-                timeout,
-              }),
-            ).pipe(
-              Effect.andThen(
-                runCliCapture({
-                  spawner,
-                  backend: OPENCODE_BACKEND,
-                  binary,
-                  args: serviceArgs(buildSessionExportArgs(sessionId)),
-                  cwd: input.cwd,
-                  env,
-                  timeout,
-                }),
-              ),
+            capture(buildSessionWaitApiArgs(sessionId)).pipe(
+              Effect.andThen(capture(buildSessionExportArgs(sessionId))),
               Effect.flatMap((exported) => {
                 const assistantText = parseCommandTranscript({
                   transcript: exported.stdout,
@@ -889,8 +867,7 @@ export const Opencode = {
                 yield* offerSessionId(knownSessionId)
               }
 
-              const track =
-                command === undefined ? input.trackImplementStop : undefined
+              const track = input.trackImplementStop ?? input.trackTurnStop
               const connection =
                 track === undefined && !queuePrompt
                   ? undefined
@@ -899,7 +876,9 @@ export const Opencode = {
               // ID here rather than trying to find it in a shared server.
               let turnSessionId =
                 knownSessionId ??
-                (track === undefined ? undefined : `ses_${crypto.randomUUID()}`)
+                (track === undefined || command !== undefined
+                  ? undefined
+                  : `ses_${crypto.randomUUID()}`)
               const turnEnv = connection?.env ?? env
               const turnServerUrl =
                 connection?.kind === "attached"
@@ -946,8 +925,14 @@ export const Opencode = {
                 promptOnStdin
                   ? Stream.fromIterable([new TextEncoder().encode(prompt)])
                   : "ignore"
+              const turnCapture = captureAt(
+                input.cwd,
+                turnEnv,
+                turnServerUrl,
+                timeout,
+              )
               if (command !== undefined) {
-                turnSessionId = yield* ensureCommandSession()
+                turnSessionId = yield* ensureCommandSession(turnCapture)
                 if (knownSessionId === undefined) {
                   yield* offerSessionId(turnSessionId)
                   if (input.onSessionId !== undefined) {
@@ -979,29 +964,87 @@ export const Opencode = {
                 Effect.forkScoped,
               )
 
+              /** The one way a cancelled or failed turn is stopped on its server. */
+              const stoppable = <A>(
+                sessionId: string,
+                run: Effect.Effect<A, AgentBackendError>,
+              ): Effect.Effect<A, AgentBackendError> => {
+                if (track === undefined || connection?.kind !== "attached") {
+                  // Lifecycle turns are tracked, or own a private server that
+                  // ends with them. This covers direct Agent Command callers.
+                  return command === undefined
+                    ? run
+                    : stopSessionOnAbort(sessionId, turnCapture, run)
+                }
+                return Effect.gen(function* () {
+                  // API errors are JSON on stdout. Every reader below rejects
+                  // a body without the data it needs.
+                  const capture = captureAt(
+                    input.cwd,
+                    connection.env,
+                    connection.url,
+                    "3 seconds",
+                    true,
+                  )
+                  const identified = yield* identifyImplementTarget({
+                    sessionId,
+                    serverUrl: connection.url,
+                    local: connection.local,
+                    capture,
+                    ownedServer: dedicated,
+                  })
+                  // Implement needs the original process. Other turns only
+                  // need the session idle at the configured address, or a
+                  // server restart would block Retry and Reset for good.
+                  const target =
+                    input.trackImplementStop === undefined && !connection.local
+                      ? {
+                          ...identified,
+                          serverKey: serverAddressKey(connection.url),
+                        }
+                      : identified
+                  return yield* runStoppableTurn({
+                    target: { ...target, ...identity },
+                    ...(command === undefined ? { prompt } : {}),
+                    resumed: knownSessionId !== undefined,
+                    run,
+                    track,
+                    capture,
+                    verifyIdle: verifyImplementStopped({
+                      ...target,
+                      cwd: input.cwd,
+                    }),
+                  })
+                })
+              }
+
               if (command !== undefined && turnSessionId !== undefined) {
+                const sessionId = turnSessionId
                 const request = {
-                  sessionId: turnSessionId,
+                  sessionId,
                   command,
                   prompt,
                   directory: input.cwd,
                 }
                 if (dedicated !== undefined) {
-                  yield* stopSessionOnAbort(
-                    turnSessionId,
+                  const assistantText = yield* stoppable(
+                    sessionId,
                     submitOwnedOpenCodeCommand({
                       ...request,
                       server: dedicated,
                       timeout,
-                    }),
+                    }).pipe(
+                      Effect.andThen(
+                        collectCommandResult(turnCapture, sessionId, command),
+                      ),
+                    ),
                   )
-                  const assistantText = yield* collectCommandResult(
-                    turnSessionId,
-                    command,
-                  )
-                  return { sessionId: turnSessionId, assistantText }
+                  return { sessionId, assistantText }
                 }
-                turnArgs = serviceArgs(buildCommandApiArgs(request))
+                turnArgs = withOpenCodeServer(
+                  buildCommandApiArgs(request),
+                  turnServerUrl,
+                )
               }
 
               const privateSessionId = turnSessionId
@@ -1092,47 +1135,28 @@ export const Opencode = {
                 },
                 stdin: turnStdin,
               })
-              const tracked = (
-                sessionId: string,
-                targetConnection: Extract<
-                  typeof connection,
-                  { kind: "attached" }
-                >,
-                tracker: NonNullable<typeof track>,
-              ) =>
-                Effect.gen(function* () {
-                  const capture = captureAt(
-                    input.cwd,
-                    targetConnection.env,
-                    targetConnection.url,
-                  )
-                  const target = yield* identifyImplementTarget({
-                    sessionId,
-                    serverUrl: targetConnection.url,
-                    local: targetConnection.local,
-                    capture,
-                    ownedServer: dedicated,
-                  })
-                  return yield* runStoppablePlainPrompt({
-                    target: { ...target, ...identity },
-                    prompt,
-                    resumed: knownSessionId !== undefined,
-                    run: turn,
-                    track: tracker,
-                    capture,
-                    verifyIdle: verifyImplementStopped({
-                      ...target,
-                      cwd: input.cwd,
-                    }),
-                  })
-                })
+              const collected =
+                command === undefined
+                  ? turn
+                  : turn.pipe(
+                      Effect.flatMap((result) =>
+                        result.assistantText.length > 0
+                          ? Effect.succeed(result)
+                          : collectCommandResult(
+                              turnCapture,
+                              result.sessionId,
+                              command,
+                            ).pipe(
+                              Effect.map((assistantText) => ({
+                                sessionId: result.sessionId,
+                                assistantText,
+                              })),
+                            ),
+                      ),
+                    )
               const streamed = yield* turnSessionId === undefined
-                ? turn
-                : command !== undefined
-                  ? stopSessionOnAbort(turnSessionId, turn)
-                  : track === undefined || connection?.kind !== "attached"
-                    ? turn
-                    : tracked(turnSessionId, connection, track)
+                ? collected
+                : stoppable(turnSessionId, collected)
               if (scopedReply) {
                 const exported = yield* runCliCapture({
                   spawner,
@@ -1172,19 +1196,6 @@ export const Opencode = {
                   })
                 }
                 return { sessionId: streamed.sessionId, ...outcome.reply }
-              }
-              if (
-                command !== undefined &&
-                streamed.assistantText.length === 0
-              ) {
-                const assistantText = yield* collectCommandResult(
-                  streamed.sessionId,
-                  command,
-                )
-                return {
-                  sessionId: streamed.sessionId,
-                  assistantText,
-                }
               }
               return streamed
             }),

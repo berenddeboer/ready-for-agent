@@ -5,6 +5,7 @@ import {
   ActiveAgentBackend,
   AgentBackend,
   AgentBackendConfigError,
+  type StartTurnInput,
   isSelectableAgentBackendId,
 } from "@ready-for-agent/agent-backend"
 import { AzureDevOpsService } from "@ready-for-agent/azure-devops-service"
@@ -16,6 +17,7 @@ import { LinearService } from "@ready-for-agent/linear-service"
 import {
   CurrentCapturedAgentBackendId,
   CurrentStepRun,
+  CurrentTurnStopTracker,
   SharedAgentTurnAdmission,
   limitAgentTurns,
 } from "./agent-turn-limiter.js"
@@ -109,6 +111,16 @@ export const LifecycleStepsLive = Layer.effect(
       }
       return captured
     })
+    // Every turn of a Step Run carries a stop obligation, so no Lifecycle Step
+    // can forget it.
+    const withStopTracker = <I extends StartTurnInput>(input: I) =>
+      CurrentTurnStopTracker.pipe(
+        Effect.map((tracker) =>
+          tracker === undefined || input.trackImplementStop !== undefined
+            ? input
+            : { ...input, trackTurnStop: tracker },
+        ),
+      )
     const routedAgentBackend = AgentBackend.of({
       startTurn: (input) =>
         Effect.gen(function* () {
@@ -116,7 +128,10 @@ export const LifecycleStepsLive = Layer.effect(
           if (captured === null) {
             return yield* fallbackAgentBackend.startTurn(input)
           }
-          return yield* activeAgentBackend.startTurn(captured, input)
+          return yield* activeAgentBackend.startTurn(
+            captured,
+            yield* withStopTracker(input),
+          )
         }),
       continueTurn: (input) =>
         Effect.gen(function* () {
@@ -124,7 +139,10 @@ export const LifecycleStepsLive = Layer.effect(
           if (captured === null) {
             return yield* fallbackAgentBackend.continueTurn(input)
           }
-          return yield* activeAgentBackend.continueTurn(captured, input)
+          return yield* activeAgentBackend.continueTurn(
+            captured,
+            yield* withStopTracker(input),
+          )
         }),
       inspect: (input) =>
         Effect.gen(function* () {
