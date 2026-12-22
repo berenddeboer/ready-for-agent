@@ -31,7 +31,7 @@ violation. All of them run in the `quality-gates` job, through `nx affected`.
 | `styles.css` gains no component classes | `apps/harness/test/interchange-phase5.test.ts` | `ARCHITECTURE.md`, "Tailwind first" |
 | The harness server cannot be started in the foreground from OpenCode | `.opencode/plugin/stop-dumb-tool-calls.js` | `AGENTS.md`, "Harness preview server" |
 | `import type`, `const` and `node:` imports are errors, not warnings | `biome.json` | `typescript-best-practices` |
-| No `console.log` in shipped code, except command-line output | `biome.json` | `typescript-best-practices` |
+| No `console.log` in shipped code | `biome.json` | `typescript-best-practices` |
 
 ## `AGENTS.md`
 

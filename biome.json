@@ -112,9 +112,6 @@
       "includes": [
         "apps/*/src/**",
         "packages/*/src/**",
-        "!apps/ready-for-agent/src/main.ts",
-        "!apps/ready-for-agent/src/skills/run.ts",
-        "!packages/*/src/bin/**",
         "!**/*.test.ts"
       ],
       "linter": {
