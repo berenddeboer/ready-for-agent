@@ -1083,7 +1083,8 @@ export const createGraphqlApi = <R>(
                   keymaxxer.enabled === false ? "ambient" : "keymaxxer"
                 return {
                   authenticationError:
-                    (yield* db.hasGitHubAuthenticationFailure(source))
+                    (yield* db.listGitHubAuthenticationFailures(source))
+                      .length > 0
                       ? githubAuthenticationRemediation(source)
                       : null,
                   throttleRetryAtMs: options.githubThrottleRetryAt?.() ?? null,

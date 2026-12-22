@@ -1,6 +1,7 @@
-import { Context, Effect, Layer, Result } from "effect"
-import type { DbServiceShape } from "@ready-for-agent/db-service"
+import { Context, Effect, Layer, Result, Schedule } from "effect"
+import { DbService, type DbServiceShape } from "@ready-for-agent/db-service"
 import {
+  GitHubService,
   type GitHubServiceError,
   isGitHubAuthenticationError,
 } from "@ready-for-agent/github-service"
@@ -99,3 +100,31 @@ export const githubCredentialRecoveryLayer = <R>(
       return { reportFailure }
     }),
   )
+
+/**
+ * Recheck failures saved by an earlier run. The recovery loop above lives in
+ * memory, and a Repository refresh need not call GitHub (for example with
+ * Issues in Linear and no CI Gate), so a restart could strand the warning.
+ */
+export const resumeGitHubCredentialRecovery = Effect.fn(
+  "resumeGitHubCredentialRecovery",
+)(function* (source: "ambient" | "keymaxxer") {
+  const db = yield* DbService
+  const github = yield* GitHubService
+  const failing = yield* db.listGitHubAuthenticationFailures(source)
+  // The ambient credential is shared, so one Repository can check it.
+  const targets = source === "ambient" ? failing.slice(0, 1) : failing
+  yield* Effect.forEach(
+    targets,
+    (repository) =>
+      github.getAuthenticatedUserLogin({ forge: "github", ...repository }).pipe(
+        // A repeated authentication failure starts the recovery loop.
+        Effect.retry({
+          while: (error) => !isGitHubAuthenticationError(error),
+          schedule: Schedule.spaced(probeInterval),
+        }),
+        Effect.ignore,
+      ),
+    { concurrency: "unbounded", discard: true },
+  )
+})

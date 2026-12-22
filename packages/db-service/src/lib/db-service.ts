@@ -506,10 +506,13 @@ export interface DbServiceShape {
     credential: string,
     outcome: "succeeded" | "failed",
   ) => Effect.Effect<void, DatabaseError>
-  /** Whether a credential used by a configured GitHub Repository is failing. */
-  readonly hasGitHubAuthenticationFailure: (
+  /** Configured GitHub Repositories whose credential is saved as failing. */
+  readonly listGitHubAuthenticationFailures: (
     source: "ambient" | "keymaxxer",
-  ) => Effect.Effect<boolean, DatabaseError>
+  ) => Effect.Effect<
+    readonly { readonly forgeHost: string; readonly projectPath: string }[],
+    DatabaseError
+  >
   readonly recordConfirmedMerge: (
     workItemId: string,
     observedPr: number,
@@ -3124,17 +3127,18 @@ export const DbServiceLive = Layer.effect(
       if (changed.length > 0) yield* publishRepositoryChanged()
     })
 
-    const hasGitHubAuthenticationFailure = Effect.fn(
-      "DbService.hasGitHubAuthenticationFailure",
+    const listGitHubAuthenticationFailures = Effect.fn(
+      "DbService.listGitHubAuthenticationFailures",
     )(function* (source: "ambient" | "keymaxxer") {
-      const rows = yield* sql`
-        SELECT 1 FROM repository
+      return yield* sql<{ forgeHost: string; projectPath: string }>`
+        SELECT repository.forge_host AS forgeHost,
+          repository.project_path AS projectPath
+        FROM repository
         INNER JOIN github_authentication_failure AS failure
           ON failure.credential = CASE ${source}
             WHEN 'ambient' THEN 'ambient' ELSE repository.project_path END
-        WHERE repository.forge = 'github' LIMIT 1
+        WHERE repository.forge = 'github'
       `.pipe(Effect.mapError(toDatabaseError))
-      return rows.length > 0
     })
 
     return DbService.of({
@@ -3159,7 +3163,7 @@ export const DbServiceLive = Layer.effect(
       notifyWorkItemsChanged,
       notifyRepositoriesChanged: publishRepositoryChanged(),
       recordGitHubAuthentication,
-      hasGitHubAuthenticationFailure,
+      listGitHubAuthenticationFailures,
       getConfig,
       getProviderRecoveryMaxWaitMs,
       setProviderRecoveryMaxWaitMs,

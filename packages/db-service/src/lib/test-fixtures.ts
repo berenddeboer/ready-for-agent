@@ -55,7 +55,7 @@ export const stubDbService = (
   notifyWorkItemsChanged: () => Effect.void,
   notifyRepositoriesChanged: Effect.void,
   recordGitHubAuthentication: () => Effect.void,
-  hasGitHubAuthenticationFailure: () => Effect.succeed(false),
+  listGitHubAuthenticationFailures: () => Effect.succeed([]),
   recordConfirmedMerge: () => Effect.void,
   getConfig: Effect.succeed({
     selectedAgentBackend: "opencode",

@@ -5967,8 +5967,8 @@ describe("GraphQL API", () => {
       const unexpected = () => Effect.die("outside call")
       runtime = makeRuntime(
         {
-          hasGitHubAuthenticationFailure: (asked) =>
-            Effect.succeed(asked === source),
+          listGitHubAuthenticationFailures: (asked) =>
+            Effect.succeed(asked === source ? [repository] : []),
         },
         {
           enabled,

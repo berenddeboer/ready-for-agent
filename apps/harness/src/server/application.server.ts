@@ -69,7 +69,10 @@ import {
   environmentConfigLayer,
   loadApplicationConfig,
 } from "./application-config.js"
-import { githubCredentialRecoveryLayer } from "./github-credential-recovery.js"
+import {
+  githubCredentialRecoveryLayer,
+  resumeGitHubCredentialRecovery,
+} from "./github-credential-recovery.js"
 import {
   GitHubOperationCoordinator,
   GitHubOperationCoordinatorLive,
@@ -553,6 +556,19 @@ export const createApplication = async (
   const webhooks = await runtime.runPromise(
     makeRepositoryWebhooks(destinations),
   )
+  if (options.startWorker !== false) {
+    runtime.runFork(
+      resumeGitHubCredentialRecovery(
+        sidecarUrl === undefined ? "ambient" : "keymaxxer",
+      ).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("Could not resume GitHub credential recovery", {
+            error,
+          }),
+        ),
+      ),
+    )
+  }
   const githubCoordinator = await runtime.runPromise(GitHubOperationCoordinator)
   const deliveries =
     Object.keys(destinations).length && options.startWorker !== false

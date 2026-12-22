@@ -24,7 +24,10 @@ import {
   disabledKeymaxxerLayer,
 } from "@ready-for-agent/keymaxxer-service"
 import { ambientGitHubLayer } from "../src/server/ambient-github-layer.js"
-import { githubCredentialRecoveryLayer } from "../src/server/github-credential-recovery.js"
+import {
+  githubCredentialRecoveryLayer,
+  resumeGitHubCredentialRecovery,
+} from "../src/server/github-credential-recovery.js"
 import {
   GitHubOperationCoordinator,
   GitHubOperationCoordinatorLive,
@@ -219,6 +222,35 @@ test("a background CLI login failure is saved, announced once, and cleared by th
   expect((await harness.status()).authenticationError).toBeNull()
 })
 
+test("a failure saved before a restart is rechecked without a Repository refresh", async () => {
+  let outcome: Effect.Effect<void, GitHubServiceError> = Effect.fail(
+    new GitHubRequestError({ message: "offline" }),
+  )
+  const harness = await startAmbient(() => outcome)
+  await harness.add(widgets)
+  await harness.add(gadgets)
+  await harness.runtime.runPromise(
+    Effect.flatMap(DbService, (db) =>
+      db.recordGitHubAuthentication("ambient", "failed"),
+    ),
+  )
+  harness.runtime.runFork(resumeGitHubCredentialRecovery("ambient"))
+  await Bun.sleep(10)
+  expect(harness.calls()).toBe(1)
+  expect((await harness.status()).authenticationError).toBe(CLI_MESSAGE)
+
+  // Reaching GitHub again finds the login still broken: the normal loop takes over.
+  outcome = unauthorized
+  await harness.runtime.runPromise(TestClock.adjust("2 minutes"))
+  await Bun.sleep(10)
+  expect((await harness.status()).authenticationError).toBe(CLI_MESSAGE)
+
+  outcome = Effect.void
+  await harness.runtime.runPromise(TestClock.adjust("2 minutes"))
+  await Bun.sleep(10)
+  expect((await harness.status()).authenticationError).toBeNull()
+})
+
 test("an ambient HTTP 403 never raises the sign-in warning", async () => {
   const harness = await startAmbient(() =>
     Effect.fail(
@@ -287,6 +319,15 @@ test("Keymaxxer credentials fail and recover independently, and removal clears t
   exitCodes.set("SECRET_WIDGETS", 0)
   await harness.refresh(widgets)
   expect((await harness.status()).authenticationError).toBe(KEYMAXXER_MESSAGE)
+
+  // After a restart, only the credential saved as failing is rechecked.
+  exitCodes.set("SECRET_GADGETS", 0)
+  const callsBeforeResume = vaultCalls
+  await harness.runtime.runPromise(resumeGitHubCredentialRecovery("keymaxxer"))
+  expect(vaultCalls).toBe(callsBeforeResume + 1)
+  expect((await harness.status()).authenticationError).toBeNull()
+  exitCodes.set("SECRET_GADGETS", GITHUB_HELPER_AUTHENTICATION_EXIT_CODE)
+  await harness.refresh(gadgets)
 
   exitCodes.set("SECRET_GADGETS", GITHUB_HELPER_PERMISSION_EXIT_CODE)
   await harness.refresh(gadgets)
