@@ -2519,17 +2519,20 @@ describe("Keymaxxer-backed GitHub layer", () => {
   )
 
   it.effect(
-    "a throttled count cache miss reaches neither GitHub adapter before its retry deadline",
+    "GitHub throttling blocks live and due refresh counts until the provider deadline",
     () =>
       Effect.gen(function* () {
         let keymaxxerSecretLookups = 0
         let keymaxxerHelperRuns = 0
         let ambientTokenResolutions = 0
         let ambientCountOperations = 0
-        const coordinator = makeGitHubOperationCoordinator()
+        const clock = yield* Clock.Clock
+        const now = () => clock.currentTimeMillisUnsafe()
+        const coordinator = makeGitHubOperationCoordinator({ now })
+        const retryAt = now() + 120_000
         coordinator.reportThrottle(
           new GitHubThrottledError({
-            retryAt: Date.now() + 60_000,
+            retryAt,
             usedFallback: false,
           }),
         )
@@ -2622,10 +2625,23 @@ describe("Keymaxxer-backed GitHub layer", () => {
 
         expect(keymaxxerFailure).toBeInstanceOf(GitHubThrottledError)
         expect(ambientFailure).toBeInstanceOf(GitHubThrottledError)
+        // A refresh is due again before the provider allows another request.
+        yield* TestClock.adjust("90 seconds")
+        const refresh = (github: GitHubServiceShape) =>
+          github.countOpenNonDraftPullRequests(acmeWidgets, {
+            refreshDeadlineMs: now() + 10_000,
+          })
+        for (const github of [keymaxxer, ambient]) {
+          const error = yield* Effect.flip(refresh(github))
+          expect(error).toMatchObject({ _tag: "GitHubThrottledError", retryAt })
+        }
         expect(keymaxxerSecretLookups).toBe(0)
         expect(keymaxxerHelperRuns).toBe(0)
         expect(ambientTokenResolutions).toBe(0)
         expect(ambientCountOperations).toBe(0)
+        yield* TestClock.setTime(retryAt)
+        expect(yield* refresh(keymaxxer)).toBe(7)
+        expect(yield* refresh(ambient)).toBe(7)
       }),
   )
 
