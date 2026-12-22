@@ -7,6 +7,7 @@ import {
   useState,
 } from "react"
 import { Banner } from "./banner.js"
+import { githubConnectionQuery } from "./github-connection-query.js"
 import { followRepositoryIssuesLive } from "./refresh-issues-live.js"
 import {
   followRepositoryMembershipLive,
@@ -38,12 +39,18 @@ export function RepositoryLiveUpdates({
   const [unavailable, setUnavailable] = useState(false)
   const [counts, setCounts] = useState<Readonly<Record<string, number>>>({})
   useEffect(() => {
-    if (!enabled) {
-      setUnavailable(false)
-      return
-    }
     const controller = new AbortController()
     const options = { queryClient, signal: controller.signal }
+    if (!enabled) {
+      setUnavailable(false)
+      // The GitHub warnings appear on every page. Completed and Statistics
+      // catch up on those alone, not on the full Repository list.
+      void followRepositoryMembershipLive({
+        ...options,
+        repositoriesQuery: githubConnectionQuery,
+      })
+      return () => controller.abort()
+    }
     void followRepositoryMembershipLive({
       ...options,
       repositoriesQuery,

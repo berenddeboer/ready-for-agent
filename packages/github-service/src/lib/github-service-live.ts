@@ -77,6 +77,7 @@ import {
   type GitHubThrottledError,
   GitHubTlsTrustError,
   formatGitHubRepositoryUnavailableMessage,
+  isGitHubAuthenticationError,
   isGitHubThrottledError,
 } from "./errors.js"
 import {
@@ -2668,7 +2669,11 @@ const makeGitHubApiService = (
           },
           signal,
         ),
-    ).pipe(Effect.catch(() => Effect.void))
+    ).pipe(
+      Effect.catch((error) =>
+        isGitHubAuthenticationError(error) ? Effect.fail(error) : Effect.void,
+      ),
+    )
     return details.number
   }),
   countOpenNonDraftPullRequests: Effect.fn(
@@ -5563,7 +5568,10 @@ const makeObserveAutomatedReviewEvidence =
               ).pipe(Effect.result)
               if (Result.isSuccess(jobResult)) {
                 workflowRunId = jobResult.success.runId
-              } else if (isGitHubThrottledError(jobResult.failure)) {
+              } else if (
+                isGitHubThrottledError(jobResult.failure) ||
+                isGitHubAuthenticationError(jobResult.failure)
+              ) {
                 return yield* jobResult.failure
               }
             }
@@ -5648,7 +5656,10 @@ const makeObserveAutomatedReviewEvidence =
             ),
         ).pipe(Effect.result)
         if (Result.isFailure(jobResult)) {
-          if (isGitHubThrottledError(jobResult.failure)) {
+          if (
+            isGitHubThrottledError(jobResult.failure) ||
+            isGitHubAuthenticationError(jobResult.failure)
+          ) {
             return yield* jobResult.failure
           }
           return {
@@ -5883,7 +5894,10 @@ const makeLoadPrStatusCheckDiagnostics =
         ).pipe(Effect.result)
 
         if (Result.isFailure(fetched)) {
-          if (isGitHubThrottledError(fetched.failure)) {
+          if (
+            isGitHubThrottledError(fetched.failure) ||
+            isGitHubAuthenticationError(fetched.failure)
+          ) {
             return yield* fetched.failure
           }
           diagnostics.push({

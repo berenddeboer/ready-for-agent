@@ -8,6 +8,7 @@ import {
   Option,
   Schema,
 } from "effect"
+import { DbService } from "@ready-for-agent/db-service"
 import {
   PublishedSpecFollowUps,
   SpecBaselineResult,
@@ -51,7 +52,10 @@ import {
   makeRequestError,
   parseSerializedIssues,
 } from "./forge-helper-schemas.js"
-import { GitHubCredentialRecovery } from "./github-credential-recovery.js"
+import {
+  GitHubCredentialRecovery,
+  recordGitHubAuthentication,
+} from "./github-credential-recovery.js"
 import {
   GitHubOperationCoordinator,
   type GitHubOperationOrigin,
@@ -245,7 +249,10 @@ export const keymaxxerGitHubLayer = (options: {
 }): Layer.Layer<
   GitHubService,
   never,
-  KeymaxxerService | GitHubOperationCoordinator | GitHubCredentialRecovery
+  | KeymaxxerService
+  | GitHubOperationCoordinator
+  | GitHubCredentialRecovery
+  | DbService
 > =>
   Layer.effect(
     GitHubService,
@@ -253,6 +260,7 @@ export const keymaxxerGitHubLayer = (options: {
       const keymaxxer = yield* KeymaxxerService
       const coordinator = yield* GitHubOperationCoordinator
       const recovery = yield* GitHubCredentialRecovery
+      const db = yield* DbService
       const layerScope = yield* Effect.scope
       const countFreshnessMs =
         options.openPullRequestCountFreshnessMs ??
@@ -466,6 +474,7 @@ export const keymaxxerGitHubLayer = (options: {
               Effect.catchTag("KeymaxxerError", () =>
                 Effect.fail(requestError(input.repository, input.describe)),
               ),
+              recordGitHubAuthentication(db, input.repository.projectPath),
             ),
           })
           .pipe(

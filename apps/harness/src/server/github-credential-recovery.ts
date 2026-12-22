@@ -1,5 +1,9 @@
 import { Context, Effect, Layer, Result } from "effect"
-import type { GitHubServiceError } from "@ready-for-agent/github-service"
+import type { DbServiceShape } from "@ready-for-agent/db-service"
+import {
+  type GitHubServiceError,
+  isGitHubAuthenticationError,
+} from "@ready-for-agent/github-service"
 
 type RecoveryProbe = Effect.Effect<void, GitHubServiceError>
 
@@ -13,6 +17,31 @@ export class GitHubCredentialRecovery extends Context.Service<
     }) => Effect.Effect<void>
   }
 >()("@ready-for-agent/harness/GitHubCredentialRecovery") {}
+
+/**
+ * Save whether this credential authenticated. Other failures, including HTTP
+ * 403, prove neither outcome. Saving never changes the operation's own result.
+ */
+export const recordGitHubAuthentication =
+  (db: DbServiceShape, credential: string) =>
+  <A>(
+    operation: Effect.Effect<A, GitHubServiceError>,
+  ): Effect.Effect<A, GitHubServiceError> => {
+    const record = (outcome: "succeeded" | "failed") =>
+      db.recordGitHubAuthentication(credential, outcome).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("Could not save GitHub authentication status", {
+            error,
+          }),
+        ),
+      )
+    return operation.pipe(
+      Effect.tap(() => record("succeeded")),
+      Effect.tapError((error) =>
+        isGitHubAuthenticationError(error) ? record("failed") : Effect.void,
+      ),
+    )
+  }
 
 const probeInterval = "2 minutes"
 

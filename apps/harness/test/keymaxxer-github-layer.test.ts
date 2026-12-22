@@ -12,6 +12,7 @@ import {
   ManagedRuntime,
 } from "effect"
 import { TestClock } from "effect/testing"
+import { stubDbServiceLayer } from "@ready-for-agent/db-service/test"
 import {
   GITHUB_HELPER_AUTHENTICATION_EXIT_CODE,
   GITHUB_HELPER_PERMISSION_EXIT_CODE,
@@ -44,13 +45,19 @@ import {
   keymaxxerGitHubLayer as makeKeymaxxerGitHubLayer,
 } from "../src/server/keymaxxer-github-layer.js"
 
-const idleRecoveryLayer = githubCredentialRecoveryLayer(Effect.void)
+const idleRecoveryLayer = Layer.merge(
+  githubCredentialRecoveryLayer(Effect.void),
+  stubDbServiceLayer(),
+)
+const liveCoordinatorLayer = GitHubOperationCoordinatorLive.pipe(
+  Layer.provide(stubDbServiceLayer()),
+)
 
 const keymaxxerGitHubLayer = (
   options: Parameters<typeof makeKeymaxxerGitHubLayer>[0],
 ) =>
   makeKeymaxxerGitHubLayer(options).pipe(
-    Layer.provide(GitHubOperationCoordinatorLive),
+    Layer.provide(liveCoordinatorLayer),
     Layer.provide(idleRecoveryLayer),
   )
 
@@ -113,7 +120,8 @@ describe("Keymaxxer-backed GitHub layer", () => {
           workspaceRoot: "/workspace",
         }).pipe(
           Layer.provide(keymaxxerLayer),
-          Layer.provide(GitHubOperationCoordinatorLive),
+          Layer.provide(liveCoordinatorLayer),
+          Layer.provide(stubDbServiceLayer()),
           Layer.provide(
             githubCredentialRecoveryLayer(
               Effect.sync(() => {

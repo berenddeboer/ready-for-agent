@@ -24,9 +24,6 @@ export type CountObservations = Record<
     count: number | null
     refreshing: boolean
     refreshAfterMs: number | null
-    authenticationError: string | null
-    throttleRetryAtMs: number | null
-    successfulLookupStartedAtMs: number | null
   }
 >
 
@@ -83,7 +80,6 @@ export const countQueryOptions = (
     queryKey: countQueryKey(github),
     enabled: group.length > 0,
     staleTime: 1_000,
-    meta: { cachedPullRequestCounts: github },
     queryFn: async () => {
       const observations = await read(github)
       const counts: CachedCounts = {}
@@ -108,14 +104,6 @@ export const countQueryOptions = (
         : OPEN_PULL_REQUEST_COUNT_POLL_INTERVAL_MS
     },
   })
-}
-
-export const currentGithubCounts = (client: QueryClient) => {
-  const repositories = client.getQueryData<readonly CountRepository[]>([
-    "repositories",
-  ])
-  const data = client.getQueryData<CachedCounts>(countQueryKey(true))
-  return repositories && data ? matchingCounts(repositories, data) : data
 }
 
 // Live catch-up and polling share any pending HTTP request.

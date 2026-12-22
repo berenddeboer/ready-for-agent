@@ -17,6 +17,10 @@ type Query {
   directoryPickerAvailable: Boolean!
   repositories(repositoryId: ID): [Repository!]!
   repositoryCredentials: [RepositoryCredential!]!
+  """
+  GitHub connection warnings held by the Harness. Makes no outside call.
+  """
+  githubConnection: GitHubConnection!
   config: Config!
   remoteExecutionOptions: RemoteExecutionOptions!
   """
@@ -983,9 +987,6 @@ type PullRequestCountObservation {
   count: Int
   refreshing: Boolean!
   refreshAfterMs: Int
-  authenticationError: String
-  throttleRetryAtMs: Float
-  successfulLookupStartedAtMs: Float
 }
 
 type Repository {
@@ -1144,6 +1145,18 @@ type LocalRepositoryInspection {
   projectPath: String!
   localPath: String!
   isBare: Boolean!
+}
+
+type GitHubConnection {
+  """
+  Remediation when a credential used by a configured GitHub Repository fails
+  to authenticate. Null when none is known to be failing.
+  """
+  authenticationError: String
+  """
+  Current throttle deadline in epoch milliseconds. Null when not throttled.
+  """
+  throttleRetryAtMs: Float
 }
 
 type RepositoryCredential {

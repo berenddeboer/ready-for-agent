@@ -1150,3 +1150,13 @@ export const webhookIntakeProjection = snakeCase.table(
     issues: text().notNull(),
   },
 )
+
+/**
+ * GitHub credentials whose latest completed operation failed authentication.
+ * No row means healthy. `credential` is `ambient` for the GitHub CLI login, or
+ * the Project Path naming a Keymaxxer account. Never holds a token.
+ */
+export const githubAuthenticationFailure = snakeCase.table(
+  "github_authentication_failure",
+  { credential: text().primaryKey().notNull() },
+)

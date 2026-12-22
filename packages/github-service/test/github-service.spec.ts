@@ -25,6 +25,7 @@ import {
   formatUserFacingError,
   isDeterministicForgeAuthFailure,
   isDeterministicForgeAuthHttpStatus,
+  isGitHubAuthenticationError,
   isGitHubClientRejection,
   isGitHubPermissionError,
   isGitHubRequestError,
@@ -2883,6 +2884,24 @@ describe("GitHubService live implementation", () => {
 
         expect(error).toBeInstanceOf(GitHubThrottledError)
         expect(error.usedFallback).toBe(true)
+      }),
+  )
+
+  it.effect(
+    "propagates an authentication failure while loading Actions job logs",
+    () =>
+      Effect.gen(function* () {
+        const service = makeGitHubServiceFromToken(
+          "token",
+          async () => new Response("Bad credentials", { status: 401 }),
+        )
+        const error = yield* service
+          .getPrStatusCheckDiagnostics(repository, [
+            { externalId: "actions-job:200", name: "lint" },
+          ])
+          .pipe(Effect.flip)
+
+        expect(isGitHubAuthenticationError(error)).toBe(true)
       }),
   )
 

@@ -116,9 +116,6 @@ test.each(["github", "gitlab"] as const)(
       count: 7,
       refreshing: false,
       refreshAfterMs: null,
-      authenticationError: null,
-      throttleRetryAtMs: null,
-      successfulLookupStartedAtMs: null,
     }
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false } },
