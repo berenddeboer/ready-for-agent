@@ -12,6 +12,7 @@ import {
   isGitHubThrottledError,
 } from "@ready-for-agent/github-service"
 import type { GitLabService } from "@ready-for-agent/gitlab-service"
+import { HARNESS_WORK, withCapacity } from "./capacity-gate.js"
 import {
   forgePullRequestMutations,
   toForgeRepository,
@@ -243,10 +244,9 @@ export const markPrReadyForReview = (context: LifecycleStepContext) =>
       GitHubService | GitLabService | AzureDevOpsService | AgentBackend
     >({
       checkAlreadySatisfied: checkReadyForReview(context, repository, branch),
-      attemptNative: attemptNativeMarkReady(
-        repository,
-        branch,
-        context.pullRequestNumber,
+      attemptNative: withCapacity(
+        HARNESS_WORK,
+        attemptNativeMarkReady(repository, branch, context.pullRequestNumber),
       ),
       checkAfterNative: () => checkReadyForReview(context, repository, branch),
       buildDiagnosticsAfterNative: (native) =>

@@ -1,7 +1,14 @@
-import { dirname } from "node:path"
+import { dirname, resolve } from "node:path"
 import { Effect, FileSystem } from "effect"
+import type { SqlClient } from "effect/sql"
 import { AgentBackend, agentBackendLabel } from "@ready-for-agent/agent-backend"
-import { LOCAL_WORK, withCapacity } from "./capacity-gate.js"
+import type { DbService } from "@ready-for-agent/db-service"
+import {
+  type CapacityDemand,
+  HARNESS_WORK,
+  LOCAL_WORK,
+  withCapacity,
+} from "./capacity-gate.js"
 import { runGitInWorktree } from "./checkout-execution.js"
 import { parseDecisionNeeded } from "./decision-needed.js"
 import type { LifecycleStepContext } from "./lifecycle-steps.js"
@@ -157,6 +164,33 @@ const askOpencodeToFix = (
   )
 
 /**
+ * What a command that triggers the pre-commit hook takes. Without a hook there
+ * is no check to run, so it takes nothing.
+ */
+export const preCommitDemand = (worktreePath: string) =>
+  Effect.gen(function* () {
+    // Newer Git also finds hooks defined in its configuration.
+    const listed = yield* runGitInWorktree(worktreePath, [
+      "hook",
+      "list",
+      "pre-commit",
+    ])
+    if (listed.exitCode === 0) return LOCAL_WORK
+    if (listed.exitCode === 1) return HARNESS_WORK
+    // Older Git has no `hook list` and only runs hooks from a directory.
+    const located = yield* runGitInWorktree(worktreePath, [
+      "rev-parse",
+      "--git-path",
+      "hooks/pre-commit",
+    ])
+    if (located.exitCode !== 0) return LOCAL_WORK
+    const fs = yield* FileSystem.FileSystem
+    return (yield* fs.exists(resolve(worktreePath, located.stdout.trim())))
+      ? LOCAL_WORK
+      : HARNESS_WORK
+  }).pipe(Effect.orElseSucceed((): CapacityDemand => LOCAL_WORK))
+
+/**
  * Production Pre-Commit Lifecycle Step.
  * Stages all worktree changes then runs the repository pre-commit hook via
  * `git hook run --ignore-missing pre-commit`. Missing hooks succeed. A failing
@@ -173,7 +207,22 @@ export type PreCommitTurnResult =
       readonly request: string
     }
 
-export const preCommit = (context: LifecycleStepContext) =>
+export const preCommit = (
+  context: LifecycleStepContext,
+  /** Run before each check and each repair, so a caller can report progress. */
+  progress: {
+    readonly beforeCheck?: Effect.Effect<
+      void,
+      never,
+      SqlClient.SqlClient | DbService
+    >
+    readonly beforeRepair?: Effect.Effect<
+      void,
+      never,
+      SqlClient.SqlClient | DbService
+    >
+  } = {},
+) =>
   Effect.gen(function* () {
     const worktreePath = yield* resolveWorktreePath(context)
     const sessionId = yield* resolveSessionId(context)
@@ -189,8 +238,9 @@ export const preCommit = (context: LifecycleStepContext) =>
         })
       }
 
+      if (progress.beforeCheck !== undefined) yield* progress.beforeCheck
       const hook = yield* withCapacity(
-        LOCAL_WORK,
+        yield* preCommitDemand(worktreePath),
         runGitInWorktree(worktreePath, [
           "hook",
           "run",
@@ -202,6 +252,7 @@ export const preCommit = (context: LifecycleStepContext) =>
         return
       }
 
+      if (progress.beforeRepair !== undefined) yield* progress.beforeRepair
       const fix = yield* askOpencodeToFix(
         context,
         worktreePath,

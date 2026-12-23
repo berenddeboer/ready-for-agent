@@ -10,22 +10,40 @@ things:
 - **Model concurrency** (`maxConcurrentAgentTurns`, default 2) protects model
   capacity across local and remote workers.
 - **Local machine concurrency** (`maxConcurrentWorkItems`, default 5) protects
-  the CPU, memory and disk of the Harness machine.
+  the CPU, memory and disk of the Harness machine from agents that code, build
+  or test and from pre-commit checks.
 
 The stored setting and API names are unchanged, so saved values survive the
 upgrade and existing API clients keep working.
 
 | Activity | Model | Local |
 | --- | --- | --- |
-| Agent Turn that can edit code or run builds or tests: Implement, applying fixes, conflict and CI repair, Review reviewing passes, Spec Validation | 1 | 1 |
-| Short agent decision or text: assessing changes, merge decision, publication copy | 1 | 0 |
-| Agent-free install, build, test or Git hook, including hooks run while creating a worktree | 0 | 1 |
+| Agent Turn that can edit code or run builds or tests: Implement, applying fixes, install, commit, conflict and CI repair, Spec Validation | 1 | 1 |
+| Read-only Agent Turn, decision or text: Review reviewing passes, verdicts, rerun assessment, assessing changes, merge decision, publication copy | 1 | 0 |
+| Pre-commit check run by the harness: in Pre-Commit, inside Review, or by `git commit` | 0 | 1 |
 | Agent Turn whose checkout is on a remote worker | 1 | 0 |
-| CI polling and tracker reads | 0 | 0 |
+| Other harness operations: worktree creation, direct install, push, tracker and forge calls, CI polling | 0 | 0 |
 
 An Agent Turn counts as work unless its call site marks it as a decision.
-Reviewers run tests and linters in practice, so a reviewing pass is work.
 Work nested inside a turn that already holds capacity counts once.
+
+Worktrees and direct installs used to take local capacity, so a new Work Item
+could wait minutes for a checkout. They now run at once, so an agent finds them
+ready when it gets its turn. An install can still run scripts and use the
+machine; that is an accepted trade-off.
+
+Pre-commit is the one harness operation that counts, because it can run lint,
+type checks and the affected tests. It takes nothing when the repository has no
+pre-commit hook. `git commit` runs all its hooks in one command, so when there
+is a pre-commit hook the capacity is held until the commit ends. Post-checkout
+and pre-push hooks take none.
+
+Reviewers used to run tests and linters, so a reviewing pass counted as work.
+Its prompt now makes it inspection-only, for its delegates too: no product
+edits, builds, tests, type checks or lint. Pre-Commit runs those checks. This
+is an instruction, not a sandbox: agent backends run with full access (ADR 0041,
+ADR 0047), as they do for every other decision. A reviewer that ignores it uses
+the machine without being counted.
 
 ## One waiting list, one pass
 
@@ -63,9 +81,17 @@ a restart its job is offered again without Retry. Shutdown cancels waiting
 Step Runs before running ones, so capacity freed by shutdown cannot start
 them.
 
+A harness operation that takes no capacity also starts the Step Run. If a
+failed install, push or commit then needs an agent, that wait is a later wait,
+so the operation does not run again.
+
 A later wait belongs to a running Step Run that has done work. It keeps the
 ordinary interruption behaviour, so completed work is not replayed. Its wait
 is recorded and does not count towards step time limits.
+
+A waiting Review also shows what it is waiting to do, such as "Waiting to apply
+findings". That activity is kept on the Step Run because the wait replaces its
+reason.
 
 ## Consequences
 

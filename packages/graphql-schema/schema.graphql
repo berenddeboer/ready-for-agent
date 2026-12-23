@@ -684,8 +684,9 @@ type Config {
   """
   maxConcurrentAgentTurns: Int!
   """
-  Local machine concurrency: maximum simultaneous resource-intensive workloads
-  on this machine. Does not limit how many Work Items are open.
+  Local machine concurrency: maximum simultaneous pre-commit checks and agents
+  that can code, build or test on this machine. Does not limit how many Work
+  Items are open.
   """
   maxConcurrentWorkItems: Int!
   """
@@ -1868,8 +1869,9 @@ input UpdateConfigInput {
   """
   maxConcurrentAgentTurns: Int!
   """
-  Local machine concurrency: maximum simultaneous resource-intensive workloads
-  on this machine. Does not limit how many Work Items are open.
+  Local machine concurrency: maximum simultaneous pre-commit checks and agents
+  that can code, build or test on this machine. Does not limit how many Work
+  Items are open.
   """
   maxConcurrentWorkItems: Int!
   """

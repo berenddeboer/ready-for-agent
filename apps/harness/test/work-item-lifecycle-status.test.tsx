@@ -109,6 +109,36 @@ describe("WorkItemLifecycleStatus", () => {
     }
   })
 
+  test("shows what a waiting Review will do and which limit it waits for", () => {
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={new QueryClient()}>
+        <WorkItemLifecycleStatus
+          compact
+          workItem={{
+            ...waitingForGitHubWorkItem,
+            state: "REVIEW",
+            stateLabel: "Review",
+            status: "QUEUED",
+            statusLabel: "Queued",
+            statusMessage: "Waiting for local machine concurrency",
+            postponedUntil: null,
+            hasActiveStepRun: true,
+            lifecycleLabels: [
+              {
+                phase: "REVIEW",
+                label: "Review: Waiting to apply findings",
+                status: "QUEUED",
+                durationMs: 120_000,
+              },
+            ],
+          }}
+        />
+      </QueryClientProvider>,
+    )
+    expect(html).toContain("Review: Waiting to apply findings")
+    expect(html).toContain("Waiting for local machine concurrency")
+  })
+
   test("shows Decision needed and Resume without an answer form or Retry", () => {
     const request = [
       "**High finding fixed.** The regression test passed.",

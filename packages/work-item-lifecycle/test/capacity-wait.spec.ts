@@ -24,6 +24,7 @@ import {
   AGENT_DECISION,
   AGENT_WORK,
   type CapacityGate,
+  HARNESS_WORK,
   LOCAL_WORK,
   isCapacityWaitReason,
   makeCapacityGate,
@@ -401,6 +402,61 @@ describe("a Step Run waiting for its first capacity", () => {
 })
 
 describe("a later capacity wait", () => {
+  it("does not repeat a harness operation while an agent waits to repair it", async () => {
+    const release = Deferred.makeUnsafe<void>()
+    let operations = 0
+    let repairs = 0
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const { implement, lifecycle } = yield* seed
+        const holder = yield* implement(1)
+        const waiter = yield* implement(2)
+        const holding = yield* run(holder)
+        yield* settle
+        const waiting = yield* run(waiter)
+        expect(yield* waitingStepRun(waiter.id)).toMatchObject({
+          status: "running",
+        })
+        expect([operations, repairs]).toEqual([1, 0])
+        yield* Deferred.succeed(release, undefined)
+        yield* Fiber.join(holding)
+        yield* Fiber.join(waiting)
+        expect([operations, repairs]).toEqual([1, 1])
+        expect((yield* lifecycle.getWorkItem(waiter.id)).state).toBe(
+          "install_dependencies",
+        )
+      }).pipe(
+        Effect.provide(
+          makeLayer((gate, issue) =>
+            issue === 1
+              ? gate.withCapacity(
+                  AGENT_WORK,
+                  Deferred.await(release).pipe(Effect.as(worktree)),
+                )
+              : gate
+                  .withCapacity(
+                    HARNESS_WORK,
+                    Effect.sync(() => {
+                      operations += 1
+                    }),
+                  )
+                  .pipe(
+                    Effect.andThen(
+                      gate.withCapacity(
+                        AGENT_WORK,
+                        Effect.sync(() => {
+                          repairs += 1
+                          return worktree
+                        }),
+                      ),
+                    ),
+                  ),
+          ),
+        ),
+      ),
+    )
+  })
+
   it("keeps the Step Run running, and Interrupt stops it without a grant", async () => {
     const release = Deferred.makeUnsafe<void>()
     let continued = false

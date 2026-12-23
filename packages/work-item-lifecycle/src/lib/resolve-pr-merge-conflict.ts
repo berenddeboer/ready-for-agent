@@ -115,7 +115,7 @@ const workPrompt = (
 const outcomeFallbackPrompt = (): string =>
   [
     "Based only on the PR merge-conflict resolution work you just did in this session, report the outcome.",
-    "Do not make further code changes unless required to answer accurately.",
+    "Do not change files or run builds, tests or other project checks.",
     ...mergeConflictOutcomeContractLines(),
   ].join("\n")
 

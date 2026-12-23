@@ -1,5 +1,5 @@
 import { dirname } from "node:path"
-import { Clock, Duration, Effect, FileSystem } from "effect"
+import { Clock, Duration, Effect, FileSystem, Option, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import {
   AgentBackend,
@@ -235,6 +235,9 @@ export const formatAcceptedReviewSummary = (
     ? reason
     : `${reason} (deferred ${deferred.severity}: ${deferred.reason})`
 
+const INSPECTION_ONLY =
+  "This pass is inspection only: read the diff and relevant files. Do not run builds, tests, type checks, linters or other project checks, even when repository instructions ask for them; the harness runs those checks separately. Support findings by reasoning from the code. Every delegate has the same limits: pass them on."
+
 const decisionOption = [
   "Or, only for an unresolved operator decision, stop without expanding scope. Give the concrete question, context, options and a recommendation where possible before this sole final line:",
   DECISION_NEEDED_RESULT_LINE,
@@ -245,6 +248,7 @@ export const buildReviewingPrompt = () =>
     "Review uncommitted worktree changes.",
     "Reassess the entire current product diff, including fixes and new regressions, for a fresh verdict; exclude `.ready-for-agent/` harness metadata from the product diff.",
     "Do not edit product files, commit, push, open pull requests, or apply findings in this turn. Only the harness scope handoff may be updated to record existing scope decisions.",
+    INSPECTION_ONLY,
     FINDING_VALIDITY,
     SEVERITY_RUBRIC,
     "End your final response with exactly one machine-readable result line:",
@@ -325,6 +329,7 @@ export const buildDesignCheckPrompt = () =>
     "Repeated Review repairs are still followed by findings. Before another repair, assess whether the approach is wrong.",
     "Compare the original problem, the findings and repairs so far, and the size of the change. Decide whether the findings share a cause in the chosen design or in an over-strict requirement, or are unrelated defects.",
     "This is an assessment only. Do not edit product files, commit, push, open pull requests, launch reviewers, or repair anything. You cannot accept or clear findings, relax scope, or declare the review clean; only the operator can accept a limitation or relax a requirement.",
+    INSPECTION_ONLY,
     "If they share such a cause, ask the operator to decide. Name the cause and the findings it explains, then propose the simplest alternative, including any requirement to relax. Offer three options: adopt the alternative, accept the findings as limitations (state their severity and impact), or continue repairing the current design. Give a recommendation, then end with this sole result line:",
     DECISION_NEEDED_RESULT_LINE,
     "If the operator already chose to continue repairing despite the same cause, respect that decision and do not ask again unless the evidence has materially changed.",
@@ -383,6 +388,7 @@ const continuation = (role: ReviewTurn["role"]) => {
     case "reviewer":
       return [
         "Review the entire current product diff afresh, including fixes and new regressions. Exclude .ready-for-agent/. Apply the retained evidence and severity rules. Only scope records may be updated. No product edits, commit, push or PR.",
+        INSPECTION_ONLY,
         "End with exactly one result line:\nREADY_FOR_AGENT_RESULT: REVIEW_CLEAN\nor, for evidenced findings at the highest impact:\nREADY_FOR_AGENT_RESULT: REVIEW_HAS_FINDINGS: <low|medium|high>",
         decisionOption,
       ].join("\n")
@@ -818,9 +824,26 @@ const resolveSessionId = (context: LifecycleStepContext) => {
   return Effect.succeed(sessionId)
 }
 
+const REVIEW_WAITING_MESSAGE = "Waiting to review"
+
+/** Name what a Review Step Run that is waiting for capacity will do next. */
+export const reviewWaitingMessage = (reasonDetail: string | null): string => {
+  const detail = Schema.decodeUnknownOption(
+    Schema.fromJsonString(Schema.Struct({ reviewWaiting: Schema.String })),
+  )(reasonDetail)
+  return Option.isSome(detail)
+    ? detail.value.reviewWaiting
+    : REVIEW_WAITING_MESSAGE
+}
+
+/**
+ * `waitingMessage` names the next activity, which can be narrower than the
+ * phase. It is kept in `reason_detail` because a capacity wait hides the reason.
+ */
 const markReviewPhase = (
   reasonCode: string,
   reasonMessage: string,
+  waitingMessage: string,
   logLabel: string,
 ) =>
   Effect.gen(function* () {
@@ -835,10 +858,11 @@ const markReviewPhase = (
       `UPDATE step_run
      SET reason_code = ?,
          reason_message = ?,
+         reason_detail = json_set(COALESCE(reason_detail, '{}'), '$.reviewWaiting', ?),
          updated_at = ?
      WHERE id = ?
        AND status = 'running'`,
-      [reasonCode, reasonMessage, now, current.stepRunId],
+      [reasonCode, reasonMessage, waitingMessage, now, current.stepRunId],
     )
     yield* db.notifyWorkItemsChanged(current.repositoryId)
   }).pipe(
@@ -853,24 +877,61 @@ const markReviewPhase = (
 const markReviewingPhase = markReviewPhase(
   STEP_RUN_REASON.reviewReviewing,
   REVIEW_REVIEWING_MESSAGE,
+  REVIEW_WAITING_MESSAGE,
+  "reviewing",
+)
+
+const markReviewVerdictPhase = markReviewPhase(
+  STEP_RUN_REASON.reviewReviewing,
+  REVIEW_REVIEWING_MESSAGE,
+  "Waiting to report the verdict",
+  "reviewing",
+)
+
+const markDesignCheckPhase = markReviewPhase(
+  STEP_RUN_REASON.reviewReviewing,
+  REVIEW_REVIEWING_MESSAGE,
+  "Waiting to check the design",
   "reviewing",
 )
 
 const markApplyingFindingsPhase = markReviewPhase(
   STEP_RUN_REASON.reviewApplyingFindings,
   REVIEW_APPLYING_FINDINGS_MESSAGE,
+  "Waiting to apply findings",
+  "applying findings",
+)
+
+const markApplyVerdictPhase = markReviewPhase(
+  STEP_RUN_REASON.reviewApplyingFindings,
+  REVIEW_APPLYING_FINDINGS_MESSAGE,
+  "Waiting to report the repair outcome",
   "applying findings",
 )
 
 const markReviewPreCommitPhase = markReviewPhase(
   STEP_RUN_REASON.reviewPreCommit,
   REVIEW_PRE_COMMIT_MESSAGE,
+  "Waiting to run pre-commit",
   "pre-commit",
 )
+
+const markPreCommitRepairPhase = markReviewPhase(
+  STEP_RUN_REASON.reviewPreCommit,
+  REVIEW_PRE_COMMIT_MESSAGE,
+  "Waiting to fix pre-commit failures",
+  "pre-commit",
+)
+
+const nestedPreCommitProgress = {
+  beforeCheck: markReviewPreCommitPhase,
+  beforeRepair: markPreCommitRepairPhase,
+}
 
 const markAssessingRerunPhase = markReviewPhase(
   STEP_RUN_REASON.reviewAssessingRerun,
   REVIEW_ASSESSING_RERUN_MESSAGE,
+  "Waiting to assess rerun",
   "assessing rerun",
 )
 
@@ -988,6 +1049,7 @@ export const review = (context: LifecycleStepContext) =>
         role: "reviewer",
         deferred,
       }).pipe(
+        asAgentDecision,
         Effect.mapError(
           (cause) =>
             new ReviewOpenCodeError({
@@ -1034,6 +1096,7 @@ export const review = (context: LifecycleStepContext) =>
       let reviewingCorrectionUsed = false
       if (reviewingParsed === null) {
         reviewingCorrectionUsed = true
+        yield* markReviewVerdictPhase
         const verdict = yield* agentBackend
           .continueTurn({
             sessionId,
@@ -1120,6 +1183,7 @@ export const review = (context: LifecycleStepContext) =>
         originalSeverity !== "low"
       ) {
         designChecked = true
+        yield* markDesignCheckPhase
         const check = yield* agentBackend
           .continueTurn({
             sessionId,
@@ -1215,6 +1279,7 @@ export const review = (context: LifecycleStepContext) =>
       let applyCorrectionUsed = false
       if (applyParsed === null) {
         applyCorrectionUsed = true
+        yield* markApplyVerdictPhase
         const repair = yield* agentBackend
           .continueTurn({
             sessionId,
@@ -1283,8 +1348,10 @@ export const review = (context: LifecycleStepContext) =>
         // Changed worktree with unknowable outcome: count a Fix Round and
         // revalidate via Pre-Commit plus a fresh reviewing pass.
         fixRoundsUsed += 1
-        yield* markReviewPreCommitPhase
-        const nestedPreCommit = yield* preCommit(context)
+        const nestedPreCommit = yield* preCommit(
+          context,
+          nestedPreCommitProgress,
+        )
         if (
           nestedPreCommit !== undefined &&
           typeof nestedPreCommit === "object" &&
@@ -1327,8 +1394,10 @@ export const review = (context: LifecycleStepContext) =>
         // need verification, even when the agent calls its result a clearance.
         if (worktreeChanged) {
           fixRoundsUsed += 1
-          yield* markReviewPreCommitPhase
-          const nestedPreCommit = yield* preCommit(context)
+          const nestedPreCommit = yield* preCommit(
+            context,
+            nestedPreCommitProgress,
+          )
           if (
             nestedPreCommit !== undefined &&
             typeof nestedPreCommit === "object" &&
@@ -1351,8 +1420,7 @@ export const review = (context: LifecycleStepContext) =>
       fixRoundsUsed += 1
       deferred = applyParsed._tag === "fixed_and_deferred" ? applyParsed : null
 
-      yield* markReviewPreCommitPhase
-      const nestedPreCommit = yield* preCommit(context)
+      const nestedPreCommit = yield* preCommit(context, nestedPreCommitProgress)
       if (
         nestedPreCommit !== undefined &&
         typeof nestedPreCommit === "object" &&

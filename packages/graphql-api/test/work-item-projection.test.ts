@@ -5,6 +5,7 @@ import {
   COMMIT_REPAIR_MESSAGE,
   STEP_RUN_REASON,
   WAITING_FOR_AGENT_TURN_MESSAGE,
+  WAITING_FOR_LOCAL_CAPACITY_MESSAGE,
 } from "@ready-for-agent/work-item-lifecycle"
 import {
   cumulativeExecutionDurationMs,
@@ -477,6 +478,33 @@ describe("paused Work Item statusLabel drain", () => {
     )
     expect(workItemStatusLabel(pausedWaitingForBlockers)).toBe(
       "Waiting for blockers",
+    )
+  })
+
+  test.each([
+    [null, "Waiting to review"],
+    ["Waiting to apply findings", "Waiting to apply findings"],
+  ])("names what a waiting Review will do, given %s", (recorded, outcome) => {
+    const waiting = workItemWith({
+      stepRuns: [
+        {
+          ...baseStepRun,
+          status: "running",
+          finishedAt: null,
+          reasonCode: STEP_RUN_REASON.waitingForLocalCapacity,
+          reasonMessage: WAITING_FOR_LOCAL_CAPACITY_MESSAGE,
+          reasonDetail:
+            recorded === null
+              ? null
+              : JSON.stringify({ reviewWaiting: recorded }),
+        },
+      ],
+    })
+    expect(lifecycleLabels(waiting)).toMatchObject([
+      { label: `Review: ${outcome}`, status: "QUEUED" },
+    ])
+    expect(workItemStatusMessage(waiting)).toBe(
+      WAITING_FOR_LOCAL_CAPACITY_MESSAGE,
     )
   })
 
@@ -1070,6 +1098,7 @@ describe("Commit running subphases", () => {
     const workItem = runningCommit(
       STEP_RUN_REASON.waitingForAgentTurn,
       WAITING_FOR_AGENT_TURN_MESSAGE,
+      WAITING_FOR_LOCAL_CAPACITY_MESSAGE,
     )
     expect(workItemStatus(workItem)).toBe("queued")
     expect(workItemStatusMessage(workItem)).toBe(WAITING_FOR_AGENT_TURN_MESSAGE)

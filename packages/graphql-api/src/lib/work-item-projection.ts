@@ -27,6 +27,7 @@ import {
   isRetryableFailedWorkItem,
   isRetryableNeedsHumanWorkItem,
   readSpecWaiverOptions,
+  reviewWaitingMessage,
 } from "@ready-for-agent/work-item-lifecycle"
 
 const childIssueCategory = (issue: IssueRecord): number => {
@@ -611,18 +612,24 @@ export const lifecycleLabels = (workItem: WorkItemRecord) => {
                 ? REVIEW_REVIEWING_MESSAGE
                 : stepRun.reasonMessage
         : null
+    const waitingReview =
+      phase === "review" &&
+      status === "queued" &&
+      isCapacityWaitReason(stepRun.reasonCode)
     const outcome =
       reviewRunningPhase !== null
         ? reviewRunningPhase
-        : phase === "decide_pr_merge" && status === "needs_human"
-          ? "Human review before merge"
-          : phase === "decide_pr_merge" && status === "succeeded"
-            ? "Clanker may merge"
-            : phase === "merge_pr" &&
-                status === "succeeded" &&
-                stepRun.reasonCode !== STEP_RUN_REASON.mergeRevalidation
-              ? "Merged"
-              : statusLabel(status)
+        : waitingReview
+          ? reviewWaitingMessage(stepRun.reasonDetail)
+          : phase === "decide_pr_merge" && status === "needs_human"
+            ? "Human review before merge"
+            : phase === "decide_pr_merge" && status === "succeeded"
+              ? "Clanker may merge"
+              : phase === "merge_pr" &&
+                  status === "succeeded" &&
+                  stepRun.reasonCode !== STEP_RUN_REASON.mergeRevalidation
+                ? "Merged"
+                : statusLabel(status)
     const handoff =
       stepRun.statusCheckHandoff ??
       (stepRun.status === "succeeded"
