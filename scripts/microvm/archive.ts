@@ -3,6 +3,7 @@ import { join } from "node:path"
 export async function workerArchive() {
   const build = await Bun.build({
     entrypoints: [
+      join(import.meta.dir, "checkout-server.ts"),
       join(
         import.meta.dir,
         "../../packages/opencode/src/lib/machine-worker.ts",
@@ -13,7 +14,7 @@ export async function workerArchive() {
     env: "disable",
     // The worker's image reader loads its WASM file relative to __dirname.
     define: { __dirname: "import.meta.dir" },
-    naming: { asset: "[name].[ext]" },
+    naming: { entry: "[name].[ext]", asset: "[name].[ext]" },
   })
   if (!build.success)
     throw new AggregateError(build.logs, "Machine worker build failed")
@@ -31,6 +32,7 @@ export async function workerArchive() {
       "Dockerfile",
       await Bun.file(join(import.meta.dir, "Dockerfile")).text(),
     ),
+    "checkout-server.js": output("checkout-server.js"),
     "machine-worker.js": output("machine-worker.js"),
     "photon_rs_bg.wasm": output("photon_rs_bg.wasm"),
   }

@@ -19,7 +19,7 @@ RUN set -eu; \
     echo "$mise_sha  /usr/local/bin/mise" | sha256sum -c -; \
     chmod 755 /usr/local/bin/mise
 
-COPY machine-worker.js photon_rs_bg.wasm /opt/ready-for-agent/
+COPY checkout-server.js machine-worker.js photon_rs_bg.wasm /opt/ready-for-agent/
 ENV HOME=/root
 WORKDIR /root
 # The missing-invitation error comes from packages/opencode/src/lib/machine-worker.ts.
@@ -28,5 +28,6 @@ RUN set -eu; git --version; mise --version; bun --version; \
     echo "$output" | grep -F "error: Unpaired worker home."; \
     for file in .machine-key .machine-link repo .git .git-credentials .aws; do test ! -e "$file"; done
 
-# Launch and pairing happen separately, in each running MicroVM.
-CMD ["sleep", "infinity"]
+RUN install -d -m 700 /root/checkout
+WORKDIR /root/checkout
+CMD ["bun", "/opt/ready-for-agent/checkout-server.js"]

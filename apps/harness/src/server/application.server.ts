@@ -1,4 +1,5 @@
 import "@tanstack/react-start/server-only"
+import { join } from "node:path"
 import * as BunChildProcessSpawner from "@effect/platform-bun/BunChildProcessSpawner"
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import * as BunPath from "@effect/platform-bun/BunPath"
@@ -39,6 +40,7 @@ import {
   disabledKeymaxxerLayer,
   sidecarKeymaxxerLayer,
 } from "@ready-for-agent/keymaxxer-service"
+import { workItemBranchName } from "@ready-for-agent/lifecycle-model"
 import { DirectoryPicker, LocalGit } from "@ready-for-agent/local-git"
 import {
   OWNED_OPENCODE_SERVER_MISSING_MESSAGE,
@@ -90,6 +92,8 @@ import { keymaxxerAzureDevOpsLayer } from "./keymaxxer-azure-devops-layer.js"
 import { keymaxxerGitHubLayer } from "./keymaxxer-github-layer.js"
 import { keymaxxerGitLabLayer } from "./keymaxxer-gitlab-layer.js"
 import { keymaxxerLinearLayer } from "./keymaxxer-linear-layer.js"
+import { makeRemoteCheckoutScope } from "./remote-checkout.js"
+import { sendCheckoutCredential } from "./remote-checkout-credential.js"
 import {
   makeRepositoryWebhooks,
   readWebhookDestinations,
@@ -253,7 +257,16 @@ const makeResolveRuntime = (
 export const createApplication = async (
   environment: Partial<Record<string, string | undefined>> = process.env,
   options: CreateApplicationOptions = {},
-): Promise<Application> => {
+): Promise<
+  Application & {
+    /** Private launch path; the public Work Item action is added separately. */
+    readonly launchRemoteCheckout: (input: {
+      repositoryId: string
+      issueNumber: number
+      workItemId: string
+    }) => ReturnType<ReturnType<typeof makeRemoteCheckoutScope>["launch"]>
+  }
+> => {
   const configLayer = environmentConfigLayer(environment)
   const destinations = readWebhookDestinations(environment)
   const config = await Effect.runPromise(loadApplicationConfig(environment))
@@ -344,6 +357,12 @@ export const createApplication = async (
         options.startOwnedOpenCodeServer ?? startOwnedOpenCodeServer
       )({
         keymaxxerMcpUrl: sidecarUrl,
+        environment: {
+          ...environment,
+          OPENCODE_FLAGS: [environment.OPENCODE_FLAGS, "machines"]
+            .filter(Boolean)
+            .join(","),
+        },
       })
     } catch (error) {
       ownedOpenCodeStartupFailure =
@@ -595,7 +614,80 @@ export const createApplication = async (
     Object.keys(destinations).length && options.startWorker !== false
       ? runtime.runFork(webhooks.worker)
       : undefined
+  const remoteCheckouts = makeRemoteCheckoutScope()
   return {
+    launchRemoteCheckout: async ({ repositoryId, issueNumber, workItemId }) => {
+      const { settings, repository, keymaxxer } = await runtime.runPromise(
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const config = yield* db.getConfig
+          const repositories = yield* db.listRepositories
+          return {
+            settings: config.remoteExecution,
+            repository: repositories.find((item) => item.id === repositoryId),
+            keymaxxer: yield* KeymaxxerService,
+          }
+        }),
+      )
+      if (!settings)
+        throw new Error("Configure AWS MicroVM execution in Harness Settings.")
+      if (
+        repository?.forge !== "github" ||
+        repository.forgeHost.toLowerCase() !== "github.com" ||
+        repository.issueTracker !== "github" ||
+        !/^[a-z0-9][a-z0-9-]*\/[a-z0-9_.-]+$/i.test(repository.projectPath)
+      )
+        throw new Error(
+          "Select a configured GitHub repository and issue tracker.",
+        )
+      if (!sidecarUrl)
+        throw new Error(
+          "Enable Keymaxxer and configure a repository GitHub token.",
+        )
+      if (!Bun.which("curl"))
+        throw new Error("Install curl on the Harness host.")
+      const project = repository.projectPath
+      const secret = await Effect.runPromise(
+        keymaxxer.findSecret({
+          provider: "github",
+          account: project,
+        }),
+      ).catch(() => {
+        throw new Error(
+          "Could not look up the repository GitHub credential in Keymaxxer.",
+        )
+      })
+      if (!secret)
+        throw new Error(
+          "Configure a GitHub token for this repository in Keymaxxer.",
+        )
+      const branch = workItemBranchName({
+        projectPath: project,
+        issueNumber,
+        workItemId,
+      })
+      const server = ownedOpenCodeServer
+      if (!server || server.assertAvailable())
+        throw new Error(OWNED_OPENCODE_SERVER_MISSING_MESSAGE)
+      return remoteCheckouts.launch({
+        settings,
+        project,
+        branch,
+        openCode: server,
+        attemptsDirectory: join(
+          environment.XDG_STATE_HOME || join(toolCwd, ".local", "state"),
+          "ready-for-agent",
+          "microvm-attempts",
+        ),
+        sendCredential: (request) =>
+          sendCheckoutCredential({
+            ...request,
+            keymaxxer,
+            secret,
+            cwd: toolCwd,
+          }),
+      })
+    },
     context: {
       webhookSubscriptions: webhooks.subscriptions,
       graphqlApi: createGraphqlApi(runtime, {
@@ -635,7 +727,11 @@ export const createApplication = async (
     dispose: async () => {
       try {
         if (deliveries) await Effect.runPromise(Fiber.interrupt(deliveries))
-        await runtime.dispose()
+        try {
+          await remoteCheckouts.dispose()
+        } finally {
+          await runtime.dispose()
+        }
       } finally {
         await Promise.all([
           claudeRemote.dispose(),

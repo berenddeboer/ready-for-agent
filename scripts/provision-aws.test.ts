@@ -98,6 +98,7 @@ test("provisions once, reuses across time zones and updates on a new base", asyn
   const files = await archive.files()
   expect([...files.keys()].sort()).toEqual([
     "Dockerfile",
+    "checkout-server.js",
     "machine-worker.js",
     "photon_rs_bg.wasm",
   ])

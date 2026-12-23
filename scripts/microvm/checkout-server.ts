@@ -1,0 +1,228 @@
+import { mkdirSync, writeFileSync } from "node:fs"
+import { dirname, join } from "node:path"
+
+const home = process.cwd()
+const repo = join(home, "repo")
+const credentials = dirname(home)
+const env = {
+  HOME: home,
+  PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+  MISE_YES: "1",
+  GIT_TERMINAL_PROMPT: "0",
+}
+
+async function run(args: string[], cwd = home, captureStderr = false) {
+  const child = Bun.spawn(args, {
+    cwd,
+    env,
+    stdin: "ignore",
+    stdout: "ignore",
+    stderr: captureStderr ? "pipe" : "ignore",
+  })
+  const [code, stderr] = await Promise.all([
+    child.exited,
+    new Response(child.stderr).text(),
+  ])
+  return { code, stderr }
+}
+
+async function prepare(project: string, branch: string, token: string) {
+  // Git alone reads the token. Commands and hooks get a clean environment.
+  const access = await fetch(`https://api.github.com/repos/${project}`, {
+    headers: {
+      authorization: `Bearer ${token}`,
+      accept: "application/vnd.github+json",
+      "user-agent": "ready-for-agent",
+    },
+    redirect: "error",
+    signal: AbortSignal.timeout(15_000),
+  }).catch(() => undefined)
+  if (!access) return "github-connection"
+  await access.body?.cancel()
+  if (access.status === 401 || access.status === 403 || access.status === 404)
+    return "github-authentication"
+  if (!access.ok) return "github-connection"
+  const path = `${project}.git`
+  const helper = join(credentials, ".github-credential")
+  writeFileSync(join(credentials, ".github-token"), token, {
+    mode: 0o600,
+    flag: "wx",
+  })
+  writeFileSync(
+    helper,
+    `#!/bin/sh
+[ "$1" = get ] || exit 0
+while IFS= read -r line && [ -n "$line" ]; do
+  case "$line" in
+    protocol=*) protocol=\${line#*=};;
+    host=*) host=\${line#*=};;
+    path=*) path=\${line#*=};;
+  esac
+done
+[ "$protocol" = https ] && [ "$host" = github.com ] && [ "$path" = '${path}' ] || exit 0
+printf 'username=x-access-token\\npassword=%s\\n' "$(cat '${join(credentials, ".github-token")}')"
+`,
+    { mode: 0o700, flag: "wx" },
+  )
+  const clone = await run(
+    [
+      "git",
+      "clone",
+      "-c",
+      "credential.useHttpPath=true",
+      "-c",
+      "credential.helper=",
+      "-c",
+      `credential.helper=${helper}`,
+      "--",
+      `https://github.com/${path}`,
+      repo,
+    ],
+    home,
+    true,
+  )
+  if (clone.code !== 0) {
+    return /authentication failed|could not read username|repository not found|returned error: (401|403|404)/i.test(
+      clone.stderr,
+    )
+      ? "github-authentication"
+      : "clone"
+  }
+  // A fresh clone's HEAD is the server's default branch (the local workflow's
+  // preferred base). Require a usable HEAD rather than falling back to the host.
+  if (
+    (await run(["git", "switch", "--no-track", "-c", branch], repo)).code !== 0
+  )
+    return "branch"
+  try {
+    const config = Bun.TOML.parse(
+      await Bun.file(join(repo, "mise.toml")).text(),
+    )
+    if (
+      !config ||
+      typeof config !== "object" ||
+      !("tasks" in config) ||
+      !config.tasks ||
+      typeof config.tasks !== "object" ||
+      !("bootstrap" in config.tasks)
+    )
+      return "mise-config"
+  } catch {
+    return "mise-config"
+  }
+  for (const [step, args] of [
+    ["mise-install", ["mise", "install"]],
+    ["mise-bootstrap", ["mise", "run", "bootstrap"]],
+  ] as const) {
+    if ((await run([...args], repo)).code !== 0) return step
+  }
+  return "ready"
+}
+
+mkdirSync(home, { recursive: true, mode: 0o700 })
+let status = "unprepared"
+let harness: Bun.ServerWebSocket<undefined> | undefined
+let worker: Bun.ServerWebSocket<undefined> | undefined
+let child: Bun.Subprocess | undefined
+
+// Bun returns -1 for a queued send and 0 for a dropped frame.
+Bun.serve<undefined>({
+  hostname: "127.0.0.1",
+  port: 8081,
+  fetch(request, server) {
+    if (harness && child && !worker && server.upgrade(request)) return
+    return new Response(null, { status: 404 })
+  },
+  websocket: {
+    open(socket) {
+      worker = socket
+    },
+    message(_socket, bytes) {
+      if (
+        typeof bytes === "string" ||
+        !harness ||
+        harness.sendBinary(bytes) === 0
+      )
+        worker?.close()
+    },
+    close() {
+      worker = undefined
+      harness?.close()
+    },
+  },
+})
+
+Bun.serve<undefined>({
+  hostname: "0.0.0.0",
+  port: Number(process.env.RFA_MICROVM_PORT ?? 8080),
+  maxRequestBodySize: 1024,
+  async fetch(request, server) {
+    const path = new URL(request.url).pathname
+    if (path === "/checkout" && request.method === "GET")
+      return new Response(status)
+    if (
+      path === "/machine" &&
+      status === "ready" &&
+      !harness &&
+      !child &&
+      server.upgrade(request)
+    )
+      return
+    if (path !== "/checkout" || request.method !== "POST")
+      return new Response(null, { status: 404 })
+    if (status !== "unprepared") return new Response(null, { status: 409 })
+    const project = request.headers.get("x-rfa-project") ?? ""
+    const branch = request.headers.get("x-rfa-branch") ?? ""
+    if (
+      !/^[a-z0-9][a-z0-9-]*\/[a-z0-9_.-]+$/i.test(project) ||
+      !/^rfa\/[a-z0-9/-]+$/i.test(branch)
+    )
+      return new Response(null, { status: 400 })
+    status = "preparing"
+    const token = await request.text().catch(() => "")
+    if (!/^[a-z0-9_-]+$/i.test(token)) {
+      status = "github-authentication"
+      return new Response(null, { status: 422 })
+    }
+    void prepare(project, branch, token).then(
+      (result) => {
+        status = result
+      },
+      () => {
+        status = "worker-setup"
+      },
+    )
+    return new Response(null, { status: 202 })
+  },
+  websocket: {
+    open(socket) {
+      harness = socket
+    },
+    message(socket, bytes) {
+      if (!child && typeof bytes === "string") {
+        child = Bun.spawn(
+          [process.execPath, join(import.meta.dir, "machine-worker.js")],
+          {
+            cwd: home,
+            env,
+            stdin: new Blob([bytes]),
+            stdout: "ignore",
+            stderr: "ignore",
+          },
+        )
+        void child.exited.then(() => socket.close())
+      } else if (
+        typeof bytes === "string" ||
+        !worker ||
+        worker.sendBinary(bytes) === 0
+      ) {
+        socket.close()
+      }
+    },
+    close() {
+      harness = undefined
+      worker?.close()
+      child?.kill()
+    },
+  },
+})

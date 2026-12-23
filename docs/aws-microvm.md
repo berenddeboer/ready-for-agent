@@ -27,8 +27,8 @@ Sydney, ARM64 and 4096 MiB (2 baseline vCPU) are the defaults.
    `ready-for-agent-microvm-build`. It owns a private S3 bucket, a build role
    and the `/ready-for-agent/microvm-build` CloudWatch log group.
 2. Select the latest available compatible `al2023-1` base and upload the ZIP
-   under `worker/<sha256>.zip`. It contains only the Dockerfile, bundled
-   Machine worker and its WebAssembly dependency.
+   under `worker/<sha256>.zip`. It contains the Dockerfile, bundled checkout
+   service, Machine worker and its WebAssembly dependency.
 3. Deploy the [image stack](../scripts/microvm/image.yaml) for the selected
    architecture and memory size, for example `ready-for-agent-arm-64-4096`.
    CloudFormation manages the [MicroVM image](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-lambda-microvmimage.html),
@@ -46,6 +46,28 @@ the image. `stackId` identifies the support stack and `imageStackId`
 identifies the image stack. The output also records the target, size, base,
 artifact, bucket, build role and log group. Setup does not launch a MicroVM
 or change Harness settings.
+
+## Private checkout path
+
+Redeploy the worker image after upgrading from an image that predates checkout
+startup. The Harness uses the active version of the image matching its saved
+region, architecture and memory. Runtime uses the saved profile and maximum
+lifetime. The private Harness launch path opens AWS HTTP ingress and internet
+egress; the Machine connection reaches the authenticated AWS endpoint from
+the host. The OpenCode listener stays on loopback.
+
+Launch requires the Repository's GitHub token in Keymaxxer. The host also needs
+`curl` and AWS CLI v2. The GitHub default branch must contain a root `mise.toml`
+with a `bootstrap` task. The Harness clones that branch's commit into a fresh
+checkout, creates the ordinary implementation branch, and runs `mise install`
+then `mise run bootstrap`. The token retains its GitHub expiry.
+
+Attempt records are saved under
+`${XDG_STATE_HOME:-$HOME/.local/state}/ready-for-agent/microvm-attempts/`.
+They record the launch request and AWS observations without credentials.
+Failed startup terminates the VM if one was identified. If termination cannot
+be confirmed, check the reported VM in AWS. The private launch caller owns
+disposal of a successful checkout. No issue action is exposed yet.
 
 ## Access
 
@@ -85,8 +107,8 @@ Use separate AWS profiles for setup and routine operation.
   image. No CloudFormation, S3, IAM, image write or role passing access is
   needed. Omit the execution role when launching.
 
-Both profiles need `lambda:PassNetworkConnector` for the managed internet
-egress connector. [AWS lists no resource type for this action](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awslambda.html#list_lambda-action-PassNetworkConnector),
+Both profiles need `lambda:PassNetworkConnector` for managed internet
+egress. The routine profile also uses it for AWS HTTP ingress. [AWS lists no resource type for this action](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awslambda.html#list_lambda-action-PassNetworkConnector),
 so grant it in a separate statement with `"Resource": "*"`.
 
 ## Verify, retry or clean up
