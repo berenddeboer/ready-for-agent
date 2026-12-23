@@ -73,6 +73,7 @@ import {
   InvalidExecutionProfileError,
   IssueNotFoundError,
   ParentImplementWithPauseNotAllowedError,
+  RemoteExecutionUnavailableError,
   RetryNotEligibleError,
   STEP_RUN_REASON,
   SessionIdAmbiguousError,
@@ -445,6 +446,7 @@ const makeRuntime = (
     implementWith: unused,
     updateWorkItemExecutionProfile: unused,
     implementLocally: unused,
+    implementRemotely: unused,
     implementAllWithAutoMerge: unused,
     queue: unused,
     recoverOrphanedStepRuns: Effect.succeed(0),
@@ -9601,6 +9603,38 @@ describe("GraphQL API", () => {
       },
     })
     expect(receivedArgs).toEqual([repository.id, issue.nativeId])
+  })
+
+  test("starts Implement Remotely, or says why it is unavailable", async () => {
+    const request = async (
+      implementRemotely: WorkItemLifecycleShape["implementRemotely"],
+    ) => {
+      await runtime.dispose()
+      runtime = makeRuntime({}, {}, {}, { implementRemotely })
+      const response = await createGraphqlApi(runtime).fetch(
+        graphqlRequest({
+          query: `mutation ImplementRemotely($repositoryId: ID!, $nativeId: String!) {
+            implementRemotely(repositoryId: $repositoryId, nativeId: $nativeId) { id }
+          }`,
+          variables: { repositoryId: repository.id, nativeId: issue.nativeId },
+        }),
+      )
+      return response.json()
+    }
+
+    expect(await request(() => Effect.succeed(workItem))).toEqual({
+      data: { implementRemotely: { id: workItem.id } },
+    })
+    const message = "Configure AWS MicroVM execution in Harness Settings."
+    expect(
+      await request(() =>
+        Effect.fail(new RemoteExecutionUnavailableError({ message })),
+      ),
+    ).toMatchObject({
+      errors: [
+        { message, extensions: { code: "REMOTE_EXECUTION_UNAVAILABLE" } },
+      ],
+    })
   })
 
   test("implements all with auto-merge for a Parent Issue's covered children", async () => {

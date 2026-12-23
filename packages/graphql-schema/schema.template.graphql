@@ -1998,6 +1998,14 @@ type Mutation {
   """
   implementLocally(repositoryId: ID!, nativeId: String!): WorkItem!
   """
+  Create a Work Item whose checkout lives on a dedicated AWS MicroVM. It takes
+  no local machine capacity. Requires remote execution settings, GitHub as the
+  Issue Tracker, OpenCode as the effective Agent Backend, and a root mise.toml
+  with a bootstrap task. Agent work in the MicroVM is not available yet: the
+  Work Item stops with a failed Step Run once its checkout is ready.
+  """
+  implementRemotely(repositoryId: ID!, nativeId: String!): WorkItem!
+  """
   Parent-level Implement all with auto-merge. Snapshots open direct Child Issues
   and atomically enrolls them: creates ordinary Work Items with Merge Mode ALWAYS
   for children without an unfinished Work Item (unblocked → Implement Now

@@ -152,6 +152,7 @@ import {
   NotAParentIssueError,
   ParentImplementWithPauseNotAllowedError,
   ParentIssueError,
+  RemoteExecutionUnavailableError,
   ResetCleanupError,
   ResumeNotEligibleError,
   RetryNotEligibleError,
@@ -604,6 +605,7 @@ type WorkItemRow = {
   readonly issue_title: string | null
   readonly pull_request_number: number | null
   readonly agent_backend: string
+  readonly remote: boolean | number
   readonly execution_profile_present: boolean | number | null
   readonly execution_profile_build_model: string | null
   readonly execution_profile_build_thinking_level: string | null
@@ -1257,7 +1259,7 @@ const WORK_ITEM_SELECT_COLUMNS = `id, repository_id, origin, ci_repair_default_b
                    ci_repair_head_sha, ci_repair_failing_runs, ci_repair_retry,
                    spec_validation_input,
                    issue_number, issue_tracker, issue_native_id,
-                   issue_display_id, issue_url, issue_title, agent_backend,
+                   issue_display_id, issue_url, issue_title, agent_backend, remote,
                    execution_profile_present, execution_profile_build_model,
                    execution_profile_build_thinking_level,
                    execution_profile_review_same_as_build,
@@ -1286,6 +1288,8 @@ const EMPTY_AGENT_MODEL_SELECTION: AgentModelSelection = {
 }
 
 const PR_STATUS_CHECKS_POLL_DELAY = Duration.seconds(30)
+/** MicroVM launch, credential approval, a ten-minute bootstrap and pairing. */
+const REMOTE_CHECKOUT_MAX_DURATION = Duration.minutes(20)
 /** Catch-up window after the latest Check-Start Anchor before startup is complete. */
 export const CHECK_START_DEADLINE_MS = 90_000
 
@@ -1445,6 +1449,7 @@ export type ImplementNowError =
   | EnqueueError
   | InvalidQueueNameError
   | CiRepairNotAvailableError
+  | RemoteExecutionUnavailableError
 
 export type CiRepairStartError =
   | CiRepairGateNotClosedError
@@ -1733,6 +1738,14 @@ export interface WorkItemLifecycleShape {
     patch: ExecutionProfileUpdatePatch,
   ) => Effect.Effect<WorkItemRecord, UpdateWorkItemExecutionProfileError>
   readonly implementLocally: (
+    repositoryId: string,
+    nativeId: string,
+  ) => Effect.Effect<WorkItemRecord, ImplementNowError>
+  /**
+   * Like Implement Now, but the checkout lives on a dedicated MicroVM for the
+   * whole life of the Work Item, so it takes no local machine capacity.
+   */
+  readonly implementRemotely: (
     repositoryId: string,
     nativeId: string,
   ) => Effect.Effect<WorkItemRecord, ImplementNowError>
@@ -2113,6 +2126,13 @@ export const makeWorkItemLifecycleLive = (
         ...DEFAULT_LIFECYCLE_MAX_DURATIONS,
         ...config.maxDurations,
       }
+      const maxDurationFor = (
+        step: OperationalLifecycleStep,
+        workItem: Pick<WorkItemRow, "remote">,
+      ) =>
+        step === "create_worktree" && workItem.remote
+          ? REMOTE_CHECKOUT_MAX_DURATION
+          : maxDurations[step]
       /** Long enough for any Lifecycle Step, plus the job worker's grace. */
       const stepJobLeaseMs =
         Math.max(...Object.values(maxDurations).map(Duration.toMillis)) +
@@ -7217,7 +7237,7 @@ export const makeWorkItemLifecycleLive = (
                   // because activeStepExecutions already contains the Step Run.
                   // An open wait here therefore belongs to a stopped process.
                   const maxDurationMs = Duration.toMillis(
-                    maxDurations[recovered.step],
+                    maxDurationFor(recovered.step, workItem),
                   )
                   const nowMs = yield* Clock.currentTimeMillis
                   const timeoutElapsedMs = computeStepTimeoutElapsedMs(
@@ -7382,7 +7402,7 @@ export const makeWorkItemLifecycleLive = (
                 }
               }
 
-              const maxDuration = maxDurations[stepRun.step]
+              const maxDuration = maxDurationFor(stepRun.step, workItem)
               const explicitProfile = decodeExecutionProfile(workItem)
               const modelOutcome =
                 explicitProfile !== null
@@ -7595,6 +7615,7 @@ export const makeWorkItemLifecycleLive = (
                 issueSource: storedIssueSource(workItem, origin),
                 issueTitle: workItem.issue_title,
                 agentBackend: workItem.agent_backend,
+                remote: Boolean(workItem.remote),
                 model: selection.model,
                 thinkingLevel: selection.thinkingLevel,
                 reviewModel: selection.reviewModel,
@@ -7739,6 +7760,7 @@ export const makeWorkItemLifecycleLive = (
                             repositoryId: workItem.repository_id,
                             step: stepRun.step,
                             ciRepair: origin === "ci_repair",
+                            remote: Boolean(workItem.remote),
                             workItemCreatedAt: workItem.created_at,
                             admission,
                           }),
@@ -8616,6 +8638,7 @@ export const makeWorkItemLifecycleLive = (
             : toIssueSource(row, row.issue_number),
         issueTitle: row.issue_title,
         agentBackend: row.agent_backend,
+        remote: Boolean(row.remote),
         model: models.model,
         thinkingLevel: models.thinkingLevel,
         reviewModel: models.reviewModel,
@@ -10823,6 +10846,26 @@ export const makeWorkItemLifecycleLive = (
         )
       })
 
+      const requireRemoteExecution = (repositoryId: string, tracker: string) =>
+        Effect.gen(function* () {
+          const unavailable = (message: string) =>
+            new RemoteExecutionUnavailableError({ message })
+          if ((yield* db.getConfig).remoteExecution === undefined) {
+            return yield* unavailable(
+              "Configure AWS MicroVM execution in Harness Settings.",
+            )
+          }
+          if (tracker !== "github") {
+            return yield* unavailable(
+              "Implement Remotely requires GitHub as the Repository's Issue Tracker.",
+            )
+          }
+          if (steps.requireRemoteCheckout === undefined) {
+            return yield* unavailable("Remote execution is not available.")
+          }
+          yield* steps.requireRemoteCheckout(repositoryId)
+        })
+
       const createWorkItem = (
         repositoryId: string,
         nativeId: string,
@@ -10832,6 +10875,7 @@ export const makeWorkItemLifecycleLive = (
           readonly executionProfile?: ExplicitWorkItemExecutionProfile
           readonly autoMergeOverride?: boolean | null
           readonly ciRepair?: boolean
+          readonly remote?: boolean
         },
       ): Effect.Effect<WorkItemRecord, ImplementNowError> =>
         Effect.gen(function* () {
@@ -10902,6 +10946,9 @@ export const makeWorkItemLifecycleLive = (
           }
 
           const mergeMode: MergeMode = options.mergeMode ?? "ordinary"
+          if (options.remote) {
+            yield* requireRemoteExecution(repositoryId, issueSource.tracker)
+          }
 
           // Coordinate with Config hot-activate so provenance cannot be captured
           // while Selected is already switching Active. Fail-fast model resolve
@@ -11002,6 +11049,12 @@ export const makeWorkItemLifecycleLive = (
                 })
                 agentBackendId = captured.agentBackendId
               }
+              if (options.remote && agentBackendId !== "opencode") {
+                return yield* new RemoteExecutionUnavailableError({
+                  message:
+                    "Implement Remotely requires OpenCode as the Repository's Agent Backend.",
+                })
+              }
               const workItemId = makeWorkItemId()
               const now = yield* Clock.currentTimeMillis
               const step: OperationalLifecycleStep = "create_worktree"
@@ -11081,12 +11134,12 @@ export const makeWorkItemLifecycleLive = (
                       yield* sql.unsafe(
                         `INSERT INTO work_item (
                  id, repository_id, issue_number, issue_tracker, issue_native_id,
-                  issue_display_id, issue_url, agent_backend,
+                  issue_display_id, issue_url, agent_backend, remote,
                   issue_title, state, state_ready_at, paused,
                   waiting_for_blockers, waiting_for_ci_repair, merge_mode,
                   pause_before_step, worktree_path, session_id, failure_code,
                   failure_message, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?)`,
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?)`,
                         [
                           workItemId,
                           repositoryId,
@@ -11096,6 +11149,7 @@ export const makeWorkItemLifecycleLive = (
                           issueSource.displayId,
                           issueSource.url,
                           agentBackendId,
+                          options.remote ? 1 : 0,
                           matchedIssue.title,
                           step,
                           now,
@@ -12172,6 +12226,15 @@ export const makeWorkItemLifecycleLive = (
         },
       )
 
+      const implementRemotely = Effect.fn(
+        "WorkItemLifecycle.implementRemotely",
+      )(function* (repositoryId: string, nativeId: string) {
+        return yield* createWorkItem(repositoryId, nativeId, {
+          pauseBeforeStep: null,
+          remote: true,
+        })
+      })
+
       /**
        * Parent command: for every open direct child, either adopt the existing
        * unfinished Work Item (set Merge Mode Always only) or create a new one
@@ -12586,6 +12649,7 @@ export const makeWorkItemLifecycleLive = (
         implementWith,
         updateWorkItemExecutionProfile,
         implementLocally,
+        implementRemotely,
         implementAllWithAutoMerge,
         queue: queueIssue,
         runStep,

@@ -16,10 +16,6 @@ import {
   makeCapacityGate,
 } from "../src/lib/capacity-gate.js"
 import {
-  CheckoutExecution,
-  localCheckoutExecution,
-} from "../src/lib/checkout-execution.js"
-import {
   COMMIT_HOOKS_MESSAGE,
   REVIEW_PRE_COMMIT_MESSAGE,
   STEP_RUN_REASON,
@@ -1391,10 +1387,10 @@ describe("shared model and local machine capacity", () => {
         yield* open("install", LOCAL_WORK)
         const remotely = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
           effect.pipe(
-            Effect.provideService(CheckoutExecution, {
-              ...localCheckoutExecution,
-              remote: true,
-            }),
+            Effect.provideService(
+              CurrentStepRun,
+              stepRunIn("repo-a", { remote: true }),
+            ),
             Effect.timeout("2 seconds"),
           )
         yield* remotely(gate.withCapacity(AGENT_WORK, Effect.void))

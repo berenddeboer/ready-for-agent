@@ -46,6 +46,10 @@ export * from "./lib/pre-commit-errors.js"
 export * from "./lib/provider-recovery-presentation.js"
 export * from "./lib/publication-copy.js"
 export * from "./lib/publication-copy-attachments.js"
+export {
+  RemoteCheckout,
+  type RemoteCheckoutShape,
+} from "./lib/remote-checkout.js"
 export * from "./lib/remove-worktree.js"
 export * from "./lib/remove-worktree-errors.js"
 export * from "./lib/repair-fallback.js"

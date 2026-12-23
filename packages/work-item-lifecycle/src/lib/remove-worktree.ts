@@ -114,7 +114,7 @@ const sequentialCleanupMessages = (
   }
 }
 
-const removeRemoteArtifacts = (input: {
+export const removeRemoteArtifacts = (input: {
   readonly repository: RepositoryRecord
   readonly branchName: string
 }) =>

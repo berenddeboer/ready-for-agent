@@ -157,12 +157,106 @@ const setupFailures = new Map([
   ["worker-setup", "The MicroVM could not initialize the checkout."],
 ])
 
+/** One MicroVM launch as last observed. `id` is the attempt, not the VM. */
+export type RemoteAttempt = {
+  id: string
+  settings: RemoteExecution
+  vmId?: string
+  state?: string
+  startedAt?: string
+  terminatedAt?: string
+}
+type SaveAttempt = (attempt: RemoteAttempt) => Promise<void>
+
+/** Journal every event on disk and save what AWS last reported. */
+async function attemptRecorder(
+  attemptsDirectory: string,
+  attempt: Pick<RemoteAttempt, "id" | "settings">,
+  save: SaveAttempt = async () => {},
+) {
+  await mkdir(attemptsDirectory, { recursive: true, mode: 0o700 })
+  const record = (data: Fields) =>
+    appendFile(
+      join(attemptsDirectory, `${attempt.id}.jsonl`),
+      `${JSON.stringify({ observedAt: new Date().toISOString(), ...data })}\n`,
+      { mode: 0o600 },
+    )
+  const observe = async (id: string, vm: Fields) => {
+    const state =
+      typeof vm.state === "string" && states.has(vm.state)
+        ? vm.state
+        : undefined
+    const observed = {
+      state,
+      startedAt: awsTimestamp(vm.startedAt),
+      terminatedAt: awsTimestamp(vm.terminatedAt),
+    }
+    await record({ id, ...observed })
+    await save({ ...attempt, vmId: id, ...observed })
+    if (!state) throw new Error("AWS did not return a known MicroVM state.")
+    return state
+  }
+  return { record, observe }
+}
+
+/** Terminate a MicroVM and wait until AWS confirms it. */
+async function terminateMicrovm(
+  id: string,
+  call: (action: string, ...args: string[]) => Promise<Fields>,
+  { record, observe }: Awaited<ReturnType<typeof attemptRecorder>>,
+) {
+  const terminated = async () =>
+    (await observe(
+      id,
+      await call("get-microvm", "--microvm-identifier", id),
+    )) === "TERMINATED"
+      ? true
+      : undefined
+  try {
+    await call("terminate-microvm", "--microvm-identifier", id).catch(
+      async (error: unknown) => {
+        // It may have expired or been terminated in AWS already.
+        if (!(await terminated().catch(() => undefined))) throw error
+      },
+    )
+    await record({ id, event: "termination-requested" })
+    await waitFor("MicroVM termination", Date.now() + 30_000, terminated)
+  } catch {
+    await record({ id, event: "termination-unconfirmed" }).catch(
+      () => undefined,
+    )
+    throw new MicrovmTerminationUnconfirmed(
+      `Could not confirm termination of MicroVM ${id}. Check it in AWS.`,
+    )
+  }
+}
+
+/** Terminate a recorded MicroVM that this process holds no connection to. */
+export async function terminateRecordedMicrovm({
+  attempt,
+  attemptsDirectory,
+  saveAttempt,
+  awsBinary = "aws",
+}: {
+  attempt: RemoteAttempt & { vmId: string }
+  attemptsDirectory: string
+  saveAttempt: SaveAttempt
+  awsBinary?: string
+}) {
+  await terminateMicrovm(
+    attempt.vmId,
+    (action, ...args) => aws(awsBinary, attempt.settings, action, ...args),
+    await attemptRecorder(attemptsDirectory, attempt, saveAttempt),
+  )
+}
+
 export async function launchRemoteCheckout({
   settings,
   project,
   branch,
   openCode,
   attemptsDirectory,
+  saveAttempt,
   sendCredential,
   network = { fetch, connect },
   awsBinary = "aws",
@@ -179,6 +273,7 @@ export async function launchRemoteCheckout({
   branch: string
   openCode: { baseUrl: string; headers: Readonly<Record<string, string>> }
   attemptsDirectory: string
+  saveAttempt?: SaveAttempt
   sendCredential: (request: {
     url: string
     headers: Record<string, string>
@@ -253,13 +348,13 @@ export async function launchRemoteCheckout({
     )
 
   signal?.throwIfAborted()
-  await mkdir(attemptsDirectory, { recursive: true, mode: 0o700 })
-  const record = (data: Fields) =>
-    appendFile(
-      join(attemptsDirectory, `${name}.jsonl`),
-      `${JSON.stringify({ observedAt: new Date().toISOString(), ...data })}\n`,
-      { mode: 0o600 },
-    )
+  const attempt = { id: name, settings }
+  const recorder = await attemptRecorder(
+    attemptsDirectory,
+    attempt,
+    saveAttempt,
+  )
+  const { record, observe } = recorder
   await record({
     event: "launch-requested",
     clientToken: name,
@@ -268,20 +363,8 @@ export async function launchRemoteCheckout({
     version,
   })
 
-  const observe = async (vm: Fields) => {
-    const state =
-      typeof vm.state === "string" && states.has(vm.state)
-        ? vm.state
-        : undefined
-    await record({
-      id,
-      state,
-      startedAt: awsTimestamp(vm.startedAt),
-      terminatedAt: awsTimestamp(vm.terminatedAt),
-    })
-    if (!state) throw new Error("AWS did not return a known MicroVM state.")
-    return state
-  }
+  // Save before launching, so a MicroVM never exists without a saved attempt.
+  await saveAttempt?.(attempt)
 
   const get = () => call("get-microvm", "--microvm-identifier", id ?? "")
   let termination: Promise<void> | undefined
@@ -289,20 +372,7 @@ export async function launchRemoteCheckout({
     local?.close()
     remote?.close()
     if (!id) return Promise.resolve()
-    termination ??= (async () => {
-      await call("terminate-microvm", "--microvm-identifier", id ?? "")
-      await record({ id, event: "termination-requested" })
-      await waitFor("MicroVM termination", Date.now() + 30_000, async () =>
-        (await observe(await get())) === "TERMINATED" ? true : undefined,
-      )
-    })().catch(async () => {
-      await record({ id, event: "termination-unconfirmed" }).catch(
-        () => undefined,
-      )
-      throw new MicrovmTerminationUnconfirmed(
-        `Could not confirm termination of MicroVM ${id}. Check it in AWS.`,
-      )
-    })
+    termination ??= terminateMicrovm(id, call, recorder)
     return termination
   }
   const waitForStartup = <T>(
@@ -347,13 +417,13 @@ export async function launchRemoteCheckout({
       })
     })
     id = launch.id
-    await observe(launch.vm)
+    await observe(launch.id, launch.vm)
     const running = await waitForStartup(
       "MicroVM launch",
       Date.now() + 60_000,
       async () => {
         const current = await get()
-        const state = await observe(current)
+        const state = await observe(launch.id, current)
         if (state === "PENDING") return
         if (state !== "RUNNING")
           throw new Error(`MicroVM launch stopped in state ${state}.`)
@@ -544,9 +614,14 @@ export function makeRemoteCheckoutScope() {
     }
   }
   return {
-    launch(input: Omit<Parameters<typeof launchRemoteCheckout>[0], "signal">) {
+    launch(input: Parameters<typeof launchRemoteCheckout>[0]) {
       stop.signal.throwIfAborted()
-      const attempt = launchRemoteCheckout({ ...input, signal: stop.signal })
+      const attempt = launchRemoteCheckout({
+        ...input,
+        signal: input.signal
+          ? AbortSignal.any([stop.signal, input.signal])
+          : stop.signal,
+      })
       attempts.add(attempt)
       return attempt.then(
         (checkout) => ({ ...checkout, dispose: () => release(attempt) }),

@@ -216,6 +216,12 @@ export class CiRepairNotAvailableError extends Schema.TaggedError<CiRepairNotAva
   },
 ) {}
 
+/** Implement Remotely was requested without its prerequisites. */
+export class RemoteExecutionUnavailableError extends Schema.TaggedError<RemoteExecutionUnavailableError>()(
+  "RemoteExecutionUnavailableError",
+  { message: Schema.String },
+) {}
+
 /** Start CI Repair was requested while the Repository CI Gate is not Closed. */
 export class CiRepairGateNotClosedError extends Schema.TaggedError<CiRepairGateNotClosedError>()(
   "CiRepairGateNotClosedError",

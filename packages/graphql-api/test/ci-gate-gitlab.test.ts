@@ -314,6 +314,7 @@ describe("GitLab Repository CI Gate", () => {
       implementWith: unused,
       updateWorkItemExecutionProfile: unused,
       implementLocally: unused,
+      implementRemotely: unused,
       implementAllWithAutoMerge: unused,
       queue: unused,
       recoverOrphanedStepRuns: Effect.succeed(0),

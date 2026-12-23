@@ -338,6 +338,8 @@ export const workItem = snakeCase.table(
     confirmedMergePrNumber: integer(),
     /** Active Agent Backend captured at Work Item creation (provenance). */
     agentBackend: text().notNull().default("opencode"),
+    /** Implement Remotely: the checkout lives on a MicroVM. Never changes. */
+    remote: integer({ mode: "boolean" }).notNull().default(false),
     /**
      * Whether this Work Item has an Explicit Work Item Execution Profile.
      * Existing and ordinary Work Items stay 0 (settings-resolved models).
@@ -578,6 +580,36 @@ export const stepRun = snakeCase.table(
       .where(sql`${t.status} IN ('queued', 'running')`),
     index("step_run_work_item_id_queued_at_idx").on(t.workItemId, t.queuedAt),
   ],
+)
+
+/**
+ * One MicroVM launch for a remote Work Item, with the latest AWS observation.
+ * See xplain: type remote checkout attempt "rfa"
+ */
+export const remoteCheckoutAttempt = snakeCase.table(
+  "remote_checkout_attempt",
+  {
+    /** Also the AWS client token and the OpenCode Machine name. */
+    id: text().primaryKey(),
+    workItemId: text()
+      .notNull()
+      .references(() => workItem.id, { onDelete: "cascade" }),
+    /** JSON remote execution settings used for this launch. */
+    settings: text().notNull(),
+    /** Null until AWS confirms an identity. */
+    vmId: text(),
+    /** Last MicroVM state AWS reported. */
+    state: text(),
+    startedAt: integer({ mode: "number" }),
+    terminatedAt: integer({ mode: "number" }),
+    createdAt: integer({ mode: "number" })
+      .notNull()
+      .$defaultFn(() => Date.now()),
+    updatedAt: integer({ mode: "number" })
+      .notNull()
+      .$defaultFn(() => Date.now()),
+  },
+  (t) => [index("remote_checkout_attempt_work_item_id_idx").on(t.workItemId)],
 )
 
 /**

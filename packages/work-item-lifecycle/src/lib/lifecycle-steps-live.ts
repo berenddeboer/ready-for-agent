@@ -32,13 +32,14 @@ import { commit } from "./commit.js"
 import { createPr } from "./create-pr.js"
 import { createWorktree } from "./create-worktree.js"
 import { decidePrMerge } from "./decide-pr-merge.js"
+import { LifecycleStepFailedError } from "./errors.js"
 import { implement } from "./implement.js"
 import {
   implementFingerprint,
   unchangedSinceImplementReply,
 } from "./implement-recovery.js"
 import { installDependencies } from "./install-dependencies.js"
-import { LifecycleSteps } from "./lifecycle-steps.js"
+import { type LifecycleStepContext, LifecycleSteps } from "./lifecycle-steps.js"
 import { markPrReadyForReview } from "./mark-pr-ready-for-review.js"
 import { mergePr } from "./merge-pr.js"
 import {
@@ -46,6 +47,13 @@ import {
   watchPrStatusChecks,
 } from "./pr-status-checks.js"
 import { preCommit } from "./pre-commit.js"
+import {
+  RemoteCheckout,
+  createRemoteCheckout,
+  removeRemoteCheckout,
+  requireRemoteCheckout,
+  terminateRemoteCheckout,
+} from "./remote-checkout.js"
 import { localCleanup, removeWorktree } from "./remove-worktree.js"
 import { resolvePrMergeConflict } from "./resolve-pr-merge-conflict.js"
 import { review } from "./review.js"
@@ -78,6 +86,7 @@ export const LifecycleStepsLive = Layer.effect(
     const db = yield* DbService
     const keymaxxer = yield* KeymaxxerService
     const checkout = yield* CheckoutExecution
+    const remoteCheckout = yield* RemoteCheckout
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
@@ -160,6 +169,7 @@ export const LifecycleStepsLive = Layer.effect(
       Layer.succeed(DbService, db),
       Layer.succeed(KeymaxxerService, keymaxxer),
       Layer.succeed(CheckoutExecution, checkout),
+      Layer.succeed(RemoteCheckout, remoteCheckout),
       Layer.succeed(SharedCapacityGate, gate),
       Layer.succeed(FileSystem.FileSystem, fs),
       Layer.succeed(Path.Path, path),
@@ -176,34 +186,65 @@ export const LifecycleStepsLive = Layer.effect(
     const withServices = <A, E>(effect: Effect.Effect<A, E, StepServices>) =>
       effect.pipe(Effect.provide(services))
 
+    /**
+     * Fail closed: the step below works in a host checkout, so a remote Work
+     * Item must stop here until the step can run in its MicroVM.
+     */
+    const localOnly = <A, E>(
+      context: LifecycleStepContext,
+      effect: Effect.Effect<A, E, StepServices>,
+    ) =>
+      context.remote
+        ? Effect.fail(
+            new LifecycleStepFailedError({
+              message:
+                "This Lifecycle Step cannot run on a MicroVM yet. The remote checkout is ready, and nothing ran on the Harness machine.",
+            }),
+          )
+        : withServices(effect)
+
     return LifecycleSteps.of({
-      createWorktree: (context) => withServices(createWorktree(context)),
+      requireRemoteCheckout: (repositoryId) =>
+        withServices(requireRemoteCheckout(repositoryId)),
+      createWorktree: (context) =>
+        context.remote
+          ? withServices(createRemoteCheckout(context))
+          : withServices(createWorktree(context)),
       validateSpec: (context, input) =>
         withServices(validateSpec(context, input)),
       installDependencies: (context) =>
-        withServices(installDependencies(context)),
-      implement: (context) => withServices(implement(context)),
+        // The remote bootstrap task has already prepared dependencies.
+        context.remote
+          ? Effect.void
+          : withServices(installDependencies(context)),
+      implement: (context) => localOnly(context, implement(context)),
       implementFingerprint: (cwd) => withServices(implementFingerprint(cwd)),
       unchangedSinceImplementReply: (cwd, completedAt) =>
         withServices(unchangedSinceImplementReply(cwd, completedAt)),
-      assessChanges: (context) => withServices(assessChanges(context)),
-      preCommit: (context) => withServices(preCommit(context)),
-      review: (context) => withServices(review(context)),
-      commit: (context) => withServices(commit(context)),
-      createPr: (context) => withServices(createPr(context)),
+      assessChanges: (context) => localOnly(context, assessChanges(context)),
+      preCommit: (context) => localOnly(context, preCommit(context)),
+      review: (context) => localOnly(context, review(context)),
+      commit: (context) => localOnly(context, commit(context)),
+      createPr: (context) => localOnly(context, createPr(context)),
       watchPrStatusChecks: (context) =>
-        withServices(watchPrStatusChecks(context)),
+        localOnly(context, watchPrStatusChecks(context)),
       resolvePrMergeConflict: (context) =>
-        withServices(resolvePrMergeConflict(context)),
+        localOnly(context, resolvePrMergeConflict(context)),
       investigatePrStatusChecks: (context) =>
-        withServices(investigatePrStatusChecks(context)),
+        localOnly(context, investigatePrStatusChecks(context)),
       markPrReadyForReview: (context) =>
-        withServices(markPrReadyForReview(context)),
-      decidePrMerge: (context) => withServices(decidePrMerge(context)),
-      mergePr: (context) => withServices(mergePr(context)),
-      closeIssue: (context) => withServices(closeIssue(context)),
-      localCleanup: (context) => withServices(localCleanup(context)),
-      removeWorktree: (context) => withServices(removeWorktree(context)),
+        localOnly(context, markPrReadyForReview(context)),
+      decidePrMerge: (context) => localOnly(context, decidePrMerge(context)),
+      mergePr: (context) => localOnly(context, mergePr(context)),
+      closeIssue: (context) => localOnly(context, closeIssue(context)),
+      localCleanup: (context) =>
+        context.remote
+          ? withServices(terminateRemoteCheckout(context))
+          : withServices(localCleanup(context)),
+      removeWorktree: (context) =>
+        context.remote
+          ? withServices(removeRemoteCheckout(context))
+          : withServices(removeWorktree(context)),
     })
   }),
 )

@@ -207,6 +207,11 @@ export const toGraphQLError = (error: unknown): GraphQLError => {
         `Work Item ${error.workItemId} is already ${error.state}`,
         "WORK_ITEM_TERMINAL",
       )
+    case "RemoteExecutionUnavailableError":
+      return gql(
+        error.message ?? "Remote execution is not available",
+        "REMOTE_EXECUTION_UNAVAILABLE",
+      )
     case "CiRepairNotAvailableError":
       return gql(
         error.message ??
