@@ -1,4 +1,6 @@
-@ui-history
+# Most scenarios start with no Repositories, so idle workers can pick them
+# up individually without repeating an expensive database seed.
+@ui-history @mode:parallel
 Feature: Route Harness Settings through browser history
   Explicit Harness Settings opens use `/settings` so Back closes the dialog,
   Forward reopens it, and Save / Cancel / Escape stay synchronized with the

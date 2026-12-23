@@ -299,15 +299,19 @@ const cleanup = () => {
   rmSync(stateFile, { force: true })
 }
 
-const stopChild = () =>
+const stopChild = (signal: NodeJS.Signals = "SIGTERM") =>
   new Promise<void>((done) => {
     const current = child
-    if (current === null || current.exitCode !== null) {
+    if (
+      current === null ||
+      current.exitCode !== null ||
+      current.signalCode !== null
+    ) {
       done()
       return
     }
     current.once("exit", () => done())
-    current.kill("SIGTERM")
+    current.kill(signal)
   })
 
 /** Apply a scenario's seed SQL against the stopped Harness database. */
@@ -332,7 +336,7 @@ const applySeedSql = () => {
 
 const pollRestartRequests = () => {
   const restartPath = controlFile(CONTROL_FILES.restart)
-  setInterval(() => {
+  return setInterval(() => {
     if (restarting || stopping || !existsSync(restartPath)) {
       return
     }
@@ -340,6 +344,7 @@ const pollRestartRequests = () => {
     unlinkSync(restartPath)
     void stopChild()
       .then(() => {
+        if (stopping) return
         applySeedSql()
         startChild()
       })
@@ -356,11 +361,13 @@ const pollRestartRequests = () => {
 
 const shutdown = (signal: NodeJS.Signals) => {
   stopping = true
-  child?.kill(signal)
-  cleanup()
+  // Otherwise the restart poll keeps the supervisor alive until Playwright
+  // escalates to SIGKILL, even after the Harness has exited.
+  clearInterval(restartPoll)
+  void stopChild(signal).then(cleanup)
 }
 process.once("SIGINT", () => shutdown("SIGINT"))
 process.once("SIGTERM", () => shutdown("SIGTERM"))
 
 startChild()
-pollRestartRequests()
+const restartPoll = pollRestartRequests()

@@ -40,8 +40,7 @@
         "{workspaceRoot}/packages/opencode/CLI-CONTRACT.md",
         "{workspaceRoot}/packages/opencode/test/v2-cli-contract.spec.ts",
         "{workspaceRoot}/apps/ready-for-agent/src/interactive-resume-v2-contract.test.ts",
-        "{workspaceRoot}/apps/ready-for-agent/src/interactive-resume.ts",
-        "{workspaceRoot}/docs/e2e-fixture.md"
+        "{workspaceRoot}/apps/ready-for-agent/src/interactive-resume.ts"
       ],
       "cache": true
     }
