@@ -8,8 +8,8 @@
 import { useQuery } from "@tanstack/react-query"
 import { useEffect, useId, useRef, useState } from "react"
 import { Banner } from "./banner.js"
+import { ConnectOpenCodeButton } from "./connect-open-code-button.js"
 import { createHarnessGraphqlClient } from "./harness-graphql.js"
-import { OpenCodeSessionActions } from "./open-in-opencode-link.js"
 import { sessionOpenAction } from "./session-open-action.js"
 import { cx, ui } from "./ui.js"
 
@@ -160,6 +160,7 @@ export function SessionUsageDialog({
     agentTurnTailSupported: currentSession?.agentTurnTailSupported,
   })
   const showOpenInOpenCode = openAction.kind === "open-in-opencode"
+  const viewSessionUrl = claudeUrl ?? (showOpenInOpenCode ? sessionUrl : null)
   // Remote Control replaces the tail when this Claude session can be opened.
   const showTailAction = openAction.kind === "tail" && !claudeUrl
   const tail = useQuery({
@@ -331,18 +332,25 @@ export function SessionUsageDialog({
             </tbody>
           </table>
         )}
-        {showOpenInOpenCode ? (
+        {open && showOpenInOpenCode && sessionUrl && workItemId !== null ? (
           <details className="text-sm">
             <summary className="cursor-pointer font-semibold">
               Need help signing in?
             </summary>
-            <p className="mt-2">
+            <p className="my-2">
               In this browser profile, one sign-in works across repositories
               that use the same OpenCode server. If you need to sign in, your
               sign-in has expired, or the server password has changed, choose{" "}
               <strong>Connect to OpenCode</strong>, sign in, then return here
-              and choose <strong>Open in OpenCode</strong>.
+              and choose <strong>View session</strong>.
             </p>
+            <ConnectOpenCodeButton
+              sessionUrl={sessionUrl}
+              workItemId={workItemId}
+              onUnavailable={(message) => {
+                setLaunchError(message.length > 0 ? message : null)
+              }}
+            />
           </details>
         ) : null}
         {launchError !== null ? (
@@ -367,29 +375,18 @@ export function SessionUsageDialog({
         className={cx(
           ui.dialogFooter,
           ui.dialogFooterCompact,
-          showOpenInOpenCode && "flex-wrap",
-          (showTailAction || showOpenInOpenCode || claudeUrl) &&
-            "justify-between",
+          showTailAction && "justify-between",
         )}
       >
-        {claudeUrl && (
+        {viewSessionUrl ? (
           <a
-            href={claudeUrl}
+            href={viewSessionUrl}
             target="_blank"
             rel="noopener noreferrer"
             className={ui.plateMini}
           >
-            Open in Claude
+            View session
           </a>
-        )}
-        {showOpenInOpenCode && sessionUrl && workItemId !== null ? (
-          <OpenCodeSessionActions
-            sessionUrl={sessionUrl}
-            workItemId={workItemId}
-            onUnavailable={(message) => {
-              setLaunchError(message.length > 0 ? message : null)
-            }}
-          />
         ) : showTailAction ? (
           <button
             type="button"

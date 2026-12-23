@@ -119,21 +119,19 @@ describe("Session Telemetry route (issues #841 / #843 / #906 / #1144)", () => {
     expect(dialog).toContain("Could not load Session usage")
     expect(dialog).toContain("ui.dialogTable")
     expect(dialog).toContain("Show tail")
-    expect(dialog).toContain("OpenCodeSessionActions")
+    expect(dialog).toContain("ConnectOpenCodeButton")
     expect(dialog).toContain("openCodeSessionUrl")
     expect(dialog).toContain("agentTurnTailSupported")
     expect(dialog).toContain('openAction.kind === "tail"')
-    expect(readHarnessSource("../src/open-in-opencode-link.tsx")).toContain(
-      "Open in OpenCode",
-    )
+    expect(dialog).toContain("View session")
     expect(readHarnessSource("../src/kanban-board.tsx")).not.toContain(
-      "OpenCodeSessionActions",
+      "ConnectOpenCodeButton",
     )
     expect(
       readHarnessSource("../src/completed-work-item-row.tsx"),
-    ).not.toContain("OpenCodeSessionActions")
+    ).not.toContain("ConnectOpenCodeButton")
     expect(readHarnessSource("../src/home-page-content.tsx")).not.toContain(
-      "OpenCodeSessionActions",
+      "ConnectOpenCodeButton",
     )
     expect(dialog).toContain("No recent activity on this Session")
     expect(dialog).toContain("Child Sessions are not shown")

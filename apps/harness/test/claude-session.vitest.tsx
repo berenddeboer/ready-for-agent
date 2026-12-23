@@ -69,9 +69,7 @@ test("Claude replaces the tail with its live session and restores it on disconne
     )
     connected = true
     await vi.advanceTimersByTimeAsync(5000)
-    await vi.waitFor(() =>
-      expect(actions()).toEqual(["Open in Claude", "Close"]),
-    )
+    await vi.waitFor(() => expect(actions()).toEqual(["View session", "Close"]))
     expect(node.textContent).not.toContain("No recent activity")
     expect(link()?.href).toBe(url)
     expect(link()?.target).toBe("_blank")

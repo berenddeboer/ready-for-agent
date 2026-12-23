@@ -1,5 +1,5 @@
 /**
- * Fresh-browser proof that Open in OpenCode lands on the requested Session.
+ * Fresh-browser proof that View session in OpenCode lands on the requested Session.
  *
  * Isolated OpenCode servers only (`serve`, private XDG dirs). The production
  * Harness is a child process with its own database. Nothing here writes the
@@ -394,8 +394,8 @@ exit 0
       await page.goto(`${harnessUrl}/`)
       await page.waitForLoadState("domcontentloaded")
       const homeText = await page.locator("body").textContent()
-      if (homeText?.includes("Open in OpenCode")) {
-        throw new Error("main page still shows Open in OpenCode")
+      if (homeText?.includes("View session")) {
+        throw new Error("main page shows View session outside the dialog")
       }
       let pairRequests = 0
       page.on("request", (request) => {
@@ -403,8 +403,10 @@ exit 0
       })
       await page.goto(`${harnessUrl}/session/${workItemId}/telemetry`)
       const usage = page.getByRole("dialog")
-      const link = usage.getByRole("link", { name: "Open in OpenCode" })
-      const connectButton = usage.getByRole("button", {
+      const link = usage.getByRole("link", { name: "View session" })
+      const close = usage.getByRole("button", { name: "Close" })
+      const footer = link.locator("..")
+      const connectButton = usage.locator("details").getByRole("button", {
         name: "Connect to OpenCode",
       })
       const help = usage.getByText("Need help signing in?", { exact: true })
@@ -412,29 +414,36 @@ exit 0
         /In this browser profile, one sign-in works across repositories/,
       )
       await expect(link).toBeVisible()
-      await expect(connectButton).toBeVisible()
-      expect(await link.evaluate((el) => el.clientWidth)).toBeGreaterThan(
-        await connectButton.evaluate((el) => el.clientWidth),
-      )
+      await expect(footer).toHaveCSS("justify-content", /^(flex-|flow-)?end$/)
+      await expect(footer).toHaveCSS("flex-wrap", "nowrap")
+      await expect(footer.locator(":scope > *")).toHaveText([
+        "View session",
+        "Close",
+      ])
+      await expect(connectButton).toBeHidden()
       await expect(usage).not.toContainText("First time using this server")
       await expect(help).toBeVisible()
       await expect(guidance).toBeHidden()
-      await connectButton.focus()
+      await close.focus()
       await page.keyboard.press("Shift+Tab")
       await expect(link).toBeFocused()
       await page.keyboard.press("Shift+Tab")
       await expect(help).toBeFocused()
       await page.keyboard.press("Enter")
       await expect(guidance).toBeVisible()
+      await expect(connectButton).toBeVisible()
       await expect(guidance).toContainText("same OpenCode server")
       await expect(guidance).toContainText(
-        "Connect to OpenCode, sign in, then return here and choose Open in OpenCode",
+        "Connect to OpenCode, sign in, then return here and choose View session",
       )
       await page.keyboard.press("Space")
       await expect(guidance).toBeHidden()
+      await expect(connectButton).toBeHidden()
       expect(pairRequests).toBe(0)
 
       const connect = async () => {
+        await expect(connectButton).toBeHidden()
+        await help.click()
         const ready = signedIn(context, target.baseUrl)
         const opened = context.waitForEvent("page")
         await connectButton.click()
@@ -478,7 +487,7 @@ exit 0
       await page.evaluate(() =>
         history.pushState(history.state, "", location.href),
       )
-      await usage.getByRole("button", { name: "Close" }).click()
+      await close.click()
       await page.waitForURL(`${harnessUrl}/`)
       const db = new Database(dbPath)
       db.query("UPDATE work_item SET session_id = ? WHERE id = ?").run(
@@ -489,6 +498,7 @@ exit 0
       // Back reopens the same Work Item without clearing the query cache.
       await page.goBack()
       await open(secondId, "second fixture", 1)
+      await expect(connectButton).toBeHidden()
 
       // One sign-in also covers a different repository on the same server.
       await page.goto(`${harnessUrl}/session/${otherWorkItemId}/telemetry`)
@@ -499,7 +509,6 @@ exit 0
       await connect()
       await open(otherRepoSession, "other repository", 2)
 
-      await expect(guidance).toBeHidden()
       await page.route("**/graphql", (route) =>
         route.request().postData()?.includes("openOpenCodeSession")
           ? route.abort()
@@ -509,7 +518,7 @@ exit 0
       const failure = usage.getByRole("alert")
       await expect(failure).toBeVisible()
       await expect(failure).toContainText("try Connect to OpenCode again")
-      await expect(guidance).toBeHidden()
+      await expect(guidance).toBeVisible()
     } finally {
       await browser.close()
     }
