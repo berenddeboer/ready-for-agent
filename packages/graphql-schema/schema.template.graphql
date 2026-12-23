@@ -992,12 +992,6 @@ type RepositoryCiGate {
   canStartCiRepair: Boolean!
 }
 
-type PullRequestCountObservation {
-  count: Int
-  refreshing: Boolean!
-  refreshAfterMs: Int
-}
-
 type Repository {
   id: ID!
   forge: String!
@@ -1072,18 +1066,6 @@ type Repository {
   observed or when unsupported. Reading this field never contacts the Forge.
   """
   savedPullRequestCount: Int
-  """
-  GitHub-authoritative count of currently open, non-draft pull requests for
-  this Repository. Includes PRs with no Work Item. Merged, closed-unmerged,
-  and draft PRs are excluded. Does not apply Issue relevance filters.
-  """
-  pullRequestCount: Int!
-  """
-  Last successful open non-draft count. GitHub refreshes in the background.
-  Set github to true for GitHub or false for other Forges. Excluded Forges
-  return null without performing a live lookup.
-  """
-  pullRequestCountObservation(github: Boolean): PullRequestCountObservation
   """
   Persisted CI Gate Definitions for this Repository. Empty disables the
   Repository CI Gate. Unavailable saved entries keep last-known display metadata.

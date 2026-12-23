@@ -63,32 +63,13 @@ import {
   type GitHubOperationOrigin,
 } from "./github-operation-coordinator.js"
 
-/**
- * Only live API callers reuse a successful count. Repository refresh always
- * gets its own lookup with a deadline.
- */
-const OPEN_PULL_REQUEST_COUNT_FRESHNESS_MS = 5_000
-
-interface CountLookup {
-  readonly fiber: Fiber.Fiber<number, GitHubServiceError>
-  readonly start: CountLookupStart
-  waiters: number
-}
-
-interface CountLookupStart {
-  started: boolean
-}
-
-const openPullRequestCountCacheKey = (repository: GitHubRepository): string =>
+/** Cache namespace for one Repository's Keymaxxer credential path. */
+const authenticatedUserCacheKey = (repository: GitHubRepository): string =>
   [
     repository.forge.toLowerCase(),
     repository.forgeHost.toLowerCase(),
     repository.projectPath.toLowerCase(),
   ].join("\0")
-
-/** Cache namespace for one Repository's Keymaxxer credential path. */
-const authenticatedUserCacheKey = (repository: GitHubRepository): string =>
-  openPullRequestCountCacheKey(repository)
 
 /** GitHub-only helper wire format (no GitLab counterpart). */
 const SerializedAutomatedReviewEvidenceObservation = Schema.Union([
@@ -241,12 +222,6 @@ const decodeJson =
 
 export const keymaxxerGitHubLayer = (options: {
   readonly workspaceRoot: string
-  /**
-   * Override the successful-count freshness window (tests and experiments).
-   * Defaults to {@link OPEN_PULL_REQUEST_COUNT_FRESHNESS_MS}.
-   * Expiry is driven by the Effect `Clock` (use `TestClock` in tests).
-   */
-  readonly openPullRequestCountFreshnessMs?: number
 }): Layer.Layer<
   GitHubService,
   never,
@@ -263,9 +238,6 @@ export const keymaxxerGitHubLayer = (options: {
       const recovery = yield* GitHubCredentialRecovery
       const db = yield* DbService
       const layerScope = yield* Effect.scope
-      const countFreshnessMs =
-        options.openPullRequestCountFreshnessMs ??
-        OPEN_PULL_REQUEST_COUNT_FRESHNESS_MS
       const ensureToken = Effect.fn("KeymaxxerGitHub.ensureToken")(
         (repository: GitHubRepository) =>
           keymaxxer.findSecret({
@@ -297,7 +269,6 @@ export const keymaxxerGitHubLayer = (options: {
       let observeCredential = (
         _repository: GitHubRepository,
         _tokenName: string | null,
-        _lookupKey?: string,
       ): Effect.Effect<void> => Effect.void
 
       /**
@@ -312,7 +283,6 @@ export const keymaxxerGitHubLayer = (options: {
         readonly describe: string
         readonly args?: readonly string[]
         readonly origin?: GitHubOperationOrigin
-        readonly countLookupKey?: string
         readonly refreshDeadlineMs?: number
         readonly decode: (
           stdout: string,
@@ -322,15 +292,6 @@ export const keymaxxerGitHubLayer = (options: {
           .execute({
             origin: input.origin ?? "lifecycle",
             operation: Effect.gen(function* () {
-              const lookupKey = input.countLookupKey
-              const start =
-                lookupKey === undefined
-                  ? undefined
-                  : countLookupStarts.get(lookupKey)
-              if (lookupKey !== undefined) {
-                if (start) start.started = true
-                countLookupStarts.delete(lookupKey)
-              }
               const tokenName = yield* ensureToken(input.repository).pipe(
                 Effect.mapError(() =>
                   input.operation === "rerun-failed-jobs"
@@ -341,7 +302,7 @@ export const keymaxxerGitHubLayer = (options: {
                     : requestError(input.repository, input.describe),
                 ),
               )
-              yield* observeCredential(input.repository, tokenName, lookupKey)
+              yield* observeCredential(input.repository, tokenName)
               if (tokenName === null) {
                 if (
                   input.operation === "read-ci-repair-run" ||
@@ -354,8 +315,6 @@ export const keymaxxerGitHubLayer = (options: {
                 }
                 return yield* requestError(input.repository, input.describe)
               }
-              // A late 401 belongs to the credential used for this operation.
-              const credentialKey = lookupKey ?? countKey(input.repository)
               const invocation = yield* prepareForgeHelper(input)
               if (invocation === null)
                 return yield* requestError(input.repository, input.describe)
@@ -380,11 +339,6 @@ export const keymaxxerGitHubLayer = (options: {
                 )
               }
               if (result.exitCode === GITHUB_HELPER_AUTHENTICATION_EXIT_CODE) {
-                // A cached count cannot prove recovery after this failure.
-                yield* Cache.invalidate(
-                  openPullRequestCountCache,
-                  credentialKey,
-                )
                 // The login probe uses this helper too; a repeat failure for
                 // its pending account is coalesced into the same recovery loop.
                 yield* recovery.reportFailure({
@@ -472,8 +426,7 @@ export const keymaxxerGitHubLayer = (options: {
                 Effect.fail(requestError(input.repository, input.describe)),
               ),
               recordGitHubAuthentication(db, input.repository.projectPath),
-              // Allow the refresh deadline to stop a private lookup inside
-              // the permit. Shared live API requests retain their own lifetime.
+              // Allow the refresh deadline to stop a lookup inside the permit.
               input.refreshDeadlineMs !== undefined
                 ? Effect.interruptible
                 : identity,
@@ -486,154 +439,6 @@ export const keymaxxerGitHubLayer = (options: {
                 : Effect.void,
             ),
           )
-
-      // Rotation starts a new cache key. An old request can finish without
-      // writing into the new credential's cache or delaying invalidation.
-      const credentials = new Map<
-        string,
-        { name: string | null | undefined; generation: number }
-      >()
-      const resetPullRequestCount = (
-        repository: GitHubRepository,
-        name?: string | null,
-      ) => {
-        const key = openPullRequestCountCacheKey(repository)
-        credentials.set(key, {
-          name,
-          generation: (credentials.get(key)?.generation ?? 0) + 1,
-        })
-      }
-      const pullRequestCountGeneration = (
-        repository: GitHubRepository,
-        name?: string | null,
-      ) => {
-        const key = openPullRequestCountCacheKey(repository)
-        const current = credentials.get(key)
-        if (name !== undefined && current?.name !== name) {
-          // First discovery shares the generation of a pending count.
-          if (current?.name === undefined)
-            credentials.set(key, { name, generation: current?.generation ?? 0 })
-          else resetPullRequestCount(repository, name)
-        }
-        return credentials.get(key)?.generation ?? 0
-      }
-      const countKey = (repository: GitHubRepository) =>
-        `${openPullRequestCountCacheKey(repository)}\0${pullRequestCountGeneration(repository)}`
-
-      const fetchOpenNonDraftPullRequestCount = (
-        repository: GitHubRepository,
-        lookup:
-          | { readonly countLookupKey: string }
-          | { readonly refreshDeadlineMs: number },
-      ): Effect.Effect<number, GitHubServiceError> =>
-        callHelper({
-          operation: "count-open-non-draft-pull-requests",
-          repository,
-          describe: "count open non-draft pull requests",
-          origin: "background",
-          ...lookup,
-          decode: (stdout) =>
-            decodeNonNegativeInt(
-              stdout,
-              repository,
-              "decode open non-draft pull request count",
-            ),
-        })
-
-      /**
-       * Process-wide single-flight + short success cache per Repository.
-       * Concurrent callers share one Keymaxxer helper; failures expire
-       * immediately (TTL zero, not reused) so they cannot surface as a
-       * successful zero. Success TTL is driven by the Effect Clock
-       * (TestClock in tests). Lookup uses the original repository object
-       * (not a lowercased key reconstruction) for secret/helper casing.
-       */
-      const repositoriesByCountCacheKey = new Map<string, GitHubRepository>()
-      const countLookupStarts = new Map<string, CountLookupStart>()
-      const countLookups = new Map<string, CountLookup>()
-      const removeCountLookup = (key: string, lookup: CountLookup): void => {
-        if (countLookups.get(key) !== lookup) return
-        countLookups.delete(key)
-        repositoriesByCountCacheKey.delete(key)
-        if (countLookupStarts.get(key) === lookup.start) {
-          countLookupStarts.delete(key)
-        }
-      }
-      const openPullRequestCountCache = yield* Cache.makeWith(
-        (key: string) => {
-          const repository = repositoriesByCountCacheKey.get(key)
-          if (repository === undefined) {
-            // Should not happen: callers register before Cache.get.
-            const [forge = "", forgeHost = "", projectPath = ""] =
-              key.split("\0")
-            return fetchOpenNonDraftPullRequestCount(
-              { forge, forgeHost, projectPath },
-              { countLookupKey: key },
-            )
-          }
-          return fetchOpenNonDraftPullRequestCount(repository, {
-            countLookupKey: key,
-          })
-        },
-        {
-          capacity: 256,
-          timeToLive: (exit) =>
-            Exit.isSuccess(exit)
-              ? Duration.millis(countFreshnessMs)
-              : Duration.zero,
-        },
-      )
-
-      const countOpenNonDraftPullRequestsCoalesced = Effect.fn(
-        "KeymaxxerGitHub.countOpenNonDraftPullRequests",
-      )(function* (repository: GitHubRepository) {
-        const key = countKey(repository)
-        const cached = yield* Cache.getSuccess(openPullRequestCountCache, key)
-        if (Option.isSome(cached)) return cached.value
-
-        const makeLookup = Effect.fn("KeymaxxerGitHub.makeCountLookup")(
-          function* () {
-            repositoriesByCountCacheKey.set(key, repository)
-            const start: CountLookupStart = { started: false }
-            countLookupStarts.set(key, start)
-            const fiber = yield* Cache.get(openPullRequestCountCache, key).pipe(
-              Effect.forkIn(layerScope),
-            )
-            const lookup: CountLookup = {
-              fiber,
-              start,
-              waiters: 1,
-            }
-            countLookups.set(key, lookup)
-            fiber.addObserver(() => removeCountLookup(key, lookup))
-            return lookup
-          },
-        )
-
-        const acquireLookup = Effect.suspend(() => {
-          const existing = countLookups.get(key)
-          if (existing === undefined) return makeLookup()
-          existing.waiters += 1
-          return Effect.succeed(existing)
-        })
-
-        return yield* Effect.acquireUseRelease(
-          acquireLookup,
-          (lookup) => Fiber.join(lookup.fiber),
-          (lookup, exit) =>
-            Effect.suspend(() => {
-              if (--lookup.waiters !== 0) return Effect.void
-              if (lookup.start.started && Exit.hasInterrupts(exit)) {
-                return Effect.void
-              }
-              removeCountLookup(key, lookup)
-              if (lookup.start.started) return Effect.void
-              return Cache.invalidate(openPullRequestCountCache, key).pipe(
-                Effect.andThen(Fiber.interrupt(lookup.fiber)),
-              )
-            }),
-        )
-      })
 
       const fetchAuthenticatedUserLogin = (
         repository: GitHubRepository,
@@ -691,11 +496,8 @@ export const keymaxxerGitHubLayer = (options: {
         return Cache.invalidate(authenticatedUserCache, key)
       }
 
-      observeCredential = (repository, tokenName, lookupKey) => {
-        const repositoryKey = openPullRequestCountCacheKey(repository)
-        if (lookupKey !== undefined && lookupKey !== countKey(repository))
-          return Effect.void
-        pullRequestCountGeneration(repository, tokenName)
+      observeCredential = (repository, tokenName) => {
+        const repositoryKey = authenticatedUserCacheKey(repository)
         const previousTokenName =
           authenticatedUserCredentialNamesByRepository.get(repositoryKey)
         if (tokenName === null) {
@@ -832,12 +634,23 @@ export const keymaxxerGitHubLayer = (options: {
               ),
           }),
         ),
-        pullRequestCountGeneration,
-        resetPullRequestCount,
-        countOpenNonDraftPullRequests: (repository, options) =>
-          options !== undefined
-            ? fetchOpenNonDraftPullRequestCount(repository, options)
-            : countOpenNonDraftPullRequestsCoalesced(repository),
+        countOpenNonDraftPullRequests: Effect.fn(
+          "KeymaxxerGitHub.countOpenNonDraftPullRequests",
+        )((repository, options) =>
+          callHelper({
+            operation: "count-open-non-draft-pull-requests",
+            repository,
+            describe: "count open non-draft pull requests",
+            origin: "background",
+            ...options,
+            decode: (stdout) =>
+              decodeNonNegativeInt(
+                stdout,
+                repository,
+                "decode open non-draft pull request count",
+              ),
+          }),
+        ),
         getPullRequestCheckStatus: Effect.fn(
           "KeymaxxerGitHub.getPullRequestCheckStatus",
         )((repository, headRefName, pullRequestNumber) =>

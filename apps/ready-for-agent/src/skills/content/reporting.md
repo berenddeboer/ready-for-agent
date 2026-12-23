@@ -46,7 +46,7 @@ Write the payload to a file; shell-escaping GraphQL inline wastes a turn.
 {
   version
   config { selectedAgentBackend maxConcurrentWorkItems providerRecoveryMaxWaitMs unfinishedWorkItemCount }
-  repositories { id projectPath paused mergePolicy issuesReconciledAt }
+  repositories { id projectPath paused mergePolicy issuesReconciledAt savedPullRequestCount }
   kanbanStatus {
     lanes { id label count
       workItems { repository { projectPath }
@@ -63,7 +63,7 @@ Write the payload to a file; shell-escaping GraphQL inline wastes a turn.
 
 `issuesReconciledAt` is how stale the issue projection is. `kanbanStatus.workItems` is a wrapper — Work Item fields live under `.workItem`.
 
-**Do not select `pullRequestCount` in this query.** It counts open non-draft Forge PRs, not merged throughput, and a Forge failure on that field can null the entire response.
+`savedPullRequestCount` is the last open non-draft PR count saved by Repository refresh, not merged throughput. It may be out of date, and null means unknown, not zero.
 
 ## Hidden Work Item
 
