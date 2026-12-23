@@ -190,7 +190,7 @@ export const readImplementInputHistory = (
 // Without transcript recovery, only an acknowledgement from the running
 // turn establishes delivery. Bind the receipt to the session and the exact
 // issue update or CI observation, without storing the prompt.
-const recordInputDelivery = (workItemId: string, receipt: string) =>
+export const recordInputDelivery = (workItemId: string, receipt: string) =>
   Effect.gen(function* () {
     const step = yield* CurrentStepRun
     if (!step) return
