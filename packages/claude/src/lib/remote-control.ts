@@ -8,6 +8,7 @@ import {
   AgentBackendTimeoutError,
   type AgentTurnResult,
   acquireInvocation,
+  attachInvocation,
   invocationCommand,
   resolveInvocationExecutable,
 } from "@ready-for-agent/agent-backend"
@@ -391,7 +392,8 @@ const runTerminal = (
           }),
       },
     })
-    live.retryStop = boundary.stop
+    // A direct launch has nothing to stop until its process exists.
+    if (boundary.membership !== undefined) live.retryStop = boundary.stop
     // Keep accepting SessionEnd during graceful shutdown, but ignore late replies.
     yield* Effect.addFinalizer(() =>
       Effect.sync(() => {
@@ -402,7 +404,7 @@ const runTerminal = (
         live.status = () => null
       }),
     )
-    const launch = invocationCommand(boundary.membership, binary, [
+    const launch = invocationCommand(boundary, binary, [
       ...claudeSessionArgs(turn),
       "--settings",
       registration.settings,
@@ -433,6 +435,8 @@ const runTerminal = (
         ),
     })
     const pid = child.pid
+    live.retryStop = boundary.stop
+    yield* attachInvocation(boundary, pid)
     live.status = () => readClaudeStatus(turn, pid)
     void child.exited.then(() => {
       fail(

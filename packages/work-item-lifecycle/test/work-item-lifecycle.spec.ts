@@ -11770,7 +11770,7 @@ describe("WorkItemLifecycle", () => {
       )
     })
 
-    it.each(["attached", "standalone"] as const)(
+    it.each(["attached", "standalone", "direct"] as const)(
       "keeps the %s Implement worktree across restart until the exact turn is confirmed stopped",
       async (kind) => {
         let implementStarted: Deferred.Deferred<void>
@@ -11786,15 +11786,19 @@ describe("WorkItemLifecycle", () => {
             ? { sessionId: "ses_old", serverKey: "original" }
             : {
                 sessionId: "ses_old",
-                invocation: {
-                  unit: "test-unit.service",
-                  cgroupPath: "/sys/fs/cgroup/test-unit.service",
-                },
+                invocation:
+                  kind === "direct"
+                    ? { unit: "direct-test", pid: 4242, startedAt: "17" }
+                    : {
+                        unit: "test-unit.service",
+                        cgroupPath: "/sys/fs/cgroup/test-unit.service",
+                      },
               }
-        const recoveryHint =
-          "invocation" in target
-            ? target.invocation.unit
-            : "original OpenCode server"
+        const recoveryHint = {
+          attached: "original OpenCode server",
+          standalone: "test-unit.service",
+          direct: "Stop process 4242",
+        }[kind]
         const steps: LifecycleStepsShape = {
           ...successfulSteps,
           implement: (context) =>

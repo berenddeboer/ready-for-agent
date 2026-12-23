@@ -11,10 +11,17 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises"
+import { tmpdir } from "node:os"
 import { delimiter, isAbsolute, join, resolve } from "node:path"
 import { Duration, Effect, Exit, Redacted } from "effect"
 import { PlatformError, systemError } from "effect/PlatformError"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import {
+  isProcessRunning,
+  killProcessTree,
+  processStartedAt,
+} from "./kill-process-tree.js"
+import { type DirectCommand, directCommand } from "./windows-command.js"
 
 const CONTROL_TIMEOUT_MS = 3_000
 const INVOCATION_UNIT = /^rfa-inv-[a-f0-9]{24}-(\d+)-(\d+)-[a-f0-9-]+\.service$/
@@ -153,14 +160,18 @@ const ownershipError = (method: string, cwd: string, cause: unknown) =>
     _tag: "Unknown",
     module: "ChildProcess",
     method,
-    description: `Invocation containment ${method} failed for ${cwd}. Linux cgroup v2 and a working systemd user manager with delegation are required. ${cause instanceof Error ? cause.message : String(cause)}`,
+    description: `Process ownership ${method} failed for ${cwd}. ${cause instanceof Error ? cause.message : String(cause)}`,
     cause,
   })
 
-export interface InvocationReceipt {
-  readonly unit: string
-  readonly cgroupPath: string
-}
+/** Identifies one launch after a Harness restart, by cgroup or by process. */
+export type InvocationReceipt =
+  | { readonly unit: string; readonly cgroupPath: string }
+  | {
+      readonly unit: string
+      readonly pid: number
+      readonly startedAt?: string | undefined
+    }
 
 export interface TrackOwnedInvocation {
   readonly started: (receipt: InvocationReceipt) => Effect.Effect<void, unknown>
@@ -170,7 +181,14 @@ export interface TrackOwnedInvocation {
 const checkRecordedInvocation = (receipt: InvocationReceipt, revoke: boolean) =>
   Effect.tryPromise({
     try: async () => {
-      requireInvocationContainment(process.platform)
+      if ("pid" in receipt) {
+        // The pid may belong to something else by now, so never signal it.
+        if (await isProcessRunning(receipt.pid, receipt.startedAt))
+          throw new Error(
+            `Process ${receipt.pid} from the earlier run is still running. Stop it, then try again.`,
+          )
+        return
+      }
       const { unit, cgroupPath } = receipt
       if (
         !INVOCATION_UNIT.test(unit) ||
@@ -202,14 +220,6 @@ export const stopRecordedInvocation = (receipt: InvocationReceipt) =>
 export const verifyRecordedInvocationStopped = (receipt: InvocationReceipt) =>
   checkRecordedInvocation(receipt, false)
 
-/** No PPID/group fallback: unsupported hosts fail before repository code runs. */
-export const requireInvocationContainment = (platform: NodeJS.Platform) => {
-  if (platform !== "linux")
-    throw new Error(
-      `Durable invocation containment is not implemented on ${platform}; run the Harness on Linux with cgroup v2 and systemd --user`,
-    )
-}
-
 // The anchor is independent of the Harness. Even SIGKILL of the Harness causes
 // systemd to stop this invocation after the identity-checked owner disappears.
 const anchorScript = `while IFS= read -r stat < "/proc/$1/stat"; do
@@ -223,12 +233,125 @@ const anchorScript = `while IFS= read -r stat < "/proc/$1/stat"; do
   /bin/sleep 1
 done`
 
-const acquireBoundary = async (cwd: string, graceMs: number) => {
-  requireInvocationContainment(process.platform)
-  await access("/sys/fs/cgroup/cgroup.controllers")
+interface InvocationBoundary {
+  readonly unit: string
+  readonly cwd: string
+  /** Where a launcher joins the cgroup. Undefined when launching directly. */
+  readonly membership: string | undefined
+  readonly receipt: () => InvocationReceipt | undefined
+  /** Direct launches own the process they started. Cgroups ignore this. */
+  readonly attach: (pid: number) => Promise<void>
+  readonly stop: () => Promise<void>
+}
+
+/** Stop once. Remember a failure so the worktree is not reused before it clears. */
+const makeStop = (
+  canonical: string,
+  unit: string,
+  end: () => Promise<void>,
+): (() => Promise<void>) => {
+  let stopped = false
+  let stopping: Promise<void> | undefined
+  const stop = (): Promise<void> => {
+    if (stopped) return Promise.resolve()
+    if (stopping) return stopping
+    stopping = end()
+      .then(() => {
+        stopped = true
+        active.delete(unit)
+        failed.get(canonical)?.delete(unit)
+      })
+      .catch((error: unknown) => {
+        const failures =
+          failed.get(canonical) ?? new Map<string, () => Promise<void>>()
+        failures.set(unit, stop)
+        failed.set(canonical, failures)
+        throw error
+      })
+      .finally(() => {
+        stopping = undefined
+      })
+    return stopping
+  }
+  return stop
+}
+
+/**
+ * Prove that a harmless command can enter a new cgroup, which needs cgroup v2,
+ * a recent systemd user manager and permission to move between the two.
+ */
+const probeCgroups = async (): Promise<string | undefined> => {
+  if (process.platform !== "linux")
+    return "this operating system has no Linux cgroups"
+  try {
+    const boundary = await acquireCgroup(await realpath(tmpdir()), 100)
+    try {
+      const probe = invocationCommand(boundary, "/bin/sh", ["-c", ":"])
+      await control(probe.command, probe.args)
+    } finally {
+      await boundary.stop()
+    }
+    return undefined
+  } catch (error) {
+    return `this host cannot use Linux cgroups (${error instanceof Error ? error.message : String(error)})`
+  }
+}
+
+let probe: Promise<string | undefined> | undefined
+
+/**
+ * Why this host launches commands directly, or undefined when it uses cgroups.
+ * Decided once, before any real work: a launch never switches strategy.
+ */
+export const directLaunchReason = () => (probe ??= probeCgroups())
+
+/** What to tell the operator at startup, or undefined with full cleanup. */
+export const processCleanupNotice = async (): Promise<string | undefined> => {
+  const reason = await directLaunchReason()
+  return reason === undefined
+    ? undefined
+    : `Local work runs normally on this host. Cleanup of background processes is best-effort: ${reason}. See https://github.com/berenddeboer/ready-for-agent/blob/main/docs/process-ownership.md`
+}
+
+/** Start the command itself, as any terminal would, and clean up best-effort. */
+const acquireDirect = (
+  canonical: string,
+  graceMs: number,
+): InvocationBoundary => {
+  const unit = `direct-${randomUUID()}`
+  let root: { pid: number; startedAt: string | undefined } | undefined
+  return {
+    unit,
+    cwd: canonical,
+    membership: undefined,
+    receipt: () => (root ? { unit, ...root } : undefined),
+    attach: async (pid) => {
+      root = { pid, startedAt: undefined }
+      root.startedAt = await processStartedAt(pid)
+    },
+    stop: makeStop(canonical, unit, async () => {
+      if (root) await killProcessTree(root, graceMs)
+    }),
+  }
+}
+
+const acquireBoundary = async (
+  cwd: string,
+  graceMs: number,
+): Promise<InvocationBoundary> => {
   const canonical = await realpath(cwd)
   for (const retry of failed.get(canonical)?.values() ?? []) await retry()
   if (failed.get(canonical)?.size === 0) failed.delete(canonical)
+  return (await directLaunchReason()) === undefined
+    ? acquireCgroup(canonical, graceMs)
+    : acquireDirect(canonical, graceMs)
+}
+
+const acquireCgroup = async (
+  canonical: string,
+  graceMs: number,
+): Promise<InvocationBoundary> => {
+  await access("/sys/fs/cgroup/cgroup.controllers")
   const prefix = `rfa-inv-${createHash("sha256").update(canonical).digest("hex").slice(0, 24)}-`
   const identity = await ownerIdentity(process.pid)
   if (!identity) throw new Error("Cannot establish Harness process identity")
@@ -254,29 +377,7 @@ const acquireBoundary = async (cwd: string, graceMs: number) => {
   const unit = `${prefix}${process.pid}-${identity}-${randomUUID()}.service`
   active.add(unit)
   let path: string | undefined
-  let stopped = false
-  let stopping: Promise<void> | undefined
-  const stop = (): Promise<void> => {
-    if (stopped) return Promise.resolve()
-    if (stopping) return stopping
-    stopping = stopUnit(unit, graceMs, path)
-      .then(() => {
-        stopped = true
-        active.delete(unit)
-        failed.get(canonical)?.delete(unit)
-      })
-      .catch((error: unknown) => {
-        const failures =
-          failed.get(canonical) ?? new Map<string, () => Promise<void>>()
-        failures.set(unit, stop)
-        failed.set(canonical, failures)
-        throw error
-      })
-      .finally(() => {
-        stopping = undefined
-      })
-    return stopping
-  }
+  const stop = makeStop(canonical, unit, () => stopUnit(unit, graceMs, path))
   try {
     await control("systemd-run", [
       "--user",
@@ -304,11 +405,13 @@ const acquireBoundary = async (cwd: string, graceMs: number) => {
     const payload = join(path, "payload")
     await mkdir(payload)
     await access(join(payload, "cgroup.procs"), constants.W_OK)
+    const receipt = { unit, cgroupPath: path }
     return {
       unit,
-      cgroupPath: path,
       cwd: canonical,
       membership: join(payload, "cgroup.procs"),
+      receipt: () => receipt,
+      attach: async () => {},
       stop,
     }
   } catch (error) {
@@ -340,20 +443,39 @@ export const acquireInvocation = (input: {
       catch: (cause) => ownershipError("launch", input.cwd, cause),
     }),
     (boundary, exit) => releaseInvocation(boundary, exit, input.track),
-  ).pipe(
-    Effect.tap(
-      (boundary) =>
-        input.track?.started(boundary).pipe(
-          Effect.mapError((cause) =>
-            ownershipError("record", boundary.cwd, cause),
-          ),
-          Effect.uninterruptible,
-        ) ?? Effect.void,
-    ),
-  )
+  ).pipe(Effect.tap((boundary) => recordStarted(boundary, input.track)))
+
+/** A cgroup is recorded before launch, a direct process once it has a pid. */
+const recordStarted = (
+  boundary: InvocationBoundary,
+  track: TrackOwnedInvocation | undefined,
+) => {
+  const receipt = boundary.receipt()
+  return receipt === undefined || track === undefined
+    ? Effect.void
+    : track.started(receipt).pipe(
+        Effect.mapError((cause) =>
+          ownershipError("record", boundary.cwd, cause),
+        ),
+        Effect.uninterruptible,
+      )
+}
+
+/** Take ownership of a process started with {@link invocationCommand}. */
+export const attachInvocation = (
+  boundary: InvocationBoundary,
+  pid: number,
+  track?: TrackOwnedInvocation,
+) =>
+  boundary.membership !== undefined
+    ? Effect.void
+    : Effect.tryPromise({
+        try: () => boundary.attach(pid),
+        catch: (cause) => ownershipError("attach", boundary.cwd, cause),
+      }).pipe(Effect.andThen(recordStarted(boundary, track)))
 
 const releaseInvocation = (
-  boundary: Awaited<ReturnType<typeof acquireBoundary>>,
+  boundary: InvocationBoundary,
   exit: Exit.Exit<unknown, unknown>,
   track?: TrackOwnedInvocation,
 ) =>
@@ -362,13 +484,18 @@ const releaseInvocation = (
     catch: (cause) => ownershipError("cleanup", boundary.cwd, cause),
   }).pipe(
     Effect.andThen(
-      track
-        ?.stopped(boundary)
-        .pipe(
-          Effect.mapError((cause) =>
-            ownershipError("record stop", boundary.cwd, cause),
-          ),
-        ) ?? Effect.void,
+      Effect.suspend(() => {
+        const receipt = boundary.receipt()
+        return receipt === undefined || track === undefined
+          ? Effect.void
+          : track
+              .stopped(receipt)
+              .pipe(
+                Effect.mapError((cause) =>
+                  ownershipError("record stop", boundary.cwd, cause),
+                ),
+              )
+      }),
     ),
     Effect.catch((error) =>
       Effect.logError("Invocation cleanup failed; worktree reuse is blocked", {
@@ -383,23 +510,28 @@ const releaseInvocation = (
     ),
   )
 
+/** How to start a command so that the boundary owns it. */
 export const invocationCommand = <
   Arg extends ChildProcess.StandardCommand["args"][number],
 >(
-  membership: string,
+  { membership }: Pick<InvocationBoundary, "membership">,
   command: string,
   args: readonly Arg[],
-) => ({
-  command: "/bin/sh",
-  args: [
-    "-c",
-    'printf "%s\\n" "$$" > "$1" || { printf "%s\\n" "Cannot enter invocation cgroup; run the Harness in a delegated systemd user service or scope." >&2; exit 125; }; shift; exec "$@"',
-    "rfa-launch",
-    membership,
-    command,
-    ...args,
-  ],
-})
+  env?: Readonly<Record<string, unknown>>,
+): DirectCommand<Arg> =>
+  membership === undefined
+    ? directCommand(command, args, env)
+    : {
+        command: "/bin/sh",
+        args: [
+          "-c",
+          'printf "%s\\n" "$$" > "$1" || { printf "%s\\n" "Cannot enter invocation cgroup; run the Harness in a delegated systemd user service or scope." >&2; exit 125; }; shift; exec "$@"',
+          "rfa-launch",
+          membership,
+          command,
+          ...args,
+        ],
+      }
 
 /** Resolve before wrapping so missing CLI commands retain the existing error. */
 const resolveExecutable = async (command: ChildProcess.StandardCommand) => {
@@ -470,7 +602,11 @@ export const resolveInvocationExecutable = (
   command: ChildProcess.StandardCommand,
 ) =>
   Effect.tryPromise({
-    try: () => resolveExecutable(command),
+    // Windows adds extensions such as `.exe`, so let it do its own lookup.
+    try: () =>
+      process.platform === "win32"
+        ? Promise.resolve(command.command)
+        : resolveExecutable(command),
     catch: (cause) =>
       cause instanceof PlatformError
         ? cause
@@ -494,10 +630,25 @@ export const spawnOwned = (
       forceKillAfter: command.options.forceKillAfter,
       ...(track === undefined ? {} : { track }),
     })
-    const wrapped = invocationCommand(boundary.membership, binary, command.args)
+    const launch = yield* Effect.try({
+      try: () =>
+        invocationCommand(
+          boundary,
+          binary,
+          command.args,
+          command.options.extendEnv === false
+            ? command.options.env
+            : { ...process.env, ...command.options.env },
+        ),
+      catch: (cause) => ownershipError("launch", boundary.cwd, cause),
+    })
     const handle = yield* spawner.spawn(
-      ChildProcess.make(wrapped.command, wrapped.args, command.options),
+      ChildProcess.make(launch.command, launch.args, {
+        ...command.options,
+        ...(launch.shell ? { shell: true } : {}),
+      }),
     )
+    yield* attachInvocation(boundary, Number(handle.pid), track)
     yield* Effect.addFinalizer((exit) => releaseInvocation(boundary, exit))
     const stop = Effect.tryPromise({
       try: boundary.stop,

@@ -31,10 +31,10 @@ export const runOwnedWithSecrets = (
       const boundary = yield* acquireInvocation({
         cwd: input.cwd ?? process.cwd(),
       })
-      const launch = invocationCommand(boundary.membership, "bash", [
-        "-c",
-        input.command,
-      ])
+      // The sidecar starts the process, so a direct launch has nothing to own.
+      if (boundary.membership === undefined)
+        return yield* keymaxxer.runWithSecrets(input)
+      const launch = invocationCommand(boundary, "bash", ["-c", input.command])
       const quote = (value: string) => `'${value.replaceAll("'", `'"'"'`)}'`
       return yield* keymaxxer.runWithSecrets({
         ...input,

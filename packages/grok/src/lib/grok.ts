@@ -24,6 +24,7 @@ import {
   type InspectInput,
   type StartTurnInput,
   acquireInvocation,
+  attachInvocation,
   findSpawnNotFoundCode,
   formatAgentCliNotFoundRemediation,
   invocationCommand,
@@ -331,12 +332,13 @@ export const Grok = {
                       forceKillAfter,
                     })
                     const command = invocationCommand(
-                      boundary.membership,
+                      boundary,
                       resolvedBinary,
                       buildAcpContinueArgs({
                         model: input.model,
                         thinkingLevel: input.thinkingLevel,
                       }),
+                      environment,
                     )
                     const connection = yield* acp.connect({
                       command: command.command,
@@ -344,6 +346,11 @@ export const Grok = {
                       cwd: input.cwd,
                       env: environment,
                     })
+                    yield* attachInvocation(boundary, connection.pid)
+                    // Before the connection closes, while its tree is intact.
+                    yield* Effect.addFinalizer(() =>
+                      Effect.promise(() => boundary.stop().catch(() => {})),
+                    )
                     const initialized = yield* connection.initialize().pipe(
                       Effect.timeoutOrElse({
                         duration: startupTimeout,

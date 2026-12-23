@@ -13,6 +13,7 @@ import {
 import {
   type GitRepository,
   branchCheckedOutAt,
+  comparablePath,
   gitExitCode,
   resolveWorktreeRepository,
   runGit,
@@ -52,14 +53,13 @@ const worktreeListContains = (
 ) =>
   runGit(repository, ["worktree", "list", "--porcelain"]).pipe(
     Effect.map((output) => {
-      const normalized = worktreePath.replace(/[/\\]+$/, "")
+      const normalized = comparablePath(worktreePath)
       return output
         .split("\n")
         .some(
           (line) =>
             line.startsWith("worktree ") &&
-            line.slice("worktree ".length).replace(/[/\\]+$/, "") ===
-              normalized,
+            comparablePath(line.slice("worktree ".length)) === normalized,
         )
     }),
   )

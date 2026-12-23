@@ -6,6 +6,7 @@
  * not start the service and does not rewrite the address to the harness origin.
  */
 
+import { directCommand } from "@ready-for-agent/agent-backend"
 import { normalizeOpenCodeServerBase } from "./session-web-url.js"
 
 const STATUS_URL = /^(https?:\/\/\S+)/
@@ -68,7 +69,8 @@ export const readOpenCodeServiceStatus = async (input?: {
 }): Promise<string> => {
   const binary = input?.binary ?? "opencode"
   const timeoutMs = input?.timeoutMs ?? DEFAULT_STATUS_TIMEOUT_MS
-  const proc = Bun.spawn([binary, "service", "status"], {
+  const launch = directCommand(binary, ["service", "status"], input?.env)
+  const proc = Bun.spawn([launch.command, ...launch.args], {
     stdout: "pipe",
     stderr: "pipe",
     stdin: "ignore",
