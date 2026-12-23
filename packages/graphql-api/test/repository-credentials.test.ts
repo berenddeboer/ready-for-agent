@@ -1,4 +1,18 @@
-import { Effect, Layer, ManagedRuntime, Random } from "effect"
+import { Duration, Effect, Layer, ManagedRuntime, Random, Stream } from "effect"
+import { DatabaseTest } from "@ready-for-agent/db/test"
+import {
+  DbService,
+  DbServiceLive,
+  type RepositoryRecord,
+} from "@ready-for-agent/db-service"
+import {
+  makeRepositoryRecord,
+  stubDbServiceLayer,
+} from "@ready-for-agent/db-service/test"
+import {
+  GitLabService,
+  type GitLabServiceShape,
+} from "@ready-for-agent/gitlab-service"
 import {
   KeymaxxerService,
   type KeymaxxerServiceShape,
@@ -18,9 +32,10 @@ import {
 import { stubQueueService } from "@ready-for-agent/queue-service/test"
 import { ISSUE_REFRESH_QUEUE } from "../src/lib/issue-polling.js"
 import {
-  type Repository,
   activatePollingIfCredentialed,
   azureDevOpsTokenSecretName,
+  checkRepositoryCredential,
+  completeTokenSetup,
   githubTokenSecretName,
   gitlabTokenSecretName,
   hasAzureDevOpsAmbientCredential,
@@ -30,34 +45,34 @@ import {
 } from "../src/lib/repository-credentials.js"
 import { describe, expect, test } from "bun:test"
 
-const githubRepo: Repository = {
+const githubRepo = makeRepositoryRecord({
   id: "repo-01J00000000000000000000010",
   forge: "github",
   forgeHost: "github.com",
   projectPath: "acme/widgets",
-}
+})
 
-const gitlabRepo: Repository = {
+const gitlabRepo = makeRepositoryRecord({
   id: "repo-01J00000000000000000000011",
   forge: "gitlab",
   forgeHost: "git.example.com",
   projectPath: "group/widgets",
-}
+})
 
-const azureDevOpsRepo: Repository = {
+const azureDevOpsRepo = makeRepositoryRecord({
   id: "repo-01J00000000000000000000012",
   forge: "azure-devops",
   forgeHost: "dev.azure.com",
   projectPath: "acme/widgets",
-}
+})
 
-const linearTrackedRepo: Repository = {
+const linearTrackedRepo = makeRepositoryRecord({
   id: "repo-01J00000000000000000000013",
   forge: "github",
   forgeHost: "github.com",
   projectPath: "acme/widgets",
   issueTracker: "linear",
-}
+})
 
 describe("repositoryCredential", () => {
   test("suggests a GitHub token secret name and creation URL", () => {
@@ -110,6 +125,11 @@ describe("repositoryCredential", () => {
   })
 })
 
+const gitlabLayer = (ambient = false) =>
+  Layer.succeed(GitLabService, {
+    hasAmbientCredentials: () => Effect.succeed(ambient),
+  } as Partial<GitLabServiceShape> as GitLabServiceShape)
+
 const makeRuntime = (
   keymaxxer: KeymaxxerServiceShape,
   queue: QueueServiceShape,
@@ -118,6 +138,8 @@ const makeRuntime = (
     Layer.mergeAll(
       Layer.succeed(KeymaxxerService, keymaxxer),
       Layer.succeed(QueueService, queue),
+      stubDbServiceLayer({}),
+      gitlabLayer(),
     ),
   )
 
@@ -588,9 +610,10 @@ describe("activatePollingIfCredentialed (Linear)", () => {
             Random.withSeed(1),
           ),
         )
-        expect(findSecretCalls).toEqual([
-          { provider: LINEAR_VAULT_PROVIDER, account: LINEAR_VAULT_ACCOUNT },
-        ])
+        expect(findSecretCalls).toContainEqual({
+          provider: LINEAR_VAULT_PROVIDER,
+          account: LINEAR_VAULT_ACCOUNT,
+        })
         expect(activated).toEqual([linearTrackedRepo.id])
       } finally {
         await runtime.dispose()
@@ -636,4 +659,188 @@ describe("activatePollingIfCredentialed (Linear)", () => {
       }
     })
   })
+})
+
+describe("saved credential details", () => {
+  const answer = {
+    found: (name: string) => Effect.succeed(name),
+    missing: Effect.succeed(null),
+    locked: Effect.fail(keymaxxerError("findSecret", "locked")),
+  }
+
+  const scenario = (
+    forge: "github" | "gitlab" | "azure-devops",
+    options: { readonly enabled?: boolean; readonly ambient?: boolean } = {},
+  ) => {
+    let lookup: ReturnType<KeymaxxerServiceShape["findSecret"]> = Effect.never
+    let changes = 0
+    const scheduled: string[] = []
+    const runtime = ManagedRuntime.make(
+      Layer.mergeAll(
+        Layer.succeed(KeymaxxerService, {
+          ...ambientOnlyKeymaxxer,
+          enabled: options.enabled ?? true,
+          findSecret: () => lookup,
+        }),
+        Layer.succeed(
+          QueueService,
+          stubQueueService({
+            enqueue: () => Effect.succeed("job-1" as never),
+            ensureKeyed: (_queue, key) =>
+              Effect.sync(() => {
+                scheduled.push(key)
+                return { jobId: "job-1" as never, created: true }
+              }),
+          }),
+        ),
+        gitlabLayer(options.ambient),
+        DbServiceLive.pipe(Layer.provideMerge(DatabaseTest)),
+      ),
+    )
+    const saved = async () => {
+      const [repository] = await runtime.runPromise(
+        Effect.flatMap(DbService, (db) => db.listRepositories),
+      )
+      if (!repository) throw new Error("Expected a Repository")
+      return repository
+    }
+    return {
+      runtime,
+      saved,
+      scheduled,
+      changes: () => changes,
+      details: async () => {
+        const { credentialConfigured, credentialSecretName } = await saved()
+        return [credentialConfigured, credentialSecretName]
+      },
+      answerWith: (next: typeof lookup) => {
+        lookup = next
+      },
+      check: async (repository?: RepositoryRecord) =>
+        runtime.runPromise(
+          checkRepositoryCredential(repository ?? (await saved()), {
+            metadataTimeout: Duration.millis(20),
+          }),
+        ),
+      start: async () => {
+        const added = await runtime.runPromise(
+          Effect.flatMap(DbService, (db) =>
+            db.addRepository({
+              forge,
+              forgeHost: `${forge}.example`,
+              projectPath: "acme/widgets",
+              localPath: "/repos/widgets",
+              isBare: true,
+            }),
+          ),
+        )
+        runtime.runFork(
+          Effect.flatMap(DbService, (db) =>
+            db.repositoryChanges.pipe(
+              Stream.runForEach(() =>
+                Effect.sync(() => {
+                  changes += 1
+                }),
+              ),
+            ),
+          ),
+        )
+        await Bun.sleep(5)
+        return added
+      },
+    }
+  }
+
+  test.each(["github", "gitlab", "azure-devops"] as const)(
+    "%s: outages keep the last details and a confirmed miss replaces them",
+    async (forge) => {
+      const previous = process.env.AZURE_DEVOPS_EXT_PAT
+      delete process.env.AZURE_DEVOPS_EXT_PAT
+      const it = scenario(forge)
+      try {
+        await it.start()
+        expect(await it.details()).toEqual([null, null])
+
+        // Held open, then locked: still unchecked, and still polled.
+        expect(await it.check()).toBe(true)
+        it.answerWith(answer.locked)
+        expect(await it.check()).toBe(true)
+        expect(await it.details()).toEqual([null, null])
+        expect(it.changes()).toBe(0)
+
+        it.answerWith(answer.found("MY_TOKEN"))
+        expect(await it.check()).toBe(true)
+        expect(await it.check()).toBe(true)
+        await Bun.sleep(5)
+        expect(await it.details()).toEqual([true, "MY_TOKEN"])
+        expect(it.changes()).toBe(1)
+
+        it.answerWith(answer.locked)
+        expect(await it.check()).toBe(true)
+        expect(await it.details()).toEqual([true, "MY_TOKEN"])
+
+        it.answerWith(answer.missing)
+        expect(await it.check()).toBe(false)
+        await Bun.sleep(5)
+        expect(await it.details()).toEqual([false, null])
+        expect(it.changes()).toBe(2)
+      } finally {
+        await it.runtime.dispose()
+        if (previous !== undefined) process.env.AZURE_DEVOPS_EXT_PAT = previous
+      }
+    },
+  )
+
+  test.each([
+    { forge: "github", enabled: false, ambient: false, configured: true },
+    { forge: "gitlab", enabled: false, ambient: true, configured: true },
+    { forge: "gitlab", enabled: false, ambient: false, configured: false },
+    { forge: "gitlab", enabled: true, ambient: true, configured: true },
+  ] as const)(
+    "saves ambient credentials without a secret name: %o",
+    async ({ forge, configured, ...options }) => {
+      const it = scenario(forge, options)
+      try {
+        await it.start()
+        it.answerWith(answer.missing)
+        expect(await it.check()).toBe(configured)
+        expect(await it.details()).toEqual([configured, null])
+      } finally {
+        await it.runtime.dispose()
+      }
+    },
+  )
+
+  test("a check that started before token setup cannot overwrite it", async () => {
+    const it = scenario("github")
+    try {
+      const beforeSetup = await it.start()
+      const credential = await it.runtime.runPromise(
+        completeTokenSetup(beforeSetup, "NEW_TOKEN"),
+      )
+      expect(credential.configured).toBe(true)
+      expect(await it.details()).toEqual([true, "NEW_TOKEN"])
+      it.answerWith(answer.missing)
+      await it.check(beforeSetup)
+      expect(await it.details()).toEqual([true, "NEW_TOKEN"])
+    } finally {
+      await it.runtime.dispose()
+    }
+  })
+
+  test.each(["github", "gitlab", "azure-devops"] as const)(
+    "%s: a Repository added while Keymaxxer is locked is polled so it gets checked",
+    async (forge) => {
+      const it = scenario(forge)
+      try {
+        const added = await it.start()
+        it.answerWith(answer.locked)
+        await it.runtime.runPromise(activatePollingIfCredentialed(added))
+        expect(it.scheduled).toEqual([added.id])
+        expect(await it.details()).toEqual([null, null])
+      } finally {
+        await it.runtime.dispose()
+      }
+    },
+  )
 })

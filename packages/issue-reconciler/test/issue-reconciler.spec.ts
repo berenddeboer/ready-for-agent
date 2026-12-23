@@ -275,7 +275,6 @@ const defaultGitLabShape = {
   verifyProject: (repository) => Effect.succeed(repository),
   getAuthenticatedUserLogin: () => Effect.succeed("operator"),
   listReadyIssues: () => Effect.succeed([]),
-  hasCredentials: () => Effect.succeed(true),
   hasAmbientCredentials: () => Effect.succeed(true),
   getOpenPullRequestNumber: () => Effect.succeed(1),
   findOpenPullRequestNumber: () => Effect.succeed(null),
@@ -315,7 +314,6 @@ const defaultAzureDevOpsShape = {
   listCiGateCatalog: () => Effect.succeed([]),
   observeCiGate: () =>
     Effect.succeed({ defaultBranch: "refs/heads/main", observations: [] }),
-  hasCredentials: () => Effect.succeed(true),
   hasAmbientCredentials: () => Effect.succeed(true),
   getOpenPullRequestNumber: () => Effect.succeed(1),
   findOpenPullRequestNumber: () => Effect.succeed(null),

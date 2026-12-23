@@ -19,8 +19,7 @@ import type {
 
 /**
  * Hand-written fake for the Azure DevOps service surface: the REST-backed
- * methods plus the two local credential checks (`hasCredentials`/
- * `hasAmbientCredentials`). Mirrors
+ * methods plus the local `hasAmbientCredentials` check. Mirrors
  * `gitlab-service-test.ts`'s in-memory `Map`-keyed `Layer.succeed` pattern:
  * no HTTP mocking library. Every other method (only
  * `countOpenNonDraftPullRequests` remains) fails with
@@ -39,7 +38,6 @@ export interface AzureDevOpsServiceTestFixture {
    */
   readonly issues?: readonly AzureDevOpsReadyLabeledIssue[]
   readonly operatorLogin?: string
-  readonly hasCredentials?: boolean
   /** Open pull request number keyed by exact source branch. */
   readonly openPullRequestByBranch?: Readonly<Record<string, number>>
   readonly pullRequestCheckStatus?: PullRequestCheckStatus
@@ -102,18 +100,8 @@ export const makeAzureDevOpsServiceTest = (
       failOr(repository, (state) =>
         Effect.succeed(state.fixture.operatorLogin ?? "operator"),
       ),
-    hasCredentials: (repository) => {
-      const state = stateFor(repository)
-      return Effect.succeed(
-        state !== undefined && (state.fixture.hasCredentials ?? true),
-      )
-    },
-    hasAmbientCredentials: (repository) => {
-      const state = stateFor(repository)
-      return Effect.succeed(
-        state !== undefined && (state.fixture.hasCredentials ?? true),
-      )
-    },
+    hasAmbientCredentials: (repository) =>
+      Effect.succeed(stateFor(repository) !== undefined),
     listReadyIssues: (repository) =>
       failOr(repository, (state) =>
         Effect.succeed(

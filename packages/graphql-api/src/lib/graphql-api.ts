@@ -10,6 +10,7 @@ import {
   Duration,
   Effect,
   Exit,
+  Fiber,
   type ManagedRuntime,
   Result,
   Schema,
@@ -123,10 +124,9 @@ import {
   RepositoryCredentialError,
   activatePollingIfCredentialed,
   azureDevOpsTokenSecretName,
+  completeTokenSetup,
   githubTokenSecretName,
-  gitlabHasAmbientCredentialsBounded,
   gitlabTokenSecretName,
-  hasAzureDevOpsAmbientCredential,
   hasLinearAmbientCredential,
   linearCredential,
   repositoryCredential,
@@ -773,7 +773,7 @@ export const createGraphqlApi = <R>(
     readonly opencodeCwd?: string
     readonly commandExists?: (command: string) => boolean
     /**
-     * Bound for GraphQL Keymaxxer metadata waits (repositoryCredentials, etc.).
+     * Bound for GraphQL Keymaxxer metadata waits (adding Repositories, etc.).
      * Defaults to {@link DEFAULT_KEYMAXXER_METADATA_TIMEOUT}.
      */
     readonly keymaxxerMetadataTimeout?: Duration.Duration
@@ -905,6 +905,26 @@ export const createGraphqlApi = <R>(
         return result.success
       })
 
+  // Belongs to the runtime, not the request: closing the page while Keymaxxer
+  // waits must not leave the Repository unchecked with no poll to check it.
+  const checkCredentialAndPoll = (repository: RepositoryRecord) =>
+    Effect.suspend(() =>
+      Fiber.join(
+        runtime.runFork(
+          activatePollingIfCredentialed(repository, {
+            metadataTimeout: keymaxxerMetadataTimeout,
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning(
+                "Automatic Repository polling was not activated",
+                { repositoryId: repository.id, cause },
+              ),
+            ),
+          ),
+        ),
+      ),
+    )
+
   const listModels = Effect.fn("graphql-api.models")(function* () {
     const active = yield* ActiveAgentBackend
     const db = yield* DbService
@@ -993,173 +1013,12 @@ export const createGraphqlApi = <R>(
               Effect.gen(function* () {
                 const db = yield* DbService
                 const repositories = yield* db.listRepositories
-                const keymaxxer = yield* KeymaxxerService
-                const ambientAuthentication = keymaxxer.enabled === false
-                const githubRepositories = repositories.filter(
-                  ({ forge }) => forge === "github",
-                )
-                const gitlabRepositories = repositories.filter(
-                  ({ forge }) => forge === "gitlab",
-                )
-                const azureDevOpsRepositories = repositories.filter(
-                  ({ forge }) => forge === "azure-devops",
-                )
-                const githubTokenNames = ambientAuthentication
-                  ? githubRepositories.map(() => null)
-                  : githubRepositories.length === 0
-                    ? []
-                    : yield* withKeymaxxerMetadataTimeout(
-                        keymaxxer.findSecrets(
-                          githubRepositories.map((repository) => ({
-                            provider: "github",
-                            account: repository.projectPath,
-                          })),
-                        ),
-                        keymaxxerMetadataTimeout,
-                        "findSecrets",
-                      )
-                // GitLab vault batch: on timeout/error, treat every repo as a
-                // vault miss and fall through to ambient hasCredentials so
-                // ambient-only GitLab stays usable when the vault is locked.
-                const gitlabTokenNames = ambientAuthentication
-                  ? gitlabRepositories.map(() => null)
-                  : gitlabRepositories.length === 0
-                    ? []
-                    : yield* withKeymaxxerMetadataTimeout(
-                        keymaxxer.findSecrets(
-                          gitlabRepositories.map((repository) => ({
-                            provider: "gitlab",
-                            account: gitlabVaultAccount(repository),
-                          })),
-                        ),
-                        keymaxxerMetadataTimeout,
-                        "findSecrets",
-                      ).pipe(
-                        Effect.catchTag("KeymaxxerError", () =>
-                          Effect.succeed(
-                            gitlabRepositories.map(() => null as string | null),
-                          ),
-                        ),
-                      )
-                // Azure DevOps vault batch: on timeout/error, treat every repo
-                // as a vault miss and fall through to ambient PAT so
-                // ambient-only Azure stays usable when the vault is locked.
-                const azureDevOpsTokenNames = ambientAuthentication
-                  ? azureDevOpsRepositories.map(() => null)
-                  : azureDevOpsRepositories.length === 0
-                    ? []
-                    : yield* withKeymaxxerMetadataTimeout(
-                        keymaxxer.findSecrets(
-                          azureDevOpsRepositories.map((repository) => ({
-                            provider: "azure-devops",
-                            account: azureDevOpsVaultAccount(repository),
-                          })),
-                        ),
-                        keymaxxerMetadataTimeout,
-                        "findSecrets",
-                      ).pipe(
-                        Effect.catchTag("KeymaxxerError", () =>
-                          Effect.succeed(
-                            azureDevOpsRepositories.map(
-                              () => null as string | null,
-                            ),
-                          ),
-                        ),
-                      )
-                // Keyed by Repository id (not positional index): repositories
-                // may include Forges other than github/gitlab (e.g. Azure
-                // DevOps), so a shared running counter over the unfiltered
-                // list would misalign with these batches once such a
-                // Repository sits between two github/gitlab ones.
-                const githubTokenNameById = new Map(
-                  githubRepositories.map((repository, index) => [
-                    repository.id,
-                    githubTokenNames[index] ?? null,
-                  ]),
-                )
-                const gitlabTokenNameById = new Map(
-                  gitlabRepositories.map((repository, index) => [
-                    repository.id,
-                    gitlabTokenNames[index] ?? null,
-                  ]),
-                )
-                const azureDevOpsTokenNameById = new Map(
-                  azureDevOpsRepositories.map((repository, index) => [
-                    repository.id,
-                    azureDevOpsTokenNames[index] ?? null,
-                  ]),
-                )
-                return yield* Effect.forEach(
-                  repositories,
-                  (repository) => {
-                    if (repository.forge === "gitlab") {
-                      const vaultTokenName =
-                        gitlabTokenNameById.get(repository.id) ?? null
-                      if (vaultTokenName !== null) {
-                        return Effect.succeed(
-                          repositoryCredential(
-                            repository,
-                            vaultTokenName,
-                            true,
-                          ),
-                        )
-                      }
-                      // Ambient-only: vault already probed (batch miss or
-                      // timeout) — do not re-enter findSecret or re-apply the
-                      // full metadata timeout (avoids stacking waits).
-                      return gitlabHasAmbientCredentialsBounded(
-                        repository,
-                      ).pipe(
-                        Effect.map((configured) =>
-                          repositoryCredential(repository, null, configured),
-                        ),
-                      )
-                    }
-                    if (repository.forge === "github") {
-                      const tokenName =
-                        githubTokenNameById.get(repository.id) ?? null
-                      return Effect.succeed(
-                        repositoryCredential(
-                          repository,
-                          tokenName,
-                          ambientAuthentication || tokenName !== null,
-                        ),
-                      )
-                    }
-                    if (repository.forge === "azure-devops") {
-                      const vaultTokenName =
-                        azureDevOpsTokenNameById.get(repository.id) ?? null
-                      if (vaultTokenName !== null) {
-                        return Effect.succeed(
-                          repositoryCredential(
-                            repository,
-                            vaultTokenName,
-                            true,
-                          ),
-                        )
-                      }
-                      // Ambient-only: vault already probed (batch miss or
-                      // timeout) — do not re-enter findSecret.
-                      return Effect.succeed(
-                        repositoryCredential(
-                          repository,
-                          null,
-                          hasAzureDevOpsAmbientCredential(),
-                        ),
-                      )
-                    }
-                    // Unrecognized/legacy forge: report unconfigured unless
-                    // Keymaxxer is disabled entirely, rather than borrowing
-                    // another Repository's github/gitlab/azure probe result.
-                    return Effect.succeed(
-                      repositoryCredential(
-                        repository,
-                        null,
-                        ambientAuthentication,
-                      ),
-                    )
-                  },
-                  { concurrency: "unbounded" },
+                return repositories.map((repository) =>
+                  repositoryCredential(
+                    repository,
+                    repository.credentialSecretName,
+                    repository.credentialConfigured,
+                  ),
                 )
               }).pipe(Effect.withSpan("graphql-api.repositoryCredentials")),
               context,
@@ -2774,11 +2633,7 @@ export const createGraphqlApi = <R>(
                   updated.issueTracker !== repository.issueTracker
                 ) {
                   yield* suspendRepositoryPolling(updated.id).pipe(
-                    Effect.andThen(
-                      activatePollingIfCredentialed(updated, {
-                        metadataTimeout: keymaxxerMetadataTimeout,
-                      }),
-                    ),
+                    Effect.andThen(checkCredentialAndPoll(updated)),
                     Effect.catchCause((cause) =>
                       Effect.logWarning(
                         "Repository polling was not updated after settings save",
@@ -2830,19 +2685,7 @@ export const createGraphqlApi = <R>(
                   forgeHost: resolved.forgeHost,
                   projectPath: resolved.projectPath,
                 })
-                yield* activatePollingIfCredentialed(added, {
-                  metadataTimeout: keymaxxerMetadataTimeout,
-                }).pipe(
-                  Effect.catch((error) =>
-                    Effect.logWarning(
-                      "Automatic Repository polling was not activated",
-                      {
-                        repositoryId: added.id,
-                        error,
-                      },
-                    ),
-                  ),
-                )
+                yield* checkCredentialAndPoll(added)
                 return added
               }).pipe(Effect.withSpan("graphql-api.addRepository")),
               context,
@@ -2873,19 +2716,7 @@ export const createGraphqlApi = <R>(
                   localPath: inspected.localPath,
                   isBare: inspected.isBare,
                 })
-                yield* activatePollingIfCredentialed(added, {
-                  metadataTimeout: keymaxxerMetadataTimeout,
-                }).pipe(
-                  Effect.catch((error) =>
-                    Effect.logWarning(
-                      "Automatic Repository polling was not activated",
-                      {
-                        repositoryId: added.id,
-                        error,
-                      },
-                    ),
-                  ),
-                )
+                yield* checkCredentialAndPoll(added)
                 return added
               }).pipe(Effect.withSpan("graphql-api.addLocalRepository")),
               context,
@@ -3004,18 +2835,7 @@ export const createGraphqlApi = <R>(
                         })
                       }
                     }
-                    yield* activateRepositoryPolling(repository.id).pipe(
-                      Effect.catch((error) =>
-                        Effect.logWarning(
-                          "Automatic Repository polling was not activated",
-                          {
-                            repositoryId: repository.id,
-                            error,
-                          },
-                        ),
-                      ),
-                    )
-                    return repositoryCredential(repository, tokenName)
+                    return yield* completeTokenSetup(repository, tokenName)
                   }),
                 )
                 .pipe(Effect.withSpan("graphql-api.addRepositoryGitHubToken")),
@@ -3103,18 +2923,7 @@ export const createGraphqlApi = <R>(
                         })
                       }
                     }
-                    yield* activateRepositoryPolling(repository.id).pipe(
-                      Effect.catch((error) =>
-                        Effect.logWarning(
-                          "Automatic Repository polling was not activated",
-                          {
-                            repositoryId: repository.id,
-                            error,
-                          },
-                        ),
-                      ),
-                    )
-                    return repositoryCredential(repository, tokenName)
+                    return yield* completeTokenSetup(repository, tokenName)
                   }),
                 )
                 .pipe(Effect.withSpan("graphql-api.addRepositoryGitLabToken")),
@@ -3203,18 +3012,7 @@ export const createGraphqlApi = <R>(
                         })
                       }
                     }
-                    yield* activateRepositoryPolling(repository.id).pipe(
-                      Effect.catch((error) =>
-                        Effect.logWarning(
-                          "Automatic Repository polling was not activated",
-                          {
-                            repositoryId: repository.id,
-                            error,
-                          },
-                        ),
-                      ),
-                    )
-                    return repositoryCredential(repository, tokenName)
+                    return yield* completeTokenSetup(repository, tokenName)
                   }),
                 )
                 .pipe(

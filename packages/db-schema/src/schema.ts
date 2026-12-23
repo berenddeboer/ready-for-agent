@@ -97,6 +97,10 @@ export const repository = snakeCase.table(
     pullRequestCountObservedAt: integer(),
     pullRequestCountAttemptedAt: integer(),
     pullRequestCountAttemptId: text(),
+    /** Last observed credential details, for display only. Null until checked. */
+    credentialConfigured: integer({ mode: "boolean" }),
+    /** Keymaxxer secret name, never the token. Null for ambient credentials. */
+    credentialSecretName: text(),
     createdAt: integer({ mode: "number" })
       .notNull()
       .$defaultFn(() => Date.now()),

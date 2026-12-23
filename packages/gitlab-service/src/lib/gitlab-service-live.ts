@@ -1127,7 +1127,6 @@ export const makeGitLabService = (options: {
         )
       },
     ),
-    hasCredentials: () => Effect.succeed(options.token !== undefined),
     hasAmbientCredentials: () => Effect.succeed(options.token !== undefined),
     getOpenPullRequestNumber: Effect.fn(
       "GitLabService.getOpenPullRequestNumber",

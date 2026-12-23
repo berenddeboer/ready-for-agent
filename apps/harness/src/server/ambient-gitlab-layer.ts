@@ -213,15 +213,6 @@ export const ambientGitLabLayer = (options: {
               service.observeCiGate(repository, input),
             ),
         ),
-        hasCredentials: Effect.fn("AmbientGitLab.hasCredentials")(
-          (repository) =>
-            acquireToken(repository.forgeHost).pipe(
-              Effect.as(true),
-              Effect.catchTag("GitLabRequestError", () =>
-                Effect.succeed(false),
-              ),
-            ),
-        ),
         hasAmbientCredentials: Effect.fn("AmbientGitLab.hasAmbientCredentials")(
           (repository) =>
             acquireToken(repository.forgeHost).pipe(

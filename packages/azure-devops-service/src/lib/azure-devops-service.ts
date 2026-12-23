@@ -38,8 +38,8 @@ export type AzureDevOpsServiceError =
  * and Repository CI Gate catalog/observation. Azure Boards does not honor
  * `Closes #N` as a PR association, so Create PR must write an ArtifactLink.
  * 18 methods perform live Azure DevOps REST requests (and have matching
- * Keymaxxer helper operations), `hasCredentials`/`hasAmbientCredentials`
- * are local credential checks, and only `countOpenNonDraftPullRequests`
+ * Keymaxxer helper operations), `hasAmbientCredentials` is a
+ * local credential check, and only `countOpenNonDraftPullRequests`
  * still fails with `AzureDevOpsNotImplementedError` (see method-level docs).
  */
 export interface AzureDevOpsServiceShape
@@ -97,16 +97,7 @@ export interface AzureDevOpsServiceShape
     input: ObserveCiGateInput,
   ) => Effect.Effect<CiGateObservation, AzureDevOpsServiceError>
   /**
-   * Whether credentials resolve for this Repository: a per-Repository vault
-   * secret and/or the ambient `AZURE_DEVOPS_EXT_PAT` (layer-dependent).
-   * Implemented.
-   */
-  readonly hasCredentials: (
-    repository: AzureDevOpsRepository,
-  ) => Effect.Effect<boolean, AzureDevOpsRequestError>
-  /**
    * Whether ambient credentials resolve, ignoring Keymaxxer vault.
-   * Ambient-only layers implement this the same as hasCredentials.
    * Implemented.
    */
   readonly hasAmbientCredentials: (

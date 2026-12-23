@@ -4,6 +4,11 @@ import {
   azureDevOpsVaultAccount,
 } from "@ready-for-agent/azure-devops-service"
 import {
+  DbService,
+  type RepositoryCredentialDetails,
+  type RepositoryRecord,
+} from "@ready-for-agent/db-service"
+import {
   GitLabService,
   gitlabVaultAccount,
 } from "@ready-for-agent/gitlab-service"
@@ -169,7 +174,7 @@ const linearHasCredential = (
 export const repositoryCredential = (
   repository: Repository,
   existingToken: string | null,
-  configured = existingToken !== null,
+  configured: boolean | null = existingToken !== null,
 ) => ({
   repositoryId: repository.id,
   configured,
@@ -206,33 +211,9 @@ export const withKeymaxxerMetadataTimeout = <A, E, R>(
   )
 
 /**
- * Probe ambient GitLab credentials (no vault re-entry) with an optional wait bound.
- *
- * After GraphQL already paid for vault metadata (miss or timeout), ambient-only
- * Repositories must not re-enter Keymaxxer findSecret.
- */
-export const gitlabHasAmbientCredentialsBounded = (
-  repository: Repository,
-  metadataTimeout?: Duration.Duration,
-) =>
-  Effect.gen(function* () {
-    const gitlab = yield* GitLabService
-    const check = gitlab.hasAmbientCredentials(repository)
-    if (metadataTimeout === undefined) {
-      return yield* check
-    }
-    return yield* check.pipe(
-      Effect.timeout(metadataTimeout),
-      Effect.catchTag("TimeoutError", () => Effect.succeed(false)),
-    )
-  })
-
-/**
  * Whether the ambient `AZURE_DEVOPS_EXT_PAT` env var resolves. Azure DevOps
  * has no `az`-CLI shellout convention in this codebase (PAT-only auth,
- * unlike GitLab's `glab`), so — unlike `gitlabHasAmbientCredentialsBounded`,
- * which asks `GitLabService` — this is a direct env var check with no
- * service round-trip to bound.
+ * unlike GitLab's `glab`), so this is a direct env var check.
  */
 export const hasAzureDevOpsAmbientCredential = (): boolean => {
   const value = process.env[AZURE_DEVOPS_PAT_ENV_VAR]
@@ -267,120 +248,130 @@ const probeVaultSecret = (
   )
 }
 
-/**
- * GitHub credential for Issue Polling: a vault secret, or ambient `gh` when
- * Keymaxxer is unavailable. A clean vault miss is not credentialed.
- */
-export const githubRepositoryHasCredential = (
-  keymaxxer: KeymaxxerServiceShape,
-  projectPath: string,
-  metadataTimeout?: Duration.Duration,
-): Effect.Effect<boolean> =>
-  probeVaultSecret(
-    keymaxxer,
-    { provider: "github", account: projectPath },
-    metadataTimeout,
-  ).pipe(Effect.map((probe) => probe.kind !== "miss"))
+const vaultSecretInput = (repository: Repository) => {
+  switch (repository.forge) {
+    case "gitlab":
+      return { provider: "gitlab", account: gitlabVaultAccount(repository) }
+    case "azure-devops":
+      return {
+        provider: "azure-devops",
+        account: azureDevOpsVaultAccount(repository),
+      }
+    default:
+      return { provider: "github", account: repository.projectPath }
+  }
+}
 
-/** Activate durable Issue Polling only when this repository has forge credentials. */
+/** Null when Keymaxxer cannot answer, which is not a confirmed miss. */
+const observeCredential = Effect.fn("graphql-api.observeCredential")(function* (
+  repository: Repository,
+  metadataTimeout: Duration.Duration | undefined,
+) {
+  const keymaxxer = yield* KeymaxxerService
+  if (keymaxxer.enabled !== false) {
+    const probe = yield* probeVaultSecret(
+      keymaxxer,
+      vaultSecretInput(repository),
+      metadataTimeout,
+    )
+    if (probe.kind === "unavailable") return null
+    if (probe.kind === "secret") {
+      return {
+        configured: true,
+        secretName: probe.name,
+      } satisfies RepositoryCredentialDetails
+    }
+  }
+  let configured: boolean
+  switch (repository.forge) {
+    case "gitlab":
+      configured = yield* (yield* GitLabService).hasAmbientCredentials(
+        repository,
+      )
+      break
+    case "azure-devops":
+      configured = hasAzureDevOpsAmbientCredential()
+      break
+    // GitHub uses ambient `gh` only when Keymaxxer is disabled. A clean vault
+    // miss is not credentialed.
+    default:
+      configured = keymaxxer.enabled === false
+  }
+  return { configured, secretName: null } satisfies RepositoryCredentialDetails
+})
+
+/**
+ * Check whether Issue Polling has a Forge credential for this Repository, and
+ * save the details Repos displays. When Keymaxxer cannot answer, the saved
+ * details stay and the Repository counts as credentialed, so an outage does
+ * not end polling and the next poll checks again.
+ */
+export const checkRepositoryCredential = Effect.fn(
+  "graphql-api.checkRepositoryCredential",
+)(function* (
+  repository: RepositoryRecord,
+  options?: { readonly metadataTimeout?: Duration.Duration },
+) {
+  const details = yield* observeCredential(repository, options?.metadataTimeout)
+  if (details === null) return true
+  const db = yield* DbService
+  yield* db
+    .saveRepositoryCredential(repository, details, { ifUnchanged: true })
+    .pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("Could not save Repository credential details", {
+          repositoryId: repository.id,
+          error,
+        }),
+      ),
+    )
+  return details.configured
+})
+
+/** Activate durable Issue Polling only when this repository has credentials. */
 export const activatePollingIfCredentialed = Effect.fn(
   "graphql-api.activatePollingIfCredentialed",
 )(function* (
-  repository: Repository,
+  repository: RepositoryRecord,
   options?: { readonly metadataTimeout?: Duration.Duration },
 ) {
   const keymaxxer = yield* KeymaxxerService
-  if (repository.issueTracker === "linear") {
-    if (yield* linearHasCredential(keymaxxer, options?.metadataTimeout)) {
-      yield* activateRepositoryPolling(repository.id)
-    }
-    return
-  }
-  if (keymaxxer.enabled === false) {
-    switch (repository.forge) {
-      case "gitlab": {
-        if (
-          yield* gitlabHasAmbientCredentialsBounded(
-            repository,
-            options?.metadataTimeout,
-          )
-        ) {
-          yield* activateRepositoryPolling(repository.id)
-        }
-        return
-      }
-      case "azure-devops": {
-        if (hasAzureDevOpsAmbientCredential()) {
-          yield* activateRepositoryPolling(repository.id)
-        }
-        return
-      }
-      // "github" and any unrecognized/legacy forge value both preserve the
-      // historical GitHub-first fallback (no ambient check today).
-      default: {
-        yield* activateRepositoryPolling(repository.id)
-        return
-      }
-    }
-  }
-
-  switch (repository.forge) {
-    case "gitlab": {
-      // Distinguish clean vault miss from Keymaxxer unavailable so we never
-      // re-enter vault RPC after a timed-out probe — ambient-only path instead.
-      const vaultProbe = yield* probeVaultSecret(
-        keymaxxer,
-        { provider: "gitlab", account: gitlabVaultAccount(repository) },
-        options?.metadataTimeout,
-      )
-      if (vaultProbe.kind === "secret") {
-        yield* activateRepositoryPolling(repository.id)
-        return
-      }
-      // miss or unavailable: ambient only (no second vault findSecret).
-      // Do not re-apply the full GraphQL metadata bound — vault already
-      // consumed that budget; ambient glab/env has its own short path.
-      if (yield* gitlabHasAmbientCredentialsBounded(repository)) {
-        yield* activateRepositoryPolling(repository.id)
-      }
-      return
-    }
-    case "azure-devops": {
-      const vaultProbe = yield* probeVaultSecret(
-        keymaxxer,
-        {
-          provider: "azure-devops",
-          account: azureDevOpsVaultAccount(repository),
-        },
-        options?.metadataTimeout,
-      )
-      if (vaultProbe.kind === "secret") {
-        yield* activateRepositoryPolling(repository.id)
-        return
-      }
-      // miss or unavailable: ambient AZURE_DEVOPS_EXT_PAT only, matching
-      // GitLab's permissive fallback posture rather than GitHub's fail-closed
-      // one (mirrors resolveAgentTurnForgeAuth's Agent Turn auth posture).
-      if (hasAzureDevOpsAmbientCredential()) {
-        yield* activateRepositoryPolling(repository.id)
-      }
-      return
-    }
-    // "github" and any unrecognized/legacy forge value: vault-first when
-    // Keymaxxer can list secrets; a KeymaxxerError is unavailable and falls
-    // back to ambient `gh`, matching GraphQL probeVaultSecret and the
-    // disabled-Keymaxxer path. A clean miss still does not activate.
-    default: {
-      if (
-        yield* githubRepositoryHasCredential(
-          keymaxxer,
-          repository.projectPath,
-          options?.metadataTimeout,
-        )
-      ) {
-        yield* activateRepositoryPolling(repository.id)
-      }
-      return
-    }
+  const [forgeCredentialed, trackerCredentialed] = yield* Effect.all(
+    [
+      checkRepositoryCredential(repository, options),
+      repository.issueTracker === "linear"
+        ? linearHasCredential(keymaxxer, options?.metadataTimeout)
+        : Effect.succeed(null),
+    ],
+    { concurrency: "unbounded" },
+  )
+  if (trackerCredentialed ?? forgeCredentialed) {
+    yield* activateRepositoryPolling(repository.id)
   }
 })
+
+/** Save details from completed token setup, then start Issue Polling. */
+export const completeTokenSetup = Effect.fn("graphql-api.completeTokenSetup")(
+  function* (repository: RepositoryRecord, secretName: string) {
+    const db = yield* DbService
+    yield* db
+      .saveRepositoryCredential(repository, { configured: true, secretName })
+      .pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("Could not save Repository credential details", {
+            repositoryId: repository.id,
+            error,
+          }),
+        ),
+      )
+    yield* activateRepositoryPolling(repository.id).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("Automatic Repository polling was not activated", {
+          repositoryId: repository.id,
+          error,
+        }),
+      ),
+    )
+    return repositoryCredential(repository, secretName)
+  },
+)

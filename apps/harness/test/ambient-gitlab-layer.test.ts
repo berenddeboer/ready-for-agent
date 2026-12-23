@@ -27,7 +27,6 @@ const service = (
   verifyProject: (repository) => Effect.succeed(repository),
   getAuthenticatedUserLogin: () => Effect.succeed("operator"),
   listReadyIssues: () => Effect.succeed([]),
-  hasCredentials: () => Effect.succeed(true),
   hasAmbientCredentials: () => Effect.succeed(true),
   getOpenPullRequestNumber: () => Effect.succeed(1),
   findOpenPullRequestNumber: () => Effect.succeed(null),
@@ -231,14 +230,13 @@ it.effect("public project verification falls back to anonymous access", () =>
             anonymousVerifications += 1
             return Effect.succeed(identity)
           },
-          hasCredentials: () => Effect.succeed(false),
           hasAmbientCredentials: () => Effect.succeed(false),
         }),
     })
 
     yield* Effect.gen(function* () {
       const gitlab = yield* GitLabService
-      expect(yield* gitlab.hasCredentials(repository)).toBe(false)
+      expect(yield* gitlab.hasAmbientCredentials(repository)).toBe(false)
       yield* gitlab.verifyProject(repository)
     }).pipe(Effect.provide(layer.pipe(Layer.provide(processLayer))))
 
@@ -264,27 +262,20 @@ it.effect("glab login for a host is recognized for that host only", () =>
 
     const result = yield* Effect.gen(function* () {
       const gitlab = yield* GitLabService
-      const configured = yield* gitlab.hasCredentials(repository)
-      const wrongSshHost = yield* gitlab.hasCredentials({
+      const configured = yield* gitlab.hasAmbientCredentials(repository)
+      const wrongSshHost = yield* gitlab.hasAmbientCredentials({
         ...repository,
         forgeHost: "git.drupal.org",
       })
-      const arbitrary = yield* gitlab.hasCredentials({
+      const arbitrary = yield* gitlab.hasAmbientCredentials({
         ...repository,
         forgeHost: "not-a-real-host.example",
-      })
-      const ambientConfigured = yield* gitlab.hasAmbientCredentials(repository)
-      const ambientWrong = yield* gitlab.hasAmbientCredentials({
-        ...repository,
-        forgeHost: "git.drupal.org",
       })
       yield* gitlab.listReadyIssues(repository)
       return {
         configured,
         wrongSshHost,
         arbitrary,
-        ambientConfigured,
-        ambientWrong,
       }
     }).pipe(Effect.provide(layer.pipe(Layer.provide(glab.layer))))
 
@@ -292,8 +283,6 @@ it.effect("glab login for a host is recognized for that host only", () =>
       configured: true,
       wrongSshHost: false,
       arbitrary: false,
-      ambientConfigured: true,
-      ambientWrong: false,
     })
     expect(tokens).toEqual(["token-for-drupalcode"])
     expect(
@@ -344,15 +333,15 @@ it.effect("unconfigured hosts do not receive credentials from glab", () =>
       },
     })
 
-    const hasCredentials = yield* Effect.gen(function* () {
+    const hasAmbientCredentials = yield* Effect.gen(function* () {
       const gitlab = yield* GitLabService
-      return yield* gitlab.hasCredentials({
+      return yield* gitlab.hasAmbientCredentials({
         ...repository,
         forgeHost: "not-a-real-host.example",
       })
     }).pipe(Effect.provide(layer.pipe(Layer.provide(glab.layer))))
 
-    expect(hasCredentials).toBe(false)
+    expect(hasAmbientCredentials).toBe(false)
     expect(tokens).toEqual([])
   }),
 )
@@ -376,9 +365,9 @@ it.effect(
 
       yield* Effect.gen(function* () {
         const gitlab = yield* GitLabService
-        expect(yield* gitlab.hasCredentials(repository)).toBe(true)
+        expect(yield* gitlab.hasAmbientCredentials(repository)).toBe(true)
         expect(
-          yield* gitlab.hasCredentials({
+          yield* gitlab.hasAmbientCredentials({
             ...repository,
             forgeHost: "not-a-real-host.example",
           }),

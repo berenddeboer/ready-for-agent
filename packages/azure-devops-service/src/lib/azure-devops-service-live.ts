@@ -1807,7 +1807,6 @@ export const makeAzureDevOpsService = (options: {
       listCiGateCatalog,
     ),
     observeCiGate: Effect.fn("AzureDevOpsService.observeCiGate")(observeCiGate),
-    hasCredentials: () => Effect.succeed(options.token !== undefined),
     hasAmbientCredentials: () => Effect.succeed(options.token !== undefined),
     getOpenPullRequestNumber: Effect.fn(
       "AzureDevOpsService.getOpenPullRequestNumber",

@@ -64,9 +64,9 @@ describe("application runtime disposal", () => {
             Layer.provideMerge(DatabaseLive),
             Layer.provide(configLayer),
           )
-          yield* Effect.gen(function* () {
+          const { id } = yield* Effect.gen(function* () {
             const db = yield* DbService
-            yield* db.addRepository({
+            return yield* db.addRepository({
               forge: "github",
               forgeHost: "github.com",
               projectPath: "acme/widgets",
@@ -104,8 +104,9 @@ describe("application runtime disposal", () => {
                 method: "POST",
                 headers: { "content-type": "application/json" },
                 body: JSON.stringify({
-                  query: `query {
-            repositoryCredentials {
+                  // Token setup is a live Keymaxxer call; page reads are not.
+                  query: `mutation {
+            addRepositoryGitHubToken(repositoryId: "${id}") {
               configured
               repositoryId
             }
@@ -118,7 +119,7 @@ describe("application runtime disposal", () => {
           expect(response.status).toBe(200)
           expect(yield* Effect.promise(() => response.json())).toMatchObject({
             data: {
-              repositoryCredentials: [{ configured: true }],
+              addRepositoryGitHubToken: { configured: true },
             },
           })
           expect(closeCalls).toBe(0)

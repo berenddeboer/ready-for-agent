@@ -120,10 +120,10 @@ describe("Keymaxxer-backed GitLab layer", () => {
           // Ambient path is exercised via real ambient layer with env token.
         }).pipe(Layer.provide(keymaxxerLayer), Layer.provide(platformLayer))
 
-        // Without vault secret, ambient hasCredentials should be true.
+        // Without vault secret, ambient credentials should be true.
         yield* Effect.gen(function* () {
           const gitlab = yield* GitLabService
-          expect(yield* gitlab.hasCredentials(repository)).toBe(true)
+          expect(yield* gitlab.hasAmbientCredentials(repository)).toBe(true)
         }).pipe(Effect.provide(layer))
 
         expect(addCalled).toBe(false)
@@ -237,33 +237,6 @@ describe("Keymaxxer-backed GitLab layer", () => {
       expect(runs[0]!.command).toContain(
         'GITLAB_TOKEN="$GITLAB_TOKEN_PROJECT_OAUTH_CLIENT"',
       )
-    }),
-  )
-
-  it.effect("hasCredentials is true when vault holds the secret", () =>
-    Effect.gen(function* () {
-      const keymaxxerLayer = Layer.succeed(KeymaxxerService, {
-        initialize: Effect.void,
-        findSecret: ({ account }) =>
-          Effect.succeed(
-            account === vaultAccount
-              ? "GITLAB_TOKEN_PROJECT_OAUTH_CLIENT"
-              : null,
-          ),
-        findSecrets: () => Effect.die("not used"),
-        hasSecret: () => Effect.die("not used"),
-        addSecret: () => Effect.die("not used"),
-        runWithSecrets: () => Effect.die("not used"),
-      })
-      const layer = keymaxxerGitLabLayer({ workspaceRoot: "/workspace" }).pipe(
-        Layer.provide(keymaxxerLayer),
-        Layer.provide(platformLayer),
-      )
-
-      yield* Effect.gen(function* () {
-        const gitlab = yield* GitLabService
-        expect(yield* gitlab.hasCredentials(repository)).toBe(true)
-      }).pipe(Effect.provide(layer))
     }),
   )
 
@@ -426,116 +399,6 @@ describe("Keymaxxer-backed GitLab layer", () => {
     }),
   )
 
-  it.effect(
-    "hasCredentials falls through to ambient when vault lookup fails",
-    () =>
-      Effect.gen(function* () {
-        const keymaxxerLayer = Layer.succeed(KeymaxxerService, {
-          initialize: Effect.void,
-          findSecret: () =>
-            Effect.fail(keymaxxerError("findSecret", "sidecar unavailable")),
-          findSecrets: () => Effect.die("not used"),
-          hasSecret: () => Effect.die("not used"),
-          addSecret: () => Effect.die("not used"),
-          runWithSecrets: () => Effect.die("not used"),
-        })
-        const layer = keymaxxerGitLabLayer({
-          workspaceRoot: "/workspace",
-          environment: { GITLAB_TOKEN: "ambient-token" },
-        }).pipe(Layer.provide(keymaxxerLayer), Layer.provide(platformLayer))
-
-        yield* Effect.gen(function* () {
-          const gitlab = yield* GitLabService
-          expect(yield* gitlab.hasCredentials(repository)).toBe(true)
-        }).pipe(Effect.provide(layer))
-      }),
-  )
-
-  // Real wall-clock budget: vault findSecret hangs until Duration elapses.
-  it.live(
-    "hasCredentials reaches ambient when vault findSecret hangs past budget",
-    () =>
-      Effect.gen(function* () {
-        const started = Date.now()
-        const keymaxxerLayer = Layer.succeed(KeymaxxerService, {
-          initialize: Effect.void,
-          findSecret: () => Effect.never,
-          findSecrets: () => Effect.die("not used"),
-          hasSecret: () => Effect.die("not used"),
-          addSecret: () => Effect.die("not used"),
-          runWithSecrets: () => Effect.die("not used"),
-        })
-        const layer = keymaxxerGitLabLayer({
-          workspaceRoot: "/workspace",
-          environment: { GITLAB_TOKEN: "ambient-token" },
-          vaultMetadataBudget: Duration.millis(40),
-        }).pipe(Layer.provide(keymaxxerLayer), Layer.provide(platformLayer))
-
-        yield* Effect.gen(function* () {
-          const gitlab = yield* GitLabService
-          expect(yield* gitlab.hasCredentials(repository)).toBe(true)
-          // Ambient-only probe never re-enters the hung vault path.
-          expect(yield* gitlab.hasAmbientCredentials(repository)).toBe(true)
-        }).pipe(Effect.provide(layer))
-        expect(Date.now() - started).toBeLessThan(2_000)
-      }),
-  )
-
-  it.effect(
-    "hasCredentials fails open when vault is unavailable and ambient is absent",
-    () =>
-      Effect.gen(function* () {
-        // Vault-only repos must keep polling membership during temporary Keymaxxer
-        // outages (job-worker drops schedules on false).
-        let ambientChecked = false
-        const keymaxxerLayer = Layer.succeed(KeymaxxerService, {
-          initialize: Effect.void,
-          findSecret: () =>
-            Effect.fail(keymaxxerError("findSecret", "sidecar unavailable")),
-          findSecrets: () => Effect.die("not used"),
-          hasSecret: () => Effect.die("not used"),
-          addSecret: () => Effect.die("not used"),
-          runWithSecrets: () => Effect.die("not used"),
-        })
-        const layer = keymaxxerGitLabLayer({
-          workspaceRoot: "/workspace",
-          // Force ambient credential probes to be a pure no (no glab/network).
-          makeService: () => ({
-            verifyProject: (repository) => Effect.succeed(repository),
-            getAuthenticatedUserLogin: () => Effect.succeed("operator"),
-            listReadyIssues: () => Effect.succeed([]),
-            hasCredentials: () =>
-              Effect.sync(() => {
-                ambientChecked = true
-                return false
-              }),
-            hasAmbientCredentials: () =>
-              Effect.sync(() => {
-                ambientChecked = true
-                return false
-              }),
-            ...gitlabLifecycleStub,
-          }),
-          makeAnonymousService: () => ({
-            verifyProject: (repository) => Effect.succeed(repository),
-            getAuthenticatedUserLogin: () => Effect.succeed("anonymous"),
-            listReadyIssues: () => Effect.succeed([]),
-            hasCredentials: () => Effect.succeed(false),
-            hasAmbientCredentials: () => Effect.succeed(false),
-            ...gitlabLifecycleStub,
-          }),
-        }).pipe(Layer.provide(keymaxxerLayer), Layer.provide(platformLayer))
-
-        yield* Effect.gen(function* () {
-          const gitlab = yield* GitLabService
-          // Probe failure is not a clean miss: treat as still credentialed and
-          // do not consult ambient for membership (fail open).
-          expect(yield* gitlab.hasCredentials(repository)).toBe(true)
-        }).pipe(Effect.provide(layer))
-        expect(ambientChecked).toBe(false)
-      }),
-  )
-
   // Real wall-clock budget: vault findSecret hangs until Duration elapses.
   it.live(
     "listReadyIssues reaches ambient when vault findSecret hangs past budget",
@@ -565,7 +428,6 @@ describe("Keymaxxer-backed GitLab layer", () => {
               ambientListCalls += 1
               return Effect.succeed([])
             },
-            hasCredentials: () => Effect.succeed(true),
             hasAmbientCredentials: () => Effect.succeed(true),
             ...gitlabLifecycleStub,
           }),
@@ -608,7 +470,6 @@ describe("Keymaxxer-backed GitLab layer", () => {
             ambientListCalls += 1
             return Effect.succeed([])
           },
-          hasCredentials: () => Effect.succeed(true),
           hasAmbientCredentials: () => Effect.succeed(true),
           ...gitlabLifecycleStub,
         }),
@@ -1078,7 +939,6 @@ describe("Keymaxxer-backed GitLab layer", () => {
             verifyProject: (candidate) => Effect.succeed(candidate),
             getAuthenticatedUserLogin: () => Effect.succeed("operator"),
             listReadyIssues: () => Effect.succeed([]),
-            hasCredentials: () => Effect.succeed(true),
             hasAmbientCredentials: () => Effect.succeed(true),
             ...gitlabLifecycleStub,
             listCiGateCatalog: () => {
@@ -1259,7 +1119,6 @@ describe("Keymaxxer-backed GitLab layer", () => {
                 Effect.succeed(candidate),
               getAuthenticatedUserLogin: () => Effect.succeed("operator"),
               listReadyIssues: () => Effect.succeed([]),
-              hasCredentials: () => Effect.succeed(true),
               hasAmbientCredentials: () => Effect.succeed(true),
               ...gitlabLifecycleStub,
             },

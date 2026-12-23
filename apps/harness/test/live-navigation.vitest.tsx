@@ -189,6 +189,32 @@ test.each(["/completed", "/statistics"])(
   },
 )
 
+const repositoryFixture = (id: string) => ({
+  id,
+  projectPath: "acme/widgets",
+  localPath: "/repos/widgets",
+  forge: "github",
+  issueTracker: "github",
+  forgeHost: "github.com",
+  effectiveAgentBackend: "opencode",
+  selectedAgentBackend: null,
+  linearProjectId: null,
+  linearWorkflowStatuses: [],
+  selectedCiGateDefinitions: [],
+  mergePolicy: "OFF",
+  savedPullRequestCount: 0,
+  blockingUnfinishedWorkItemCount: 1,
+  credential: { configured: true },
+  issuesReconciledAt: new Date().toISOString(),
+  ciGate: {
+    status: "DISABLED",
+    activeIncident: null,
+    definitions: [],
+    incidentHistory: [],
+    activeRepair: null,
+  },
+})
+
 test("collapsed repositories skip card reads until expansion and keep settings available", async () => {
   const client = new QueryClient({
     defaultOptions: { queries: { staleTime: 30_000, retry: false } },
@@ -197,31 +223,7 @@ test("collapsed repositories skip card reads until expansion and keep settings a
   const key = repositoryCardCollapseId(id)
   writeCardCollapsed(key, true)
   const cards = repositoryIssueCardsQuery(id)
-  const repository = {
-    id,
-    projectPath: "acme/widgets",
-    localPath: "/repos/widgets",
-    forge: "github",
-    issueTracker: "github",
-    forgeHost: "github.com",
-    effectiveAgentBackend: "opencode",
-    selectedAgentBackend: null,
-    linearProjectId: null,
-    linearWorkflowStatuses: [],
-    selectedCiGateDefinitions: [],
-    mergePolicy: "OFF",
-    savedPullRequestCount: 0,
-    blockingUnfinishedWorkItemCount: 1,
-    credential: { configured: true },
-    issuesReconciledAt: new Date().toISOString(),
-    ciGate: {
-      status: "DISABLED",
-      activeIncident: null,
-      definitions: [],
-      incidentHistory: [],
-      activeRepair: null,
-    },
-  }
+  const repository = repositoryFixture(id)
   client.setQueryData(["repositories"], [repository])
   client.setQueryData(["addRepositoryCommand"], "add")
   let reads = 0
@@ -353,3 +355,66 @@ test("collapsed repositories skip card reads until expansion and keep settings a
     writeCardCollapsed(key, false)
   }
 })
+
+test.each([
+  ["github", "GitHub", "GitHub token required"],
+  ["gitlab", "GitLab", "GitLab authentication required"],
+  ["azure-devops", "Azure DevOps", "Azure DevOps authentication required"],
+])(
+  "%s: an unchecked credential reads as checking, not missing",
+  async (forge, name, missing) => {
+    const render = async (configured: boolean | null) => {
+      const client = new QueryClient()
+      client.setQueryData(
+        ["repositories"],
+        [
+          {
+            ...repositoryFixture("repo-1"),
+            forge,
+            credential: {
+              configured,
+              githubTokenSecretName: "TOKEN",
+              githubTokenCreationUrl: "https://example.com/token",
+            },
+          },
+        ],
+      )
+      client.setQueryData(["addRepositoryCommand"], "add")
+      const router = createRouter({
+        routeTree: createRootRoute({ component: RepositoryCards }),
+        history: createMemoryHistory({ initialEntries: ["/"] }),
+        isServer: false,
+      })
+      await router.load()
+      const node = document.createElement("div")
+      node.innerHTML = renderToStaticMarkup(
+        <QueryClientProvider client={client}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>,
+      )
+      client.clear()
+      return {
+        text: node.textContent,
+        refresh: node.querySelector<HTMLButtonElement>(
+          "[aria-label='Refresh issues']",
+        ),
+      }
+    }
+    const checking = `Checking ${name} credential`
+
+    const unchecked = await render(null)
+    expect(unchecked.text).toContain(checking)
+    expect(unchecked.text).not.toContain(missing)
+    expect(unchecked.refresh?.disabled).toBe(false)
+
+    const absent = await render(false)
+    expect(absent.text).toContain(missing)
+    expect(absent.text).not.toContain(checking)
+    expect(absent.refresh?.disabled).toBe(true)
+
+    const present = await render(true)
+    expect(present.text).not.toContain(missing)
+    expect(present.text).not.toContain(checking)
+    expect(present.refresh?.disabled).toBe(false)
+  },
+)

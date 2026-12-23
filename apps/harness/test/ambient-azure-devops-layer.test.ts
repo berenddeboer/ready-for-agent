@@ -27,15 +27,12 @@ describe("ambientAzureDevOpsLayer", () => {
   test("reports credentials present when AZURE_DEVOPS_EXT_PAT resolves", async () => {
     await expect(
       runWithEnv({ AZURE_DEVOPS_EXT_PAT: "s3cr3t" }, (service) =>
-        service.hasCredentials(repository),
+        service.hasAmbientCredentials(repository),
       ),
     ).resolves.toBe(true)
   })
 
   test("reports no credentials when AZURE_DEVOPS_EXT_PAT is unset", async () => {
-    await expect(
-      runWithEnv({}, (service) => service.hasCredentials(repository)),
-    ).resolves.toBe(false)
     await expect(
       runWithEnv({}, (service) => service.hasAmbientCredentials(repository)),
     ).resolves.toBe(false)
@@ -44,7 +41,7 @@ describe("ambientAzureDevOpsLayer", () => {
   test("reports no credentials when AZURE_DEVOPS_EXT_PAT is blank", async () => {
     await expect(
       runWithEnv({ AZURE_DEVOPS_EXT_PAT: "   " }, (service) =>
-        service.hasCredentials(repository),
+        service.hasAmbientCredentials(repository),
       ),
     ).resolves.toBe(false)
   })
@@ -54,7 +51,7 @@ describe("ambientAzureDevOpsLayer", () => {
       Effect.runPromise(
         Effect.gen(function* () {
           const service = yield* AzureDevOpsService
-          return yield* service.hasCredentials(repository)
+          return yield* service.hasAmbientCredentials(repository)
         }).pipe(Effect.provide(ambientAzureDevOpsLayer({}))),
       ),
     ).resolves.toBe(false)

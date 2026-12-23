@@ -412,17 +412,6 @@ export const keymaxxerAzureDevOpsLayer = (options: {
         observeCiGate: Effect.fn("KeymaxxerAzureDevOps.observeCiGate")(
           ciPrChecks.observeCiGate,
         ),
-        hasCredentials: Effect.fn("KeymaxxerAzureDevOps.hasCredentials")(
-          (repository) =>
-            Effect.gen(function* () {
-              const probe = yield* probeVaultSecret(repository)
-              if (probe.kind === "secret") return true
-              // Temporary Keymaxxer hang/lock is not a clean miss: fail open so
-              // job-worker polling membership does not drop vault-only repos.
-              if (probe.kind === "unavailable") return true
-              return yield* ambient.hasAmbientCredentials(repository)
-            }),
-        ),
         hasAmbientCredentials: Effect.fn(
           "KeymaxxerAzureDevOps.hasAmbientCredentials",
         )((repository) => ambient.hasAmbientCredentials(repository)),

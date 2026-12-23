@@ -87,6 +87,13 @@ export const RepositoryRecord = Schema.Struct({
   linearWorkflowStatuses: Schema.Array(LinearTeamWorkflowSelection),
   issuesReconciledAt: Schema.NullOr(Schema.Date),
   savedPullRequestCount: Schema.NullOr(Schema.Int),
+  /**
+   * Last observed Forge credential details, for display only. Forge operations
+   * resolve credentials when they run. Null until first checked.
+   */
+  credentialConfigured: Schema.NullOr(Schema.Boolean),
+  /** Keymaxxer secret name, never the token. Null for ambient credentials. */
+  credentialSecretName: Schema.NullOr(Schema.String),
 })
 export type RepositoryRecord = typeof RepositoryRecord.Type
 
@@ -435,6 +442,8 @@ export const RepositorySqlRow = Schema.Struct({
   linearWorkflowStatuses: Schema.String,
   issuesReconciledAt: Schema.NullOr(Schema.DateFromMillis),
   savedPullRequestCount: Schema.NullOr(Schema.Int),
+  credentialConfigured: Schema.NullOr(SqlBoolean),
+  credentialSecretName: Schema.NullOr(Schema.String),
 }).pipe(
   Schema.encodeKeys({
     forge: "forge",
@@ -459,6 +468,8 @@ export const RepositorySqlRow = Schema.Struct({
     linearWorkflowStatuses: "linear_workflow_statuses",
     issuesReconciledAt: "issues_reconciled_at",
     savedPullRequestCount: "saved_pull_request_count",
+    credentialConfigured: "credential_configured",
+    credentialSecretName: "credential_secret_name",
   }),
 )
 export type RepositorySqlRow = typeof RepositorySqlRow.Type
