@@ -192,6 +192,21 @@ test("records a launch against the Work Item and terminates it after a restart",
 
 const unused = () => Promise.reject(new Error("unexpected disposal"))
 
+test("terminates the recorded MicroVM when its connection cannot be disposed", () =>
+  scenario(
+    async (input) => {
+      await running(input, "rfa-1")
+      return { id: "mvm-rfa-1", directory: "rfa-1:~/repo", dispose: unused }
+    },
+    ({ calls, remote, repository }) =>
+      Effect.gen(function* () {
+        yield* remote.launch({ workItemId, repository, branch: "rfa/a/1/x" })
+        yield* remote.terminate(workItemId)
+        expect(yield* Effect.promise(calls)).toContain("terminate-microvm")
+        expect(yield* attempts).toMatchObject([{ state: "TERMINATED" }])
+      }),
+  ))
+
 test("does not ask AWS about a MicroVM past its lifetime", () =>
   scenario(
     async (input) => {

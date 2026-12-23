@@ -16,6 +16,7 @@ import { SqliteQueueServiceLive } from "@ready-for-agent/sqlite-queue-service"
 import {
   AGENT_WORK,
   LOCAL_WORK,
+  type LifecycleStepContext,
   LifecycleStepFailedError,
   LifecycleSteps,
   LifecycleStepsLive,
@@ -378,6 +379,59 @@ describe("Implement Remotely with local capacity full", () => {
         yield* Deferred.succeed(release, undefined)
         yield* Fiber.join(holding)
         expect((yield* Fiber.join(turn)).state).toBe("assess_changes")
+      }),
+    ))
+})
+
+describe("Lifecycle Steps of a remote Work Item", () => {
+  /** Remote-aware steps, and members that take no Work Item checkout. */
+  const handled = new Set([
+    "requireRemoteCheckout",
+    "createWorktree",
+    "installDependencies",
+    "localCleanup",
+    "removeWorktree",
+    "validateSpec",
+    "implementFingerprint",
+    "unchangedSinceImplementReply",
+  ])
+
+  it("fail closed unless they are remote-aware", () =>
+    scenario((_script, { repository }) =>
+      Effect.gen(function* () {
+        const context: LifecycleStepContext = {
+          workItemId: "wi-remote",
+          repositoryId: repository.id,
+          origin: "issue",
+          issueNumber: 1,
+          issueTitle: "Issue",
+          agentBackend: "opencode",
+          remote: true,
+          model: "build-model",
+          thinkingLevel: null,
+          reviewModel: "build-model",
+          reviewThinkingLevel: null,
+          worktreePath: "wi-remote:~/repo",
+          startingCommitOid: null,
+          completionSummary: null,
+          publicationTitle: null,
+          publicationBody: null,
+          sessionId: null,
+        }
+        const guarded = Object.entries(yield* LifecycleSteps).filter(
+          ([name]) => !handled.has(name),
+        )
+        expect(guarded.length).toBeGreaterThan(0)
+        for (const [name, step] of guarded) {
+          const run = step as (
+            context: LifecycleStepContext,
+          ) => Effect.Effect<unknown, unknown>
+          const error = yield* run(context).pipe(Effect.flip)
+          expect({ name, message: String(error) }).toEqual({
+            name,
+            message: expect.stringContaining("cannot run on a MicroVM yet"),
+          })
+        }
       }),
     ))
 })

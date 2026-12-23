@@ -209,7 +209,16 @@ export const remoteWorkItemCheckoutLayer = (options: {
           Effect.gen(function* () {
             const dispose = connected.get(workItemId)
             connected.delete(workItemId)
-            if (dispose) yield* Effect.tryPromise(dispose)
+            // The recorded attempt below still has to be confirmed terminated.
+            if (dispose)
+              yield* Effect.tryPromise(dispose).pipe(
+                Effect.catch((error) =>
+                  Effect.logWarning(
+                    "Could not dispose a connected remote checkout",
+                    { workItemId, error },
+                  ),
+                ),
+              )
             const attempts = yield* sql.unsafe<{
               id: string
               settings: string
