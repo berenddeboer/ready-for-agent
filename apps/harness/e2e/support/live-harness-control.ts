@@ -65,6 +65,10 @@ export const CONTROL_FILES = {
   restart: "restart",
   /** Monotonic child-process generation, bumped after each spawn. */
   generation: "generation",
+  /** Replies the fake GitHub gives in UI-history runs (`fake-github.ts`). */
+  fakeGitHub: "fake-github.json",
+  /** One JSON line per request the fake GitHub received or settled. */
+  fakeGitHubLog: "fake-github.log",
 } as const
 
 export type FakeOpencodeCatalogModel = {

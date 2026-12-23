@@ -102,7 +102,7 @@
       "executor": "nx:run-commands",
       "options": {
         "cwd": "{projectRoot}",
-        "command": "bddgen && playwright test --grep-invert @no-backend"
+        "command": "bddgen && playwright test --grep-invert '@no-backend|@fake-github'"
       },
       "dependsOn": [
         "build",
