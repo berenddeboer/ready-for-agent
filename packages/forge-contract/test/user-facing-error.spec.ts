@@ -19,6 +19,14 @@ describe("user-facing error formatting", () => {
     expect(formatUserFacingError(colored, "fallback")).toBe("boom happened")
   })
 
+  it("strips whole formatting sequences with colon-separated parameters", () => {
+    expect(
+      stripAnsi(
+        `${csiOpen}38:5:196mfail${csiOpen}0m ${csiOpen}4:3m12:30${csiOpen}0m ${csiOpen}38:2::255:0:0mred${csiOpen}m`,
+      ),
+    ).toBe("fail 12:30 red")
+  })
+
   it("redacts token-shaped secrets from user-facing text", () => {
     const secret = "ghp_this_must_never_appear_in_user_facing_text"
     expect(sanitizeUserFacingText(`auth failed with ${secret}`)).not.toContain(
