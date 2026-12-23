@@ -3279,6 +3279,21 @@ export const createGraphqlApi = <R>(
               }).pipe(Effect.withSpan("graphql-api.implementLocally")),
               context,
             ),
+          implementRemotely: async (
+            _parent: unknown,
+            args: ImplementNowArgs,
+            context: GraphqlRequestContext,
+          ) =>
+            runGraphql(
+              Effect.gen(function* () {
+                const lifecycle = yield* WorkItemLifecycle
+                return yield* lifecycle.implementRemotely(
+                  args.repositoryId,
+                  args.nativeId,
+                )
+              }).pipe(Effect.withSpan("graphql-api.implementRemotely")),
+              context,
+            ),
           implementAllWithAutoMerge: async (
             _parent: unknown,
             args: ImplementNowArgs,

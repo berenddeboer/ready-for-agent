@@ -47,12 +47,24 @@ identifies the image stack. The output also records the target, size, base,
 artifact, bucket, build role and log group. Setup does not launch a MicroVM
 or change Harness settings.
 
-## Private checkout path
+## Remote Work Items
+
+Start one with the `implementRemotely` GraphQL mutation. There is no action in
+the issue menu yet. The request is rejected, without creating a Work Item or a
+MicroVM, unless remote execution is configured, GitHub is the Issue Tracker,
+OpenCode is the effective Agent Backend and the default branch has a root
+`mise.toml` with a `bootstrap` task. The usual start rules also apply.
+
+A remote Work Item takes no local machine capacity. For now it launches and
+bootstraps its MicroVM, then stops at Implement with a failed Step Run because
+agent work cannot run there yet. **The MicroVM keeps running and accruing
+charges** until you Reset the Work Item, stop the Harness normally or its
+lifetime ends. Abandon does not terminate it yet.
 
 Redeploy the worker image after upgrading from an image that predates checkout
 startup. The Harness uses the active version of the image matching its saved
 region, architecture and memory. Runtime uses the saved profile and maximum
-lifetime. The private Harness launch path opens AWS HTTP ingress and internet
+lifetime. A launch opens AWS HTTP ingress and internet
 egress; the Machine connection reaches the authenticated AWS endpoint from
 the host. The OpenCode listener stays on loopback.
 
@@ -62,12 +74,13 @@ with a `bootstrap` task. The Harness clones that branch's commit into a fresh
 checkout, creates the ordinary implementation branch, and runs `mise install`
 then `mise run bootstrap`. The token retains its GitHub expiry.
 
-Attempt records are saved under
+Each launch is recorded against its Work Item in the Harness database with
+the VM identity, settings and last observed state. A journal of the launch
+request and AWS observations, without credentials, is saved under
 `${XDG_STATE_HOME:-$HOME/.local/state}/ready-for-agent/microvm-attempts/`.
-They record the launch request and AWS observations without credentials.
-Failed startup terminates the VM if one was identified. If termination cannot
-be confirmed, check the reported VM in AWS. The private launch caller owns
-disposal of a successful checkout. No issue action is exposed yet.
+Failed or interrupted startup terminates the VM if one was identified. Reset
+and retrying a launch first terminate any MicroVM still recorded as running. If termination
+cannot be confirmed, check the reported VM in AWS.
 
 ## Access
 

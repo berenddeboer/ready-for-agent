@@ -12043,6 +12043,7 @@ describe("WorkItemLifecycle", () => {
             issueSource: created.issueSource,
             issueTitle: issue.title,
             agentBackend: "opencode",
+            remote: false,
             model: "",
             thinkingLevel: null,
             reviewModel: "",

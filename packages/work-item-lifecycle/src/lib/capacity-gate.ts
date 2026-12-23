@@ -21,7 +21,6 @@ import type {
 } from "@ready-for-agent/agent-backend"
 import { AgentBackend } from "@ready-for-agent/agent-backend"
 import { DbService, type DbServiceShape } from "@ready-for-agent/db-service"
-import { CheckoutExecution } from "./checkout-execution.js"
 import {
   type OperationalLifecycleStep,
   STEP_RUN_REASON,
@@ -133,6 +132,8 @@ export type CurrentStepRunValue = {
   readonly repositoryId: string
   readonly step?: OperationalLifecycleStep
   readonly ciRepair?: boolean
+  /** The Work Item's checkout runs elsewhere, so it takes no local capacity. */
+  readonly remote?: boolean
   readonly workItemCreatedAt?: number
   readonly admission?: StepRunAdmission
 } | null
@@ -592,11 +593,10 @@ export const makeCapacityGate = (
 
     const withCapacity: CapacityGate["withCapacity"] = (requested, effect) =>
       Effect.gen(function* () {
-        const checkout = yield* CheckoutExecution
-        const demand: CapacityDemand = checkout.remote
+        const stepRun = yield* CurrentStepRun
+        const demand: CapacityDemand = stepRun?.remote
           ? { ...requested, local: 0 }
           : requested
-        const stepRun = yield* CurrentStepRun
         const admission = stepRun?.admission
         if (demand.model === 0 && demand.local === 0) {
           if (admission?.started === false) {

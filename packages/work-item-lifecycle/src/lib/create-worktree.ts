@@ -18,7 +18,7 @@ import {
 import type { LifecycleStepContext } from "./lifecycle-steps.js"
 import { workItemBranchName, workItemWorktreePath } from "./worktree-names.js"
 
-const resolveRepository = (repositoryId: string) =>
+export const resolveRepository = (repositoryId: string) =>
   Effect.gen(function* () {
     const db = yield* DbService
     const repositories = yield* db.listRepositories
@@ -75,8 +75,7 @@ const resolveStartPoint = (repository: GitRepository, requireRemote: boolean) =>
 
     if (requireRemote) {
       return yield* new GitCommandError({
-        message:
-          "Spec Validation could not resolve the integrated origin default branch",
+        message: "Could not resolve the integrated origin default branch",
         command: "git",
         args: ["ls-remote", "--symref", "origin", "HEAD"],
         exitCode: 1,
@@ -100,6 +99,19 @@ const resolveStartPoint = (repository: GitRepository, requireRemote: boolean) =>
       exitCode: 1,
       stderr: "No origin default branch and no local HEAD",
     })
+  })
+
+/** Contents of a file at the tip of origin's default branch, if it exists. */
+export const readDefaultBranchFile = (
+  repository: GitRepository,
+  path: string,
+) =>
+  Effect.gen(function* () {
+    const ref = yield* resolveStartPoint(repository, true)
+    const listed = yield* runGit(repository, ["ls-tree", ref, "--", path])
+    return listed.trim() === ""
+      ? null
+      : yield* runGit(repository, ["show", `${ref}:${path}`])
   })
 
 const branchExists = (repository: GitRepository, branchName: string) =>

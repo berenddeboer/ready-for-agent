@@ -47,6 +47,7 @@ import type {
 } from "./decide-pr-merge.js"
 import type {
   LifecycleStepFailedError,
+  RemoteExecutionUnavailableError,
   WorkItemLifecycleDatabaseError,
 } from "./errors.js"
 import type { ImplementTurnResult } from "./implement.js"
@@ -116,6 +117,8 @@ export interface LifecycleStepContext {
    * operator-visible failure copy).
    */
   readonly agentBackend: string
+  /** The checkout lives on a MicroVM; never run its work on the host. */
+  readonly remote?: boolean
   readonly model: string
   readonly thinkingLevel: string | null
   readonly reviewModel: string
@@ -172,7 +175,7 @@ export interface LifecycleStepContext {
 /** Result of a successful Create Worktree Step Run. */
 export type CreateWorktreeResult = {
   readonly worktreePath: string
-  readonly startingCommitOid: string
+  readonly startingCommitOid: string | null
 }
 
 /**
@@ -233,6 +236,10 @@ export interface LifecycleStepsShape {
     cwd: string,
     completedAt: number,
   ) => Effect.Effect<boolean | null>
+  /** Rejects Implement Remotely before a Work Item or MicroVM exists. */
+  readonly requireRemoteCheckout?: (
+    repositoryId: string,
+  ) => Effect.Effect<void, RemoteExecutionUnavailableError>
   readonly createWorktree: (
     context: LifecycleStepContext,
   ) => Effect.Effect<CreateWorktreeResult, LifecycleStepError>
