@@ -143,6 +143,10 @@ export const ciRepairTargetUpdate = (target: CiRepairTarget) =>
 export const ciRetryReportInstruction =
   "During investigation you may request one harness-mediated retry of an observed failing GitHub run, without a human or a code change. End this turn with exactly READY_FOR_AGENT_RESULT: RETRY_FAILED_JOBS: <runIdentity>, using one of the listed run identities."
 
+/** Restated when a decision Resume omits the full assignment. */
+export const ciRepairDecisionRestrictions =
+  "Fix only the failing CI with the smallest change. Do not rerun, cancel, or otherwise mutate CI yourself, replay migrations against shared databases, or create or close an Issue."
+
 /** Implement prompt for a CI Repair Work Item. No Issue. */
 export const buildCiRepairImplementPrompt = (
   input: CiRepairTarget & {

@@ -42,6 +42,7 @@ import {
 import {
   type CiRepairTarget,
   buildCiRepairImplementPrompt,
+  ciRepairDecisionRestrictions,
   ciRepairTargetUpdate,
   ciRetryReportInstruction,
 } from "./ci-repair-work-item.js"
@@ -72,6 +73,7 @@ import {
   observationReceipt,
   observeInputDelivery,
   pendingImplementInputs,
+  recordInputDelivery,
 } from "./implement-recovery.js"
 import { issueOperationsForge } from "./issue-source-execution.js"
 import type { LifecycleStepContext } from "./lifecycle-steps.js"
@@ -387,17 +389,17 @@ const continuationPrompt = (
   inputs: ImplementInputs,
   decisionRequest: string | undefined,
 ) => {
-  const lines =
-    decisionRequest && continuation.answerChanged
-      ? [
-          decisionResumePromptSection(decisionRequest),
-          `Read ${scopePath}, reconcile it with the current Issue and the decision, and update it before working or delegating. Pass the agreed scope to delegates.`,
-          "Finish the remaining work and verify affected changes. The harness runs a fresh review before publication.",
-        ]
-      : [
-          "Continue only unfinished implementation and verification in this session and worktree. Keep completed work; do not repeat completed checks unless affected by changes.",
-          `Apply any amendments in ${scopePath} and new operator input.`,
-        ]
+  const resumingDecision = decisionRequest && continuation.answerChanged
+  const lines = resumingDecision
+    ? [
+        decisionResumePromptSection(decisionRequest),
+        `Read ${scopePath}, reconcile it with ${inputs._tag === "issue" ? "the current Issue and " : ""}the decision, and update it before working or delegating. Pass the agreed scope to delegates.`,
+        `Finish the remaining work and verify ${inputs._tag === "issue" ? "affected changes" : "the outcome"}. The harness runs a fresh review before publication.`,
+      ]
+    : [
+        "Continue only unfinished implementation and verification in this session and worktree. Keep completed work; do not repeat completed checks unless affected by changes.",
+        `Apply any amendments in ${scopePath} and new operator input.`,
+      ]
   if (continuation.reason === "worktree_changed")
     lines.push(
       "The worktree changed after the previous turn. Reconcile those changes before reporting.",
@@ -415,6 +417,7 @@ const continuationPrompt = (
     }
     lines.push("Leave the tracker open.")
   } else {
+    if (resumingDecision) lines.push(ciRepairDecisionRestrictions)
     if (continuation.instructionsChanged)
       lines.push(ciRepairTargetUpdate(inputs.target))
     lines.push(
@@ -515,9 +518,16 @@ const runImplementTurn = ({
     const existingSessionId = priorSessionId(context)
     const observation = inputs._tag === "ci_repair" ? inputs.observation : ""
     const openDecision = yield* loadOpenDecisionRequest(context)
-    const decision =
-      purpose === "implement" && inputs._tag === "issue" ? openDecision : null
+    const decision = purpose === "implement" ? openDecision : null
     const retry = context.implementRetry
+    // A decision follows a finished turn, which already had any CI retry
+    // result. A retry of an unfinished turn tracks its own delivery.
+    const seenReceipt =
+      decision && !retry && existingSessionId !== null
+        ? observationReceipt(existingSessionId, observation)
+        : undefined
+    // Record it on this turn too, so retrying a failed Resume does not replay it.
+    if (seenReceipt) yield* recordInputDelivery(context.workItemId, seenReceipt)
     const {
       continuation,
       pendingReceipt,
@@ -529,7 +539,9 @@ const runImplementTurn = ({
       // Include changes from before it, subject to the usual delivery receipt.
       retry?.reason === "no_turn_checkpoint" && decision?.instructionsChanged
         ? { ...retry, instructionsChanged: true }
-        : (retry ?? decision ?? undefined),
+        : (retry ??
+            (decision && { ...decision, deliveredInput: seenReceipt }) ??
+            undefined),
     )
     const continuing =
       existingSessionId !== null && retry?.reason !== "initial_not_submitted"

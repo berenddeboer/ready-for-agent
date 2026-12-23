@@ -50,12 +50,17 @@ import {
 } from "../src/index.js"
 import {
   type CapacityGate,
+  CurrentCapturedAgentBackendId,
+  CurrentStepRun,
   SharedCapacityGate,
   limitAgentTurns,
   makeCapacityGate,
 } from "../src/lib/capacity-gate.js"
 import { loadCiRepairRetryRequest } from "../src/lib/ci-repair-retry.js"
-import { digest } from "../src/lib/implement-recovery.js"
+import {
+  digest,
+  readImplementInputHistory,
+} from "../src/lib/implement-recovery.js"
 import {
   withOpenCodeHandoffReplay,
   withQueuedOpenCodeReplay,
@@ -891,6 +896,143 @@ describe("implement", () => {
         expect(Exit.isFailure(exit)).toBe(true)
         expect(saved).toEqual([])
       }))
+
+    it.each([
+      { name: "without an answer" },
+      { name: "with an answer", answer: "Wait for CI verification." },
+      { name: "after the CI retry was used", retried: true },
+      { name: "in a fresh session", retried: true, fresh: true },
+    ])(
+      "resumes an Assess Changes decision $name",
+      ({ answer, retried, fresh }) =>
+        withTemp(async (cwd) => {
+          const sessionId = fresh ? "ses_new" : ciRepairReplaySessionId
+          const scope = join(cwd, ".ready-for-agent", "scope.md")
+          await mkdir(join(cwd, ".ready-for-agent"))
+          await writeFile(scope, savedNote)
+          const observation = "GitHub replacement attempt 2 failed."
+          const turns: StartTurnInput[] = []
+          const turn = (input: StartTurnInput) => {
+            turns.push(input)
+            return Effect.succeed({ sessionId, assistantText: "Done." })
+          }
+          await run(
+            Effect.gen(function* () {
+              const context = yield* seedCiRepairReplay(cwd)
+              const sql = yield* SqlClient.SqlClient
+              yield* sql.unsafe(
+                `INSERT INTO step_run (
+                   id, work_item_id, step, status, reason_code, reason_message,
+                   queued_at, started_at, finished_at, created_at, updated_at
+                 ) VALUES
+                   ('build', ?, 'implement', 'succeeded', NULL, NULL, 1, 1, 2, 1, 2),
+                   ('question', ?, 'assess_changes', 'succeeded', 'decision_needed', ?, 3, 3, 4, 3, 4),
+                   ('resume', ?, 'implement', 'running', NULL, NULL, 5, 5, NULL, 5, 5)`,
+                [
+                  context.workItemId,
+                  context.workItemId,
+                  request,
+                  context.workItemId,
+                ],
+              )
+              if (retried) {
+                yield* sql.unsafe(
+                  "UPDATE work_item SET ci_repair_retry = ? WHERE id = ?",
+                  [
+                    JSON.stringify({
+                      runId: 45536956453,
+                      attempt: 1,
+                      requestedAt: 0,
+                      phase: { kind: "observed", message: observation },
+                    }),
+                    context.workItemId,
+                  ],
+                )
+              }
+              const resumed = {
+                ...context,
+                sessionId: fresh ? null : sessionId,
+                ...(answer && { resumeAnswer: answer }),
+              }
+              expect(
+                yield* implement(resumed).pipe(
+                  Effect.provideService(CurrentStepRun, {
+                    stepRunId: "resume",
+                    repositoryId: context.repositoryId,
+                    step: "implement",
+                    ciRepair: true,
+                    workItemCreatedAt: 1,
+                    admission: undefined,
+                  }),
+                  Effect.provideService(
+                    CurrentCapturedAgentBackendId,
+                    "opencode",
+                  ),
+                ),
+              ).toBe(sessionId)
+              if (fresh) return
+              // The Resume turn fails without a checkpoint and is retried.
+              yield* sql.unsafe(
+                "UPDATE step_run SET status = 'failed' WHERE id = 'resume'",
+              )
+              yield* implement({
+                ...resumed,
+                implementRetry: {
+                  reason: "no_turn_checkpoint",
+                  ...(yield* readImplementInputHistory(sql, {
+                    id: context.workItemId,
+                    repository_id: context.repositoryId,
+                    issue_tracker: null,
+                    issue_native_id: null,
+                    issue_number: null,
+                  })),
+                  answerChanged: true,
+                  clarification: false,
+                },
+              })
+            }),
+            stubOpencode({
+              startTurn: (input) => {
+                expect(fresh).toBe(true)
+                return turn(input)
+              },
+              continueTurn: (input) => {
+                expect(fresh).toBeUndefined()
+                expect(input.sessionId).toBe(sessionId)
+                return turn(input)
+              },
+            }),
+            undefined,
+            undefined,
+            {
+              readCiRepairRun: () => Effect.die("unexpected CI retry read"),
+              rerunFailedJobs: () => Effect.die("unexpected CI retry dispatch"),
+            },
+          )
+          expect(turns).toHaveLength(fresh ? 1 : 2)
+          expect(turns[1]?.prompt ?? "").not.toContain(observation)
+          const prompt = turns[0]?.prompt ?? ""
+          expect(prompt.split(request)).toHaveLength(2)
+          expect(prompt.split("<resume_answer>")).toHaveLength(answer ? 2 : 1)
+          if (answer) expect(prompt).toContain(answer)
+          expect(prompt).toContain(scope)
+          expect(prompt).toContain("does not authorize publication")
+          expect(prompt).toContain("mutate CI")
+          expect(prompt).toContain("replay migrations")
+          expect(prompt.includes("RETRY_FAILED_JOBS")).toBe(!retried)
+          // The session already received the observed retry result.
+          expect(prompt.includes(observation)).toBe(Boolean(fresh))
+          expect(prompt.includes(savedNote)).toBe(Boolean(fresh))
+          expect(prompt.includes("Inspect the failing runs")).toBe(
+            Boolean(fresh),
+          )
+          if (!fresh) {
+            expect(prompt).not.toContain("interrupted or failed")
+            expect(prompt).not.toContain("## Final reply instructions")
+            expect(prompt.split(marker)).toHaveLength(2)
+          }
+        }),
+    )
 
     it.each([
       { name: "valid first reply", reply: `${request}\n${marker}` },
