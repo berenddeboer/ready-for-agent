@@ -67,6 +67,27 @@ describe("internal GitHub helper mode", () => {
     })
   })
 
+  test("re-executes a standalone binary with a script-like embedded path", () => {
+    expect(
+      resolveGitHubHelperChildSpawn({
+        operation: "list-ready-issues",
+        args: ["github", "github.com", "owner/name"],
+        execPath: "/opt/ready-for-agent",
+        argv: ["bun", "/$bunfs/root/main.ts"],
+        standalone: true,
+      }),
+    ).toEqual({
+      command: "/opt/ready-for-agent",
+      args: [
+        INTERNAL_GITHUB_HELPER_ARG,
+        "list-ready-issues",
+        "github",
+        "github.com",
+        "owner/name",
+      ],
+    })
+  })
+
   test("uses workspace bin scripts under a Bun source runtime", () => {
     const spawnPlan = resolveGitHubHelperChildSpawn({
       operation: "merge-pull-request",

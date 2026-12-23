@@ -54,6 +54,41 @@ describe("internal Azure DevOps helper mode", () => {
     })
   })
 
+  test("trusts Bun over file names for the running process", () => {
+    const originalExecPath = process.execPath
+    const originalArgv = process.argv
+    try {
+      // File names alone would classify this source process as standalone.
+      process.execPath = "/opt/ready-for-agent"
+      process.argv = ["/opt/ready-for-agent", "start"]
+      expect(isStandaloneExecutable()).toBe(false)
+    } finally {
+      process.execPath = originalExecPath
+      process.argv = originalArgv
+    }
+  })
+
+  test("re-executes a standalone binary with a script-like embedded path", () => {
+    expect(
+      resolveAzureDevOpsHelperChildSpawn({
+        operation: "list-ready-issues",
+        args: ["azure-devops", "dev.azure.com", "acme/widgets"],
+        execPath: "/opt/ready-for-agent",
+        argv: ["bun", "/$bunfs/root/main.ts"],
+        standalone: true,
+      }),
+    ).toEqual({
+      command: "/opt/ready-for-agent",
+      args: [
+        INTERNAL_AZURE_DEVOPS_HELPER_ARG,
+        "list-ready-issues",
+        "azure-devops",
+        "dev.azure.com",
+        "acme/widgets",
+      ],
+    })
+  })
+
   test("uses workspace bin scripts under a Bun source runtime", () => {
     const spawnPlan = resolveAzureDevOpsHelperChildSpawn({
       operation: "list-ready-issues",

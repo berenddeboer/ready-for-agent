@@ -82,11 +82,27 @@ export const isInternalGitHubHelperMode = (
 /**
  * True when this process is a compiled standalone product binary rather than
  * `bun path/to/script.ts` (or similar source execution).
+ *
+ * Bun's own signal decides for the running process, because a compiled binary
+ * can expose a script-like embedded path in `argv[1]`. File names are inspected
+ * only for an explicitly described process or when Bun is unavailable.
  */
 export const isStandaloneExecutable = (
-  execPath: string = process.execPath,
-  argv: ReadonlyArray<string> = process.argv,
+  explicitExecPath?: string,
+  explicitArgv?: ReadonlyArray<string>,
+  standalone?: boolean,
 ): boolean => {
+  if (standalone !== undefined) return standalone
+  if (
+    explicitExecPath === undefined &&
+    explicitArgv === undefined &&
+    typeof Bun !== "undefined"
+  ) {
+    return Bun.isStandaloneExecutable
+  }
+
+  const execPath = explicitExecPath ?? process.execPath
+  const argv = explicitArgv ?? process.argv
   const base = execPath.split(/[/\\]/).pop() ?? ""
   if (
     base === "bun" ||
@@ -121,12 +137,13 @@ export const resolveGitHubHelperChildSpawn = (input: {
   readonly args: ReadonlyArray<string>
   readonly execPath?: string
   readonly argv?: ReadonlyArray<string>
+  /** Overrides standalone detection. */
+  readonly standalone?: boolean
   readonly sourceConditions?: ReadonlyArray<string>
 }): GitHubHelperChildSpawn => {
   const execPath = input.execPath ?? process.execPath
-  const argv = input.argv ?? process.argv
 
-  if (isStandaloneExecutable(execPath, argv)) {
+  if (isStandaloneExecutable(input.execPath, input.argv, input.standalone)) {
     return {
       command: execPath,
       args: [INTERNAL_GITHUB_HELPER_ARG, input.operation, ...input.args],
