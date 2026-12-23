@@ -273,7 +273,6 @@ const defaultGitlab: GitLabServiceShape = {
   verifyProject: (repository) => Effect.succeed(repository),
   getAuthenticatedUserLogin: () => Effect.succeed("test-operator"),
   listReadyIssues: () => Effect.succeed([]),
-  hasCredentials: () => Effect.succeed(true),
   hasAmbientCredentials: () => Effect.succeed(true),
   getOpenPullRequestNumber: () => Effect.succeed(1),
   findOpenPullRequestNumber: () => Effect.succeed(null),
@@ -311,7 +310,6 @@ const defaultAzureDevOps: AzureDevOpsServiceShape = {
   listCiGateCatalog: () => Effect.succeed([]),
   observeCiGate: () =>
     Effect.succeed({ defaultBranch: "refs/heads/main", observations: [] }),
-  hasCredentials: () => Effect.succeed(true),
   hasAmbientCredentials: () => Effect.succeed(true),
   getOpenPullRequestNumber: () => Effect.succeed(1),
   findOpenPullRequestNumber: () => Effect.succeed(null),
@@ -720,7 +718,6 @@ describe("GraphQL API", () => {
             actions.push(`verify:${identity.forgeHost}/${identity.projectPath}`)
             return identity
           }),
-        hasCredentials: () => Effect.succeed(false),
         hasAmbientCredentials: () => Effect.succeed(false),
       },
     )
@@ -801,7 +798,6 @@ describe("GraphQL API", () => {
             forgeHost: "git.drupalcode.org",
             projectPath: identity.projectPath,
           }),
-        hasCredentials: () => Effect.succeed(false),
         hasAmbientCredentials: () => Effect.succeed(false),
       },
     )
@@ -1469,7 +1465,6 @@ describe("GraphQL API", () => {
       {},
       {},
       {
-        hasCredentials: () => Effect.succeed(true),
         hasAmbientCredentials: () => Effect.succeed(true),
       },
     )
@@ -2135,43 +2130,101 @@ describe("GraphQL API", () => {
     expect(ensured).toEqual([repository.id])
   })
 
-  test("reports repository GitHub credential status", async () => {
+  test("reads saved credential details without contacting Keymaxxer or a Forge", async () => {
+    const unused = () => Effect.die("must not make a live credential check")
+    const gitlab = {
+      forge: "gitlab" as const,
+      forgeHost: "git.drupalcode.org",
+      projectPath: "project/oauth_client",
+    }
+    const azure = {
+      forge: "azure-devops" as const,
+      forgeHost: "dev.azure.com",
+      projectPath: "acme/other",
+    }
     await runtime.dispose()
     runtime = makeRuntime(
-      {},
       {
-        findSecrets: (inputs) =>
-          Effect.succeed(
-            inputs.map(({ account, provider }) =>
-              provider === "github" && account === "acme/widgets"
-                ? "MY_GITHUB_TOKEN"
-                : null,
-            ),
-          ),
+        listRepositories: Effect.succeed([
+          makeRepositoryRecord({
+            id: "repo-01J00000000000000000000001",
+            credentialConfigured: true,
+            credentialSecretName: "MY_GITHUB_TOKEN",
+          }),
+          makeRepositoryRecord({
+            ...azure,
+            id: "repo-01J00000000000000000000002",
+            credentialConfigured: false,
+          }),
+          makeRepositoryRecord({
+            ...gitlab,
+            id: "repo-01J00000000000000000000003",
+            credentialConfigured: true,
+          }),
+          makeRepositoryRecord({
+            id: "repo-01J00000000000000000000004",
+            projectPath: "acme/unchecked",
+          }),
+        ]),
       },
+      {
+        initialize: Effect.die("must not contact Keymaxxer"),
+        findSecret: unused,
+        findSecrets: unused,
+        hasSecret: unused,
+      },
+      {},
+      {},
+      {},
+      {},
+      {},
+      { hasAmbientCredentials: unused },
     )
 
     const response = await createGraphqlApi(runtime).fetch(
       graphqlRequest({
         query: `query {
+          repositories { id }
           repositoryCredentials {
-            repositoryId configured githubTokenSecretName githubTokenCreationUrl
+            configured githubTokenSecretName githubTokenCreationUrl
           }
         }`,
       }),
     )
     const body = (await response.json()) as {
-      data: { repositoryCredentials: Array<Record<string, unknown>> }
+      data: {
+        repositories: unknown[]
+        repositoryCredentials: Array<Record<string, unknown>>
+      }
     }
 
+    expect(body.data.repositories).toHaveLength(4)
     expect(body.data.repositoryCredentials).toEqual([
       {
-        repositoryId: repository.id,
         configured: true,
         githubTokenSecretName: "MY_GITHUB_TOKEN",
         githubTokenCreationUrl: expect.stringContaining(
           "github.com/settings/personal-access-tokens/new",
         ),
+      },
+      {
+        configured: false,
+        githubTokenSecretName: "AZURE_DEVOPS_TOKEN_ACME_OTHER",
+        githubTokenCreationUrl:
+          "https://dev.azure.com/acme/_usersSettings/tokens",
+      },
+      {
+        configured: true,
+        githubTokenSecretName:
+          "GITLAB_TOKEN_GIT_DRUPALCODE_ORG_PROJECT_OAUTH_CLIENT",
+        githubTokenCreationUrl: expect.stringContaining(
+          "https://git.drupalcode.org/-/user_settings/personal_access_tokens",
+        ),
+      },
+      {
+        configured: null,
+        githubTokenSecretName: "GITHUB_TOKEN_ACME_UNCHECKED",
+        githubTokenCreationUrl: expect.any(String),
       },
     ])
     const creationUrl = new URL(
@@ -2188,107 +2241,6 @@ describe("GraphQL API", () => {
     expect(creationUrl.searchParams.get("description")).toContain(
       "docs/forge-token-scopes.md",
     )
-  })
-
-  test("reports ambient GitHub authentication as configured", async () => {
-    await runtime.dispose()
-    runtime = makeRuntime(
-      {},
-      {
-        enabled: false,
-        findSecrets: () => Effect.die("must not inspect the vault"),
-      },
-    )
-
-    const response = await createGraphqlApi(runtime).fetch(
-      graphqlRequest({
-        query: `query {
-          repositoryCredentials { repositoryId configured }
-        }`,
-      }),
-    )
-
-    expect(await response.json()).toEqual({
-      data: {
-        repositoryCredentials: [
-          { repositoryId: repository.id, configured: true },
-        ],
-      },
-    })
-  })
-
-  test("keeps GitHub token attribution correct when a non-github/gitlab Repository sits between two GitHub Repositories", async () => {
-    // Regression test: repositoryCredentials must key vault batch results by
-    // Repository id, not by a running index over the unfiltered Repository
-    // list — a third Forge (Azure DevOps) between two GitHub Repositories
-    // must not shift which vault token each GitHub Repository is shown with.
-    const githubRepositoryA = repository
-    const azureDevOpsRepository = makeRepositoryRecord({
-      id: "repo-01J00000000000000000000002",
-      forge: "azure-devops",
-      forgeHost: "dev.azure.com",
-      projectPath: "acme/other",
-    })
-    const githubRepositoryB = makeRepositoryRecord({
-      id: "repo-01J00000000000000000000003",
-      projectPath: "acme/second",
-    })
-    await runtime.dispose()
-    runtime = makeRuntime(
-      {
-        listRepositories: Effect.succeed([
-          githubRepositoryA,
-          azureDevOpsRepository,
-          githubRepositoryB,
-        ]),
-      },
-      {
-        findSecrets: (inputs) =>
-          Effect.succeed(
-            inputs.map(({ provider, account }) => {
-              if (provider === "azure-devops") return null
-              if (provider !== "github") {
-                throw new Error(`Unexpected vault probe for ${provider}`)
-              }
-              if (account === "acme/widgets") return "TOKEN_A"
-              if (account === "acme/second") return "TOKEN_B"
-              return null
-            }),
-          ),
-      },
-    )
-
-    const response = await createGraphqlApi(runtime).fetch(
-      graphqlRequest({
-        query: `query {
-          repositoryCredentials {
-            repositoryId configured githubTokenSecretName
-          }
-        }`,
-      }),
-    )
-
-    expect(await response.json()).toEqual({
-      data: {
-        repositoryCredentials: [
-          {
-            repositoryId: githubRepositoryA.id,
-            configured: true,
-            githubTokenSecretName: "TOKEN_A",
-          },
-          {
-            repositoryId: azureDevOpsRepository.id,
-            configured: false,
-            githubTokenSecretName: "AZURE_DEVOPS_TOKEN_ACME_OTHER",
-          },
-          {
-            repositoryId: githubRepositoryB.id,
-            configured: true,
-            githubTokenSecretName: "TOKEN_B",
-          },
-        ],
-      },
-    })
   })
 
   test("opens Keymaxxer setup for a missing repository token", async () => {
@@ -4575,7 +4527,6 @@ describe("GraphQL API", () => {
             forgeHost: "git.drupalcode.org",
             projectPath: identity.projectPath,
           }),
-        hasCredentials: () => Effect.succeed(false),
         hasAmbientCredentials: () => Effect.succeed(false),
       },
     )
@@ -4871,130 +4822,6 @@ describe("GraphQL API", () => {
     })
   })
 
-  test("reports ambient GitLab credential status when no vault secret exists", async () => {
-    const gitlabRepository = {
-      ...repository,
-      forge: "gitlab" as const,
-      forgeHost: "git.drupalcode.org",
-      projectPath: "project/oauth_client",
-    }
-    await runtime.dispose()
-    runtime = makeRuntime(
-      {
-        listRepositories: Effect.succeed([gitlabRepository]),
-      },
-      {
-        findSecrets: (inputs) =>
-          Effect.succeed(
-            inputs.map(({ provider }) => {
-              if (provider === "github") {
-                throw new Error(
-                  "must not inspect GitHub credentials for GitLab",
-                )
-              }
-              return null
-            }),
-          ),
-      },
-      {},
-      {},
-      {},
-      {},
-      {},
-      {
-        hasCredentials: () => Effect.succeed(true),
-        hasAmbientCredentials: () => Effect.succeed(true),
-      },
-    )
-
-    const response = await createGraphqlApi(runtime).fetch(
-      graphqlRequest({
-        query: `query {
-          repositoryCredentials {
-            repositoryId configured githubTokenSecretName githubTokenCreationUrl
-          }
-        }`,
-      }),
-    )
-    const body = (await response.json()) as {
-      data: { repositoryCredentials: Array<Record<string, unknown>> }
-    }
-
-    expect(body.data.repositoryCredentials).toEqual([
-      {
-        repositoryId: repository.id,
-        configured: true,
-        githubTokenSecretName:
-          "GITLAB_TOKEN_GIT_DRUPALCODE_ORG_PROJECT_OAUTH_CLIENT",
-        githubTokenCreationUrl: expect.stringContaining(
-          "https://git.drupalcode.org/-/user_settings/personal_access_tokens",
-        ),
-      },
-    ])
-  })
-
-  test("reports vault-backed GitLab credential status", async () => {
-    const gitlabRepository = {
-      ...repository,
-      forge: "gitlab" as const,
-      forgeHost: "git.drupalcode.org",
-      projectPath: "project/oauth_client",
-    }
-    await runtime.dispose()
-    runtime = makeRuntime(
-      {
-        listRepositories: Effect.succeed([gitlabRepository]),
-      },
-      {
-        findSecrets: (inputs) =>
-          Effect.succeed(
-            inputs.map(({ provider, account }) =>
-              provider === "gitlab" &&
-              account === "git.drupalcode.org/project/oauth_client"
-                ? "GITLAB_TOKEN_CUSTOM"
-                : null,
-            ),
-          ),
-      },
-      {},
-      {},
-      {},
-      {},
-      {},
-      {
-        hasCredentials: () =>
-          Effect.die("must not consult ambient when vault has the secret"),
-        hasAmbientCredentials: () =>
-          Effect.die("must not consult ambient when vault has the secret"),
-      },
-    )
-
-    const response = await createGraphqlApi(runtime).fetch(
-      graphqlRequest({
-        query: `query {
-          repositoryCredentials {
-            repositoryId configured githubTokenSecretName githubTokenCreationUrl
-          }
-        }`,
-      }),
-    )
-
-    expect(await response.json()).toEqual({
-      data: {
-        repositoryCredentials: [
-          {
-            repositoryId: repository.id,
-            configured: true,
-            githubTokenSecretName: "GITLAB_TOKEN_CUSTOM",
-            githubTokenCreationUrl: expect.stringContaining(
-              "https://git.drupalcode.org/-/user_settings/personal_access_tokens",
-            ),
-          },
-        ],
-      },
-    })
-  })
-
   test("opens Keymaxxer setup for a missing GitLab repository token", async () => {
     const gitlabRepository = {
       ...repository,
@@ -5067,161 +4894,6 @@ describe("GraphQL API", () => {
     expect(ensured).toEqual([repository.id])
   })
 
-  test("reports ambient Azure DevOps credential status when no vault secret exists", async () => {
-    const previous = process.env.AZURE_DEVOPS_EXT_PAT
-    process.env.AZURE_DEVOPS_EXT_PAT = "pat-value"
-    const azureDevOpsRepository = {
-      ...repository,
-      forge: "azure-devops" as const,
-      forgeHost: "dev.azure.com",
-      projectPath: "acme/widgets",
-    }
-    await runtime.dispose()
-    runtime = makeRuntime(
-      {
-        listRepositories: Effect.succeed([azureDevOpsRepository]),
-      },
-      {
-        findSecrets: (inputs) =>
-          Effect.succeed(
-            inputs.map(({ provider }) => {
-              if (provider === "github") {
-                throw new Error(
-                  "must not inspect GitHub credentials for Azure DevOps",
-                )
-              }
-              return null
-            }),
-          ),
-      },
-    )
-
-    try {
-      const response = await createGraphqlApi(runtime).fetch(
-        graphqlRequest({
-          query: `query {
-            repositoryCredentials {
-              repositoryId configured githubTokenSecretName githubTokenCreationUrl
-            }
-          }`,
-        }),
-      )
-      const body = (await response.json()) as {
-        data: { repositoryCredentials: Array<Record<string, unknown>> }
-      }
-
-      expect(body.data.repositoryCredentials).toEqual([
-        {
-          repositoryId: repository.id,
-          configured: true,
-          githubTokenSecretName: "AZURE_DEVOPS_TOKEN_ACME_WIDGETS",
-          githubTokenCreationUrl:
-            "https://dev.azure.com/acme/_usersSettings/tokens",
-        },
-      ])
-    } finally {
-      if (previous === undefined) delete process.env.AZURE_DEVOPS_EXT_PAT
-      else process.env.AZURE_DEVOPS_EXT_PAT = previous
-    }
-  })
-
-  test("reports unconfigured Azure DevOps when neither vault nor ambient PAT is usable", async () => {
-    const previous = process.env.AZURE_DEVOPS_EXT_PAT
-    delete process.env.AZURE_DEVOPS_EXT_PAT
-    const azureDevOpsRepository = {
-      ...repository,
-      forge: "azure-devops" as const,
-      forgeHost: "dev.azure.com",
-      projectPath: "acme/widgets",
-    }
-    await runtime.dispose()
-    runtime = makeRuntime(
-      {
-        listRepositories: Effect.succeed([azureDevOpsRepository]),
-      },
-      {
-        findSecrets: () => Effect.succeed([null]),
-      },
-    )
-
-    try {
-      const response = await createGraphqlApi(runtime).fetch(
-        graphqlRequest({
-          query: `query {
-            repositoryCredentials { repositoryId configured }
-          }`,
-        }),
-      )
-
-      expect(await response.json()).toEqual({
-        data: {
-          repositoryCredentials: [
-            { repositoryId: repository.id, configured: false },
-          ],
-        },
-      })
-    } finally {
-      if (previous === undefined) delete process.env.AZURE_DEVOPS_EXT_PAT
-      else process.env.AZURE_DEVOPS_EXT_PAT = previous
-    }
-  })
-
-  test("reports vault-backed Azure DevOps credential status", async () => {
-    const previous = process.env.AZURE_DEVOPS_EXT_PAT
-    delete process.env.AZURE_DEVOPS_EXT_PAT
-    const azureDevOpsRepository = {
-      ...repository,
-      forge: "azure-devops" as const,
-      forgeHost: "dev.azure.com",
-      projectPath: "acme/widgets",
-    }
-    await runtime.dispose()
-    runtime = makeRuntime(
-      {
-        listRepositories: Effect.succeed([azureDevOpsRepository]),
-      },
-      {
-        findSecrets: (inputs) =>
-          Effect.succeed(
-            inputs.map(({ provider, account }) =>
-              provider === "azure-devops" && account === "acme/widgets"
-                ? "AZURE_DEVOPS_TOKEN_CUSTOM"
-                : null,
-            ),
-          ),
-      },
-    )
-
-    try {
-      const response = await createGraphqlApi(runtime).fetch(
-        graphqlRequest({
-          query: `query {
-            repositoryCredentials {
-              repositoryId configured githubTokenSecretName githubTokenCreationUrl
-            }
-          }`,
-        }),
-      )
-
-      expect(await response.json()).toEqual({
-        data: {
-          repositoryCredentials: [
-            {
-              repositoryId: repository.id,
-              configured: true,
-              githubTokenSecretName: "AZURE_DEVOPS_TOKEN_CUSTOM",
-              githubTokenCreationUrl:
-                "https://dev.azure.com/acme/_usersSettings/tokens",
-            },
-          ],
-        },
-      })
-    } finally {
-      if (previous === undefined) delete process.env.AZURE_DEVOPS_EXT_PAT
-      else process.env.AZURE_DEVOPS_EXT_PAT = previous
-    }
-  })
-
   test("opens Keymaxxer setup for a missing Azure DevOps repository token", async () => {
     const azureDevOpsRepository = {
       ...repository,
@@ -5292,53 +4964,6 @@ describe("GraphQL API", () => {
       tags: "ready-for-agent,harness,azure-devops",
     })
     expect(ensured).toEqual([repository.id])
-  })
-
-  test("Azure DevOps repositoryCredentials falls through to ambient when vault never resolves", async () => {
-    const previous = process.env.AZURE_DEVOPS_EXT_PAT
-    process.env.AZURE_DEVOPS_EXT_PAT = "pat-value"
-    const azureDevOpsRepository = {
-      ...repository,
-      forge: "azure-devops" as const,
-      forgeHost: "dev.azure.com",
-      projectPath: "acme/widgets",
-    }
-    await runtime.dispose()
-    runtime = makeRuntime(
-      {
-        listRepositories: Effect.succeed([azureDevOpsRepository]),
-      },
-      {
-        findSecrets: () => Effect.never,
-      },
-    )
-
-    try {
-      const started = Date.now()
-      const response = await createGraphqlApi(runtime, {
-        keymaxxerMetadataTimeout: Duration.millis(50),
-      }).fetch(
-        graphqlRequest({
-          query: `query {
-            repositoryCredentials { repositoryId configured }
-          }`,
-        }),
-      )
-      const elapsedMs = Date.now() - started
-
-      expect(response.status).toBe(200)
-      expect(await response.json()).toEqual({
-        data: {
-          repositoryCredentials: [
-            { repositoryId: repository.id, configured: true },
-          ],
-        },
-      })
-      expect(elapsedMs).toBeLessThan(2_000)
-    } finally {
-      if (previous === undefined) delete process.env.AZURE_DEVOPS_EXT_PAT
-      else process.env.AZURE_DEVOPS_EXT_PAT = previous
-    }
   })
 
   test.each([
@@ -12671,94 +12296,6 @@ describe("GraphQL API", () => {
     expect(enqueued).toBe(true)
   })
 
-  test("bounds repositoryCredentials wait when Keymaxxer never resolves", async () => {
-    await runtime.dispose()
-    runtime = makeRuntime(
-      {},
-      {
-        findSecrets: () => Effect.never,
-      },
-    )
-
-    const started = Date.now()
-    const response = await createGraphqlApi(runtime, {
-      keymaxxerMetadataTimeout: Duration.millis(50),
-    }).fetch(
-      graphqlRequest({
-        query: `query {
-          repositoryCredentials {
-            repositoryId
-            configured
-          }
-        }`,
-      }),
-    )
-    const elapsedMs = Date.now() - started
-
-    expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({
-      data: null,
-      errors: [
-        expect.objectContaining({
-          message: expect.stringMatching(
-            /Keymaxxer did not respond in time|vault unlock|secret-use approval/i,
-          ),
-          extensions: { code: "KEYMAXXER_ERROR" },
-        }),
-      ],
-    })
-    expect(elapsedMs).toBeLessThan(2_000)
-  })
-
-  test("GitLab repositoryCredentials falls through to ambient when vault never resolves", async () => {
-    const gitlabRepository = {
-      ...repository,
-      forge: "gitlab" as const,
-      forgeHost: "git.drupalcode.org",
-      projectPath: "project/oauth_client",
-    }
-    await runtime.dispose()
-    runtime = makeRuntime(
-      {
-        listRepositories: Effect.succeed([gitlabRepository]),
-      },
-      {
-        findSecrets: () => Effect.never,
-      },
-      {},
-      {},
-      {},
-      {},
-      {},
-      {
-        hasCredentials: () => Effect.succeed(true),
-        hasAmbientCredentials: () => Effect.succeed(true),
-      },
-    )
-
-    const started = Date.now()
-    const response = await createGraphqlApi(runtime, {
-      keymaxxerMetadataTimeout: Duration.millis(50),
-    }).fetch(
-      graphqlRequest({
-        query: `query {
-          repositoryCredentials { repositoryId configured }
-        }`,
-      }),
-    )
-    const elapsedMs = Date.now() - started
-
-    expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({
-      data: {
-        repositoryCredentials: [
-          { repositoryId: repository.id, configured: true },
-        ],
-      },
-    })
-    expect(elapsedMs).toBeLessThan(2_000)
-  })
-
   test("activates GitLab polling via ambient after vault metadata timeout", async () => {
     let ensured = false
     await runtime.dispose()
@@ -12783,7 +12320,6 @@ describe("GraphQL API", () => {
       {},
       {},
       {
-        hasCredentials: () => Effect.succeed(true),
         hasAmbientCredentials: () => Effect.succeed(true),
       },
     )

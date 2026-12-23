@@ -19,7 +19,8 @@ const graphql = createHarnessGraphqlClient({ batch: true, timeoutMs: 10_000 })
 
 type RepositoryCredential = {
   repositoryId: string
-  configured: boolean
+  /** Null until the Harness first checks the credential. */
+  configured: boolean | null
   githubTokenSecretName: string
   githubTokenCreationUrl: string
 }

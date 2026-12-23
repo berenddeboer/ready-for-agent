@@ -19,6 +19,10 @@ type Query {
   """
   directoryPickerAvailable: Boolean!
   repositories(repositoryId: ID): [Repository!]!
+  """
+  Credential details last saved by background checks or token setup. Reading
+  this field never contacts Keymaxxer or the Forge.
+  """
   repositoryCredentials: [RepositoryCredential!]!
   """
   GitHub connection warnings held by the Harness. Makes no outside call.
@@ -1163,7 +1167,10 @@ type GitHubConnection {
 
 type RepositoryCredential {
   repositoryId: ID!
-  configured: Boolean!
+  """
+  Null until the credential is first checked.
+  """
+  configured: Boolean
   githubTokenSecretName: String!
   githubTokenCreationUrl: String!
 }

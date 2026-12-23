@@ -290,14 +290,11 @@ describe("Azure DevOps getAuthenticatedUserLogin", () => {
   })
 })
 
-describe("Azure DevOps hasCredentials / hasAmbientCredentials", () => {
+describe("Azure DevOps hasAmbientCredentials", () => {
   test("reports credentials only when a token is configured", async () => {
     const withToken = makeAzureDevOpsServiceFromToken("test-pat", fetch)
     const withoutToken = makeAzureDevOpsServiceFromToken("", fetch)
 
-    await expect(
-      Effect.runPromise(withToken.hasCredentials(repository)),
-    ).resolves.toBe(true)
     await expect(
       Effect.runPromise(withToken.hasAmbientCredentials(repository)),
     ).resolves.toBe(true)
@@ -306,7 +303,7 @@ describe("Azure DevOps hasCredentials / hasAmbientCredentials", () => {
     // (a token argument was supplied); the meaningful case for callers is the
     // Live layer, which only builds a service when the env var resolves.
     await expect(
-      Effect.runPromise(withoutToken.hasCredentials(repository)),
+      Effect.runPromise(withoutToken.hasAmbientCredentials(repository)),
     ).resolves.toBe(true)
   })
 })

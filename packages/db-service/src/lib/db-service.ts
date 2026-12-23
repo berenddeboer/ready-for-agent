@@ -380,7 +380,8 @@ const repositorySelectColumns = `id, forge, issue_tracker, forge_host, project_p
              include_all_issue_authors, wait_for_ready_for_review_checks,
              automatic_ci_repair,
              linear_project_id, linear_project_name, linear_workflow_statuses,
-             issues_reconciled_at, saved_pull_request_count`
+             issues_reconciled_at, saved_pull_request_count,
+             credential_configured, credential_secret_name`
 
 const issueSelectColumns = `id, repository_id, issue_number, issue_tracker,
                 issue_native_id, issue_display_id, title, body, url, state,
@@ -444,6 +445,8 @@ const toRepositoryRecord = (row: RepositorySqlRow): RepositoryRecord =>
     ),
     issuesReconciledAt: row.issuesReconciledAt,
     savedPullRequestCount: row.savedPullRequestCount,
+    credentialConfigured: row.credentialConfigured,
+    credentialSecretName: row.credentialSecretName,
   })
 
 const toIssueRecord = (
@@ -493,6 +496,12 @@ type PullRequestCountAttempt = {
   readonly previousCount: number | null
 }
 
+export type RepositoryCredentialDetails = {
+  readonly configured: boolean
+  /** Keymaxxer secret name, never the token. */
+  readonly secretName: string | null
+}
+
 export interface DbServiceShape {
   readonly repositoryChanges: Stream.Stream<void>
   readonly issueChanges: Stream.Stream<string>
@@ -512,6 +521,18 @@ export interface DbServiceShape {
   readonly savePullRequestCount: (
     attempt: PullRequestCountAttempt,
     count: number,
+  ) => Effect.Effect<void, DatabaseError>
+  /**
+   * Save display-only credential details, unless the Repository was removed or
+   * now points at another project. With `ifUnchanged`, also skip when the saved
+   * details differ from those on `repository`, so a check that started before
+   * token setup cannot overwrite its result. Publishes `repositoryChanges` only
+   * when the details change.
+   */
+  readonly saveRepositoryCredential: (
+    repository: RepositoryRecord,
+    details: RepositoryCredentialDetails,
+    options?: { readonly ifUnchanged?: boolean },
   ) => Effect.Effect<void, DatabaseError>
   /**
    * Save the outcome of the latest completed operation for one GitHub
@@ -1880,7 +1901,9 @@ export const DbServiceLive = Layer.effect(
                      ? `saved_pull_request_count = NULL,
                  pull_request_count_observed_at = NULL,
                  pull_request_count_attempt_id = NULL,
-                 pull_request_count_attempted_at = NULL,`
+                 pull_request_count_attempted_at = NULL,
+                 credential_configured = NULL,
+                 credential_secret_name = NULL,`
                      : ""
                  }
                  paused = ?,
@@ -3088,6 +3111,30 @@ export const DbServiceLive = Layer.effect(
       },
     )
 
+    const saveRepositoryCredential = Effect.fn(
+      "DbService.saveRepositoryCredential",
+    )(function* (
+      repository: RepositoryRecord,
+      { configured, secretName }: RepositoryCredentialDetails,
+      options?: { readonly ifUnchanged?: boolean },
+    ) {
+      const unchanged = options?.ifUnchanged
+        ? sql`AND credential_configured IS ${repository.credentialConfigured}
+            AND credential_secret_name IS ${repository.credentialSecretName}`
+        : sql``
+      const saved = yield* sql`
+        UPDATE repository SET credential_configured = ${configured},
+          credential_secret_name = ${secretName}
+        WHERE id = ${repository.id} AND forge = ${repository.forge}
+          AND forge_host = ${repository.forgeHost}
+          AND project_path = ${repository.projectPath} COLLATE NOCASE
+          AND (credential_configured IS NOT ${configured}
+            OR credential_secret_name IS NOT ${secretName})
+          ${unchanged}
+        RETURNING id`.pipe(Effect.mapError(toDatabaseError))
+      if (saved.length > 0) yield* publishRepositoryChanged()
+    })
+
     const recordGitHubAuthentication = Effect.fn(
       "DbService.recordGitHubAuthentication",
     )(function* (credential: string, outcome: "succeeded" | "failed") {
@@ -3138,6 +3185,7 @@ export const DbServiceLive = Layer.effect(
       notifyRepositoriesChanged: publishRepositoryChanged(),
       beginPullRequestCount,
       savePullRequestCount,
+      saveRepositoryCredential,
       recordGitHubAuthentication,
       listGitHubAuthenticationFailures,
       getConfig,

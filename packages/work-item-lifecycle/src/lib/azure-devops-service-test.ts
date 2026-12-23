@@ -25,7 +25,6 @@ export const stubAzureDevOpsServiceLayer = (
           defaultBranch: "refs/heads/main",
           observations: [],
         }),
-      hasCredentials: () => Effect.succeed(true),
       hasAmbientCredentials: () => Effect.succeed(true),
       getOpenPullRequestNumber: () => Effect.succeed(1),
       findOpenPullRequestNumber: () => Effect.succeed(1),

@@ -2596,6 +2596,41 @@ describe("DbService", () => {
       ))
   })
 
+  describe("saved credential details", () => {
+    it("clears details and rejects old results when the project changes or is removed", () =>
+      runTest(
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const details = { configured: true, secretName: "MY_TOKEN" }
+          let repository = yield* db.addRepository(sampleInput)
+          expect(repository.credentialConfigured).toBeNull()
+          for (const change of [
+            { projectPath: "acme/gadgets" },
+            { forgeHost: "git.example.com" },
+            { forge: "gitlab" as const },
+          ]) {
+            yield* db.saveRepositoryCredential(repository, details)
+            const edited = yield* db.updateRepositorySettings(
+              settingsInput(repository.id, { includeAllIssueAuthors: true }),
+            )
+            expect(edited.credentialConfigured).toBe(true)
+            expect(edited.credentialSecretName).toBe("MY_TOKEN")
+            const previous = repository
+            repository = yield* db.updateRepositorySettings(
+              settingsInput(repository.id, change),
+            )
+            yield* db.saveRepositoryCredential(previous, details)
+            const [saved] = yield* db.listRepositories
+            expect(saved?.credentialConfigured).toBeNull()
+            expect(saved?.credentialSecretName).toBeNull()
+          }
+          yield* db.removeRepository(repository.id)
+          yield* db.saveRepositoryCredential(repository, details)
+          expect(yield* db.listRepositories).toEqual([])
+        }),
+      ))
+  })
+
   describe("listRepositories", () => {
     it("returns an empty list when none exist", () =>
       runTest(

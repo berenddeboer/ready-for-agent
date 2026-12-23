@@ -92,7 +92,9 @@ describe("Keymaxxer-backed Azure DevOps layer", () => {
 
         yield* Effect.gen(function* () {
           const azureDevOps = yield* AzureDevOpsService
-          expect(yield* azureDevOps.hasCredentials(repository)).toBe(true)
+          expect(yield* azureDevOps.hasAmbientCredentials(repository)).toBe(
+            true,
+          )
         }).pipe(Effect.provide(layer))
 
         expect(addCalled).toBe(false)
@@ -207,30 +209,6 @@ describe("Keymaxxer-backed Azure DevOps layer", () => {
       }),
   )
 
-  it.effect("hasCredentials is true when vault holds the secret", () =>
-    Effect.gen(function* () {
-      const keymaxxerLayer = Layer.succeed(KeymaxxerService, {
-        initialize: Effect.void,
-        findSecret: ({ account }) =>
-          Effect.succeed(
-            account === vaultAccount ? "AZURE_DEVOPS_TOKEN_ACME_WIDGETS" : null,
-          ),
-        findSecrets: () => Effect.die("not used"),
-        hasSecret: () => Effect.die("not used"),
-        addSecret: () => Effect.die("not used"),
-        runWithSecrets: () => Effect.die("not used"),
-      })
-      const layer = keymaxxerAzureDevOpsLayer({
-        workspaceRoot: "/workspace",
-      }).pipe(Layer.provide(keymaxxerLayer), Layer.provide(platformLayer))
-
-      yield* Effect.gen(function* () {
-        const azureDevOps = yield* AzureDevOpsService
-        expect(yield* azureDevOps.hasCredentials(repository)).toBe(true)
-      }).pipe(Effect.provide(layer))
-    }),
-  )
-
   it.effect("maps helper exit code 2 to project unavailable", () =>
     Effect.gen(function* () {
       const keymaxxerLayer = Layer.succeed(KeymaxxerService, {
@@ -253,56 +231,6 @@ describe("Keymaxxer-backed Azure DevOps layer", () => {
 
       expect(error).toBeInstanceOf(AzureDevOpsProjectUnavailableError)
     }),
-  )
-
-  it.effect(
-    "hasCredentials fails open when vault is unavailable and ambient is absent",
-    () =>
-      Effect.gen(function* () {
-        let ambientChecked = false
-        const keymaxxerLayer = Layer.succeed(KeymaxxerService, {
-          initialize: Effect.void,
-          findSecret: () =>
-            Effect.fail(keymaxxerError("findSecret", "sidecar unavailable")),
-          findSecrets: () => Effect.die("not used"),
-          hasSecret: () => Effect.die("not used"),
-          addSecret: () => Effect.die("not used"),
-          runWithSecrets: () => Effect.die("not used"),
-        })
-        const layer = keymaxxerAzureDevOpsLayer({
-          workspaceRoot: "/workspace",
-          makeService: () => ({
-            verifyProject: (candidate) => Effect.succeed(candidate),
-            getAuthenticatedUserLogin: () => Effect.succeed("operator"),
-            listReadyIssues: () => Effect.succeed([]),
-            hasCredentials: () =>
-              Effect.sync(() => {
-                ambientChecked = true
-                return false
-              }),
-            hasAmbientCredentials: () =>
-              Effect.sync(() => {
-                ambientChecked = true
-                return false
-              }),
-            ...azureLifecycleStub,
-          }),
-          makeAnonymousService: () => ({
-            verifyProject: (candidate) => Effect.succeed(candidate),
-            getAuthenticatedUserLogin: () => Effect.succeed("anonymous"),
-            listReadyIssues: () => Effect.succeed([]),
-            hasCredentials: () => Effect.succeed(false),
-            hasAmbientCredentials: () => Effect.succeed(false),
-            ...azureLifecycleStub,
-          }),
-        }).pipe(Layer.provide(keymaxxerLayer), Layer.provide(platformLayer))
-
-        yield* Effect.gen(function* () {
-          const azureDevOps = yield* AzureDevOpsService
-          expect(yield* azureDevOps.hasCredentials(repository)).toBe(true)
-        }).pipe(Effect.provide(layer))
-        expect(ambientChecked).toBe(false)
-      }),
   )
 
   it.effect("creates a draft pull request through the vault secret", () =>
@@ -471,7 +399,6 @@ describe("Keymaxxer-backed Azure DevOps layer", () => {
             ambientListCalls += 1
             return Effect.succeed([])
           },
-          hasCredentials: () => Effect.succeed(true),
           hasAmbientCredentials: () => Effect.succeed(true),
           ...azureLifecycleStub,
         }),
@@ -718,7 +645,6 @@ describe("Keymaxxer-backed Azure DevOps layer", () => {
             verifyProject: (candidate) => Effect.succeed(candidate),
             getAuthenticatedUserLogin: () => Effect.succeed("operator"),
             listReadyIssues: () => Effect.succeed([]),
-            hasCredentials: () => Effect.succeed(true),
             hasAmbientCredentials: () => Effect.succeed(true),
             ...azureLifecycleStub,
             listCiGateCatalog: () => {
@@ -898,7 +824,6 @@ describe("Keymaxxer-backed Azure DevOps layer", () => {
                 Effect.succeed(candidate),
               getAuthenticatedUserLogin: () => Effect.succeed("operator"),
               listReadyIssues: () => Effect.succeed([]),
-              hasCredentials: () => Effect.succeed(true),
               hasAmbientCredentials: () => Effect.succeed(true),
               ...azureLifecycleStub,
             },

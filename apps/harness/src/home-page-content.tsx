@@ -110,6 +110,7 @@ import {
   type Forge,
   type Repository,
   decodeForge,
+  forgeDisplayName,
   openPullRequestCountPresentation,
   repositoriesQuery,
 } from "./repositories-query.js"
@@ -3016,7 +3017,17 @@ function RepositoryCard({
                 </dd>
               </div>
             </dl>
-            {!repository.credential.configured &&
+            {repository.credential.configured === null && (
+              <Banner
+                className="mt-5"
+                tone="guidance"
+                tag="Checking"
+                role="status"
+              >
+                Checking {forgeDisplayName(repository.forge)} credential
+              </Banner>
+            )}
+            {repository.credential.configured === false &&
               repository.forge === "github" && (
                 <Banner
                   className="mt-5"
@@ -3095,7 +3106,7 @@ function RepositoryCard({
                   ) : null}
                 </Banner>
               )}
-            {!repository.credential.configured &&
+            {repository.credential.configured === false &&
               repository.forge === "gitlab" && (
                 <Banner
                   className="mt-5"
@@ -3186,7 +3197,7 @@ function RepositoryCard({
                   ) : null}
                 </Banner>
               )}
-            {!repository.credential.configured &&
+            {repository.credential.configured === false &&
               repository.forge === "azure-devops" && (
                 <Banner
                   className="mt-5"
@@ -3274,19 +3285,20 @@ function RepositoryCard({
                   type="button"
                   className={ui.iconBtn}
                   disabled={
-                    refreshingIssues || !repository.credential.configured
+                    refreshingIssues ||
+                    repository.credential.configured === false
                   }
                   onClick={() => refreshIssues.mutate()}
                   aria-label={
                     refreshingIssues ? "Refreshing issues" : "Refresh issues"
                   }
                   title={
-                    repository.credential.configured
-                      ? "Refresh issues"
-                      : refreshIssuesUnauthenticatedTitle({
+                    repository.credential.configured === false
+                      ? refreshIssuesUnauthenticatedTitle({
                           forge: repository.forge,
                           issueTracker: repository.issueTracker,
                         })
+                      : "Refresh issues"
                   }
                 >
                   <svg

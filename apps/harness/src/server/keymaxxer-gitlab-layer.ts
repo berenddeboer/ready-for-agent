@@ -420,17 +420,6 @@ export const keymaxxerGitLabLayer = (options: {
         observeCiGate: Effect.fn("KeymaxxerGitLab.observeCiGate")(
           ciPrChecks.observeCiGate,
         ),
-        hasCredentials: Effect.fn("KeymaxxerGitLab.hasCredentials")(
-          (repository) =>
-            Effect.gen(function* () {
-              const probe = yield* probeVaultSecret(repository)
-              if (probe.kind === "secret") return true
-              // Temporary Keymaxxer hang/lock is not a clean miss: fail open so
-              // job-worker polling membership does not drop vault-only repos.
-              if (probe.kind === "unavailable") return true
-              return yield* ambient.hasAmbientCredentials(repository)
-            }),
-        ),
         hasAmbientCredentials: Effect.fn(
           "KeymaxxerGitLab.hasAmbientCredentials",
         )((repository) => ambient.hasAmbientCredentials(repository)),

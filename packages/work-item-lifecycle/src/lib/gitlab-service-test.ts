@@ -21,7 +21,6 @@ export const stubGitLabServiceLayer = (
       verifyProject: (repository) => Effect.succeed(repository),
       getAuthenticatedUserLogin: () => Effect.succeed("test-operator"),
       listReadyIssues: () => Effect.succeed([]),
-      hasCredentials: () => Effect.succeed(true),
       hasAmbientCredentials: () => Effect.succeed(true),
       getOpenPullRequestNumber: () => Effect.succeed(1),
       findOpenPullRequestNumber: () => Effect.succeed(1),

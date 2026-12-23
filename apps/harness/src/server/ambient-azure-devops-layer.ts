@@ -20,7 +20,7 @@ import {
  * Harness startup entirely for installs with no Azure DevOps Repository.
  * This layer instead reads the PAT from the same `environment` record the
  * ambient GitHub/GitLab layers already thread through (so tests can inject
- * it), tolerating an absent PAT the same way `hasCredentials` already
+ * it), tolerating an absent PAT the same way `hasAmbientCredentials` already
  * reports `false` rather than throwing. When Keymaxxer is enabled the
  * vault-first sibling (`keymaxxer-azure-devops-layer.ts`) wraps this as
  * the ambient fallback.

@@ -156,12 +156,13 @@ const keymaxxerLayer = (
     `${repository.projectPath}`,
     `${otherRepository.projectPath}`,
   ]),
+  credentialedProvider = "github",
 ) =>
   Layer.succeed(KeymaxxerService, {
     initialize: Effect.void,
     findSecret: ({ account, provider }) =>
       Effect.succeed(
-        provider === "github" && credentialedAccounts.has(account)
+        provider === credentialedProvider && credentialedAccounts.has(account)
           ? `GITHUB_TOKEN_${account.replace("/", "_").toUpperCase()}`
           : null,
       ),
@@ -175,7 +176,6 @@ const defaultGitlabLayer = Layer.succeed(GitLabService, {
   verifyProject: (repository) => Effect.succeed(repository),
   getAuthenticatedUserLogin: () => Effect.succeed("test-operator"),
   listReadyIssues: () => Effect.succeed([]),
-  hasCredentials: () => Effect.succeed(true),
   hasAmbientCredentials: () => Effect.succeed(true),
   getOpenPullRequestNumber: () => Effect.succeed(1),
   findOpenPullRequestNumber: () => Effect.succeed(null),
@@ -213,7 +213,6 @@ const defaultAzureDevOpsShape = {
   listCiGateCatalog: () => Effect.succeed([]),
   observeCiGate: () =>
     Effect.succeed({ defaultBranch: "refs/heads/main", observations: [] }),
-  hasCredentials: () => Effect.succeed(true),
   hasAmbientCredentials: () => Effect.succeed(true),
   getOpenPullRequestNumber: () => Effect.succeed(1),
   findOpenPullRequestNumber: () => Effect.succeed(null),
@@ -2121,6 +2120,7 @@ describe("Job worker", () => {
       Effect.gen(function* () {
         const job = rawJob(refreshPayload, ISSUE_POLL_QUEUE, repository.id)
         const acknowledged = yield* Deferred.make<string>()
+        let savedMiss = false
         let postponed = false
 
         yield* runScoped(
@@ -2130,6 +2130,7 @@ describe("Job worker", () => {
               samplePollingDelay: Effect.succeed(Duration.seconds(120)),
             }).pipe(Effect.forkScoped({ startImmediately: true }))
             expect(yield* Deferred.await(acknowledged)).toBe(job.jobId)
+            expect(savedMiss).toBe(true)
             expect(postponed).toBe(false)
           }),
           Layer.mergeAll(
@@ -2147,7 +2148,18 @@ describe("Job worker", () => {
                   postponed = true
                 }),
             ),
-            dbLayer(),
+            stubDbServiceLayer({
+              listRepositories: Effect.succeed([repository]),
+              saveRepositoryCredential: (saved, details) =>
+                Effect.sync(() => {
+                  expect(saved.id).toBe(repository.id)
+                  expect(details).toEqual({
+                    configured: false,
+                    secretName: null,
+                  })
+                  savedMiss = true
+                }),
+            }),
             Layer.succeed(IssueReconciler, {
               reconcile: () =>
                 Effect.fail(new DatabaseError({ message: "no credential" })),
@@ -2355,7 +2367,6 @@ describe("Job worker", () => {
             defaultGitlabLayer,
             Layer.succeed(AzureDevOpsService, {
               ...defaultAzureDevOpsShape,
-              hasCredentials: () => Effect.succeed(true),
             }),
             defaultLinearLayer,
             queueLayer(
@@ -2389,7 +2400,7 @@ describe("Job worker", () => {
             // if ever called) — proving the explicit `azure-devops` branch,
             // not a GitHub fallback, gates this Repository's polling
             // eligibility.
-            keymaxxerLayer(new Set()),
+            keymaxxerLayer(new Set(["acme/widgets"]), "azure-devops"),
           ),
         )
       }),

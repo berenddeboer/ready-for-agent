@@ -28,8 +28,8 @@ export const INTERNAL_AZURE_DEVOPS_HELPER_ARG =
   "--ready-for-agent-internal-azure-devops-helper"
 
 /**
- * CLI-backed operations. `hasCredentials`/`hasAmbientCredentials` are
- * synchronous local checks (no vault secret needed) and never need a
+ * CLI-backed operations. `hasAmbientCredentials` is a
+ * synchronous local check (no vault secret needed) and never needs a
  * subprocess, matching GitLab's helper operation set. CI Gate catalog
  * and observation run through the same helper path as other REST
  * operations. `countOpenNonDraftPullRequests` still fails with

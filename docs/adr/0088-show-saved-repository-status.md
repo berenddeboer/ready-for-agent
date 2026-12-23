@@ -14,6 +14,12 @@ through an outage or a token change. Until the first successful observation
 for the current GitHub or GitLab project, Repos shows the count as unavailable.
 This keeps page reads and local actions responsive even during a slow lookup.
 
+Credential details follow the same rule. The credential check that gates Issue
+Polling saves whether each Repository has a credential and its Keymaxxer secret
+name, never the token. A check that Keymaxxer cannot answer keeps the last saved
+details. They are for display only: Forge operations resolve credentials when
+they run.
+
 ## PR counts and Issue refreshes
 
 Each due count gets ten seconds, including admission and retries. Shortening
