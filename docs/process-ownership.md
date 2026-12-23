@@ -42,6 +42,12 @@ it, and retry. For example, use `lsof <file>` on macOS and Linux, or Resource
 Monitor on Windows. On Windows an interrupted Git command can also leave
 `index.lock` behind. Delete it once no Git command is running.
 
+After a harness crash, Reset can report that a process from the earlier run is
+still running. Look up that process ID before you stop anything. Windows can give
+the ID of a finished process to an unrelated program, and the harness cannot tell
+them apart there. If the program is unrelated, close it or restart Windows, then
+Reset again. The harness never ends that process itself.
+
 Stronger cleanup is tracked in Linear as BER-158 (Windows) and BER-159 (macOS
 and other Linux hosts).
 
