@@ -2,6 +2,20 @@ import { toGraphQLError } from "../src/lib/to-graphql-error.js"
 import { describe, expect, test } from "bun:test"
 
 describe("toGraphQLError", () => {
+  test("maps GitHubThrottledError to GITHUB_THROTTLED with its retry time", () => {
+    const retryAt = Date.parse("2026-08-07T12:00:00.000Z")
+
+    const gqlError = toGraphQLError({ _tag: "GitHubThrottledError", retryAt })
+
+    expect(gqlError.message).toBe(
+      "GitHub is throttling Harness requests until 2026-08-07T12:00:00.000Z",
+    )
+    expect(gqlError.extensions).toMatchObject({
+      code: "GITHUB_THROTTLED",
+      retryAt,
+    })
+  })
+
   test("maps CiRepairNotAvailableError to CI_REPAIR_NOT_AVAILABLE", () => {
     const error = {
       _tag: "CiRepairNotAvailableError" as const,

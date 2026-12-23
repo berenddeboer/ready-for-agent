@@ -40,12 +40,9 @@ describe("repository header pull request count", () => {
     ).toBe("0")
   })
 
-  test("Repos selects only the saved count with the repository list", () => {
+  test("Repos selects the saved count with the repository list", () => {
     const source = repositoriesQuerySource()
     expect(source).toContain("savedPullRequestCount: true")
-    expect(source).not.toContain("pullRequestCount: true")
-    expect(source).not.toContain("pullRequestCountObservation:")
-    expect(homeSource()).not.toContain("pullRequestCountObservation:")
   })
 
   test("header renders the count immediately after the repository name", () => {

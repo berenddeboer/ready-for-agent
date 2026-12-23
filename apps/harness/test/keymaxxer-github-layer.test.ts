@@ -163,14 +163,10 @@ describe("Keymaxxer-backed GitHub layer", () => {
           expect(yield* github.getAuthenticatedUserLogin(healthy)).toBe(
             "rotated",
           )
-          const generation = github.pullRequestCountGeneration?.(acmeWidgets)
           expired.delete(acmeWidgets.projectPath)
           yield* TestClock.adjust("2 minutes")
           expect(lookups.at(-1)).toBe(acmeWidgets.projectPath)
           expect(recovered).toBe(2)
-          expect(github.pullRequestCountGeneration?.(acmeWidgets)).toBe(
-            generation,
-          )
           const afterRecovery = lookups.length
           yield* TestClock.adjust("10 minutes")
           expect(lookups).toHaveLength(afterRecovery)
@@ -1199,7 +1195,7 @@ describe("Keymaxxer-backed GitHub layer", () => {
   )
 
   it.effect(
-    "empty stdout on exit 0 is a decode error and is not success-cached as zero",
+    "empty stdout on exit 0 is a decode error rather than a zero count",
     () =>
       Effect.gen(function* () {
         const runs: RunWithSecretsInput[] = []
@@ -1227,7 +1223,6 @@ describe("Keymaxxer-backed GitHub layer", () => {
         })
         const layer = keymaxxerGitHubLayer({
           workspaceRoot: "/workspace",
-          openPullRequestCountFreshnessMs: 60_000,
         }).pipe(
           Layer.provide(keymaxxerLayer),
           Layer.provideMerge(TestClock.layer()),
@@ -1240,7 +1235,6 @@ describe("Keymaxxer-backed GitHub layer", () => {
           )
           expect(Exit.isFailure(first)).toBe(true)
 
-          // Failure TTL is zero; no clock advance needed for a retry.
           const second =
             yield* github.countOpenNonDraftPullRequests(acmeWidgets)
           expect(second).toBe(3)
@@ -1628,119 +1622,7 @@ describe("Keymaxxer-backed GitHub layer", () => {
     }),
   )
 
-  // Real wall-clock coordination: hold the helper open so concurrent callers
-  // join one in-flight Cache lookup rather than racing TestClock.
-  it.live(
-    "concurrent count requests for one Repository share one Keymaxxer helper",
-    () =>
-      Effect.gen(function* () {
-        const runs: RunWithSecretsInput[] = []
-        const helperStarted = yield* Deferred.make<void>()
-        const releaseHelper = yield* Deferred.make<void>()
-        const keymaxxerLayer = Layer.succeed(KeymaxxerService, {
-          initialize: Effect.void,
-          findSecret: () => Effect.succeed("GITHUB_TOKEN_ACME_WIDGETS"),
-          findSecrets: () => Effect.die("not used"),
-          hasSecret: () => Effect.die("not used"),
-          addSecret: () => Effect.die("not used"),
-          runWithSecrets: (input) =>
-            Effect.gen(function* () {
-              runs.push(input)
-              yield* Deferred.succeed(helperStarted, undefined)
-              yield* Deferred.await(releaseHelper)
-              return {
-                exitCode: 0,
-                stdout: "7",
-                stderr: successfulHelperControl,
-              }
-            }),
-        })
-        const layer = keymaxxerGitHubLayer({
-          workspaceRoot: "/workspace",
-        }).pipe(Layer.provide(keymaxxerLayer))
-
-        const fiber = yield* Effect.gen(function* () {
-          const github = yield* GitHubService
-          return yield* Effect.all(
-            [
-              github.countOpenNonDraftPullRequests(acmeWidgets),
-              github.countOpenNonDraftPullRequests(acmeWidgets),
-            ],
-            { concurrency: 2 },
-          )
-        }).pipe(Effect.provide(layer), Effect.forkChild)
-
-        yield* Deferred.await(helperStarted)
-        expect(runs).toHaveLength(1)
-        yield* Deferred.succeed(releaseHelper, undefined)
-        const counts = yield* Fiber.join(fiber)
-
-        expect(counts).toEqual([7, 7])
-        expect(runs).toHaveLength(1)
-        expect(runs[0]?.command).toContain(
-          "count-open-non-draft-pull-requests.ts",
-        )
-        expect(runs[0]?.secrets).toEqual(["GITHUB_TOKEN_ACME_WIDGETS"])
-      }),
-  )
-
-  it("concurrent count joiners survive cancel of the cache owner fiber", async () => {
-    // A concurrent waiter keeps the shared lookup alive when its owner aborts.
-    const runs: RunWithSecretsInput[] = []
-    let releaseHelper: (() => void) | undefined
-    const helperHeld = new Promise<void>((resolve) => {
-      releaseHelper = resolve
-    })
-    let helperStarts = 0
-    const keymaxxerLayer = Layer.succeed(KeymaxxerService, {
-      initialize: Effect.void,
-      findSecret: () => Effect.succeed("GITHUB_TOKEN_ACME_WIDGETS"),
-      findSecrets: () => Effect.die("not used"),
-      hasSecret: () => Effect.die("not used"),
-      addSecret: () => Effect.die("not used"),
-      runWithSecrets: (input) =>
-        Effect.gen(function* () {
-          runs.push(input)
-          helperStarts += 1
-          yield* Effect.promise(() => helperHeld)
-          return { exitCode: 0, stdout: "7", stderr: successfulHelperControl }
-        }),
-    })
-    const runtime = ManagedRuntime.make(
-      keymaxxerGitHubLayer({ workspaceRoot: "/workspace" }).pipe(
-        Layer.provide(keymaxxerLayer),
-      ),
-    )
-    await runtime.context()
-
-    const countOnce = Effect.gen(function* () {
-      const github = yield* GitHubService
-      return yield* github.countOpenNonDraftPullRequests(acmeWidgets)
-    })
-
-    const ownerController = new AbortController()
-    const owner = runtime
-      .runPromise(countOnce, { signal: ownerController.signal })
-      .catch(() => undefined)
-    const joiner = runtime.runPromise(countOnce)
-
-    for (let i = 0; i < 100 && helperStarts < 1; i += 1) {
-      await Bun.sleep(5)
-    }
-    expect(helperStarts).toBe(1)
-    ownerController.abort()
-    await owner
-    releaseHelper?.()
-
-    try {
-      expect(await joiner).toBe(7)
-      expect(runs).toHaveLength(1)
-    } finally {
-      await runtime.dispose()
-    }
-  })
-
-  it("cancels a queued count cache miss before it starts the helper", async () => {
+  it("cancels a queued count before it starts the helper", async () => {
     let releaseActiveHelper: () => void = () => {}
     const activeHelperHeld = new Promise<void>((resolve) => {
       releaseActiveHelper = resolve
@@ -1812,7 +1694,7 @@ describe("Keymaxxer-backed GitHub layer", () => {
       .catch(() => undefined)
 
     try {
-      // The count miss has submitted its background operation behind the held
+      // The count has submitted its background operation behind the held
       // lifecycle operation, so cancellation exercises its queued path.
       await countCoordinatorEntered
       controller.abort()
@@ -2054,237 +1936,7 @@ describe("Keymaxxer-backed GitHub layer", () => {
   )
 
   it.effect(
-    "counts reuse the freshness window until an operation detects invalid credentials",
-    () =>
-      Effect.gen(function* () {
-        const runs: RunWithSecretsInput[] = []
-        let expired = false
-        const keymaxxerLayer = Layer.succeed(KeymaxxerService, {
-          initialize: Effect.void,
-          findSecret: () => Effect.succeed("GITHUB_TOKEN_ACME_WIDGETS"),
-          findSecrets: () => Effect.die("not used"),
-          hasSecret: () => Effect.die("not used"),
-          addSecret: () => Effect.die("not used"),
-          runWithSecrets: (input) => {
-            runs.push(input)
-            if (expired) {
-              return Effect.succeed({
-                exitCode: GITHUB_HELPER_AUTHENTICATION_EXIT_CODE,
-                stdout: "",
-                stderr: "",
-              })
-            }
-            return Effect.succeed({
-              exitCode: 0,
-              stdout: String(runs.length),
-              stderr: successfulHelperControl,
-            })
-          },
-        })
-        const layer = keymaxxerGitHubLayer({
-          workspaceRoot: "/workspace",
-          openPullRequestCountFreshnessMs: 5_000,
-        }).pipe(
-          Layer.provide(keymaxxerLayer),
-          Layer.provideMerge(TestClock.layer()),
-        )
-
-        yield* Effect.gen(function* () {
-          const github = yield* GitHubService
-          const first = yield* github.countOpenNonDraftPullRequests(acmeWidgets)
-          yield* TestClock.adjust(1_000)
-          const second =
-            yield* github.countOpenNonDraftPullRequests(acmeWidgets)
-          expect([first, second]).toEqual([1, 1])
-          expect(runs).toHaveLength(1)
-
-          expired = true
-          const catalogFailure = yield* Effect.flip(
-            github.listCiGateCatalog(acmeWidgets),
-          )
-          expect(catalogFailure).toMatchObject({ statusCode: 401 })
-          const countFailure = yield* Effect.flip(
-            github.countOpenNonDraftPullRequests(acmeWidgets),
-          )
-          expect(countFailure).toMatchObject({ statusCode: 401 })
-          expect(runs).toHaveLength(3)
-        }).pipe(Effect.provide(layer))
-      }),
-  )
-
-  it.effect(
-    "a retired credential's 401 leaves the queued replacement count cached",
-    () =>
-      Effect.gen(function* () {
-        const started = yield* Deferred.make<void>()
-        const release = yield* Deferred.make<void>()
-        let token = "OLD"
-        const runs: RunWithSecretsInput[] = []
-        const vault = Layer.succeed(KeymaxxerService, {
-          initialize: Effect.void,
-          findSecret: () => Effect.succeed(token),
-          findSecrets: () => Effect.die("not used"),
-          hasSecret: () => Effect.die("not used"),
-          addSecret: () => Effect.die("not used"),
-          runWithSecrets: (input) =>
-            Effect.gen(function* () {
-              runs.push(input)
-              if (input.secrets[0] === "OLD") {
-                yield* Deferred.succeed(started, undefined)
-                yield* Deferred.await(release)
-                return {
-                  exitCode: GITHUB_HELPER_AUTHENTICATION_EXIT_CODE,
-                  stdout: "",
-                  stderr: "",
-                }
-              }
-              return {
-                exitCode: 0,
-                stdout: "7",
-                stderr: successfulHelperControl,
-              }
-            }),
-        })
-        const queued = yield* Deferred.make<void>()
-        const coordinator = makeGitHubOperationCoordinator()
-        const layer = makeKeymaxxerGitHubLayer({
-          workspaceRoot: "/workspace",
-        }).pipe(
-          Layer.provide(vault),
-          Layer.provide(idleRecoveryLayer),
-          Layer.provide(
-            Layer.succeed(GitHubOperationCoordinator, {
-              ...coordinator,
-              execute: (input) =>
-                Effect.gen(function* () {
-                  if (token === "NEW")
-                    yield* Deferred.succeed(queued, undefined)
-                  return yield* coordinator.execute(input)
-                }),
-            }),
-          ),
-        )
-        yield* Effect.gen(function* () {
-          const github = yield* GitHubService
-          const count = () => github.countOpenNonDraftPullRequests(acmeWidgets)
-          const old = yield* count().pipe(Effect.flip, Effect.forkChild)
-          yield* Deferred.await(started)
-          token = "NEW"
-          github.pullRequestCountGeneration?.(acmeWidgets, token)
-          const replacement = yield* count().pipe(Effect.forkChild)
-          yield* Deferred.await(queued)
-          yield* Deferred.succeed(release, undefined)
-          expect(yield* Fiber.join(old)).toMatchObject({ statusCode: 401 })
-          expect(yield* Fiber.join(replacement)).toBe(7)
-          expect(yield* count()).toBe(7)
-          expect(runs.map((run) => run.secrets)).toEqual([["OLD"], ["NEW"]])
-        }).pipe(Effect.provide(layer))
-      }),
-  )
-
-  it.effect(
-    "credential changes bypass fresh counts for the previous secret",
-    () =>
-      Effect.gen(function* () {
-        let token = "FIRST"
-        const resolving = yield* Deferred.make<void>()
-        const release = yield* Deferred.make<void>()
-        const runs: RunWithSecretsInput[] = []
-        const vault = Layer.succeed(KeymaxxerService, {
-          initialize: Effect.void,
-          findSecret: () =>
-            Effect.gen(function* () {
-              yield* Deferred.succeed(resolving, undefined)
-              yield* Deferred.await(release)
-              return token
-            }),
-          findSecrets: () => Effect.die("not used"),
-          hasSecret: () => Effect.die("not used"),
-          addSecret: () => Effect.die("not used"),
-          runWithSecrets: (input) => {
-            runs.push(input)
-            return Effect.succeed({
-              exitCode: 0,
-              stdout: String(runs.length),
-              stderr: successfulHelperControl,
-            })
-          },
-        })
-        const layer = keymaxxerGitHubLayer({
-          workspaceRoot: "/workspace",
-        }).pipe(Layer.provide(vault))
-        yield* Effect.gen(function* () {
-          const github = yield* GitHubService
-          const count = () => github.countOpenNonDraftPullRequests(acmeWidgets)
-          const pending = yield* count().pipe(Effect.forkChild)
-          yield* Deferred.await(resolving)
-          const snapshot = github.pullRequestCountGeneration?.(acmeWidgets)
-          const first = github.pullRequestCountGeneration?.(acmeWidgets, token)
-          const joined = yield* count().pipe(Effect.forkChild)
-          yield* Deferred.succeed(release, undefined)
-          expect(yield* Fiber.join(pending)).toBe(1)
-          expect(yield* Fiber.join(joined)).toBe(1)
-          expect(first).toBe(snapshot)
-          expect(github.pullRequestCountGeneration?.(acmeWidgets, token)).toBe(
-            first,
-          )
-          expect(yield* count()).toBe(1)
-          token = "SECOND"
-          github.pullRequestCountGeneration?.(acmeWidgets, token)
-          expect(yield* count()).toBe(2)
-          expect(yield* count()).toBe(2)
-          expect(runs.map((run) => run.secrets)).toEqual([
-            ["FIRST"],
-            ["SECOND"],
-          ])
-        }).pipe(Effect.provide(layer))
-      }),
-  )
-
-  it.effect(
-    "expiry permits a later request to observe a changed GitHub count",
-    () =>
-      Effect.gen(function* () {
-        const runs: RunWithSecretsInput[] = []
-        const keymaxxerLayer = Layer.succeed(KeymaxxerService, {
-          initialize: Effect.void,
-          findSecret: () => Effect.succeed("GITHUB_TOKEN_ACME_WIDGETS"),
-          findSecrets: () => Effect.die("not used"),
-          hasSecret: () => Effect.die("not used"),
-          addSecret: () => Effect.die("not used"),
-          runWithSecrets: (input) => {
-            runs.push(input)
-            return Effect.succeed({
-              exitCode: 0,
-              stdout: String(runs.length * 3),
-              stderr: successfulHelperControl,
-            })
-          },
-        })
-        const layer = keymaxxerGitHubLayer({
-          workspaceRoot: "/workspace",
-          openPullRequestCountFreshnessMs: 5_000,
-        }).pipe(
-          Layer.provide(keymaxxerLayer),
-          Layer.provideMerge(TestClock.layer()),
-        )
-
-        const counts = yield* Effect.gen(function* () {
-          const github = yield* GitHubService
-          const first = yield* github.countOpenNonDraftPullRequests(acmeWidgets)
-          yield* TestClock.adjust(5_000)
-          const second =
-            yield* github.countOpenNonDraftPullRequests(acmeWidgets)
-          return [first, second] as const
-        }).pipe(Effect.provide(layer))
-
-        expect(counts).toEqual([3, 6])
-        expect(runs).toHaveLength(2)
-      }),
-  )
-
-  it.effect(
-    "GitHub and Keymaxxer failures are not stored as successful zero counts",
+    "GitHub and Keymaxxer failures are not reported as zero counts",
     () =>
       Effect.gen(function* () {
         const runs: RunWithSecretsInput[] = []
@@ -2319,7 +1971,6 @@ describe("Keymaxxer-backed GitHub layer", () => {
         })
         const layer = keymaxxerGitHubLayer({
           workspaceRoot: "/workspace",
-          openPullRequestCountFreshnessMs: 60_000,
         }).pipe(
           Layer.provide(keymaxxerLayer),
           Layer.provideMerge(TestClock.layer()),
@@ -2333,82 +1984,20 @@ describe("Keymaxxer-backed GitHub layer", () => {
           )
           expect(Exit.isFailure(requestFailure)).toBe(true)
 
-          // Failure TTL is zero — retries must not see a cached zero.
           const unavailable = yield* Effect.exit(
             github.countOpenNonDraftPullRequests(acmeWidgets),
           )
           expect(Exit.isFailure(unavailable)).toBe(true)
           if (Exit.isFailure(unavailable)) {
             const error = unavailable.cause
-            // Ensure we did not swallow unavailable into a cached zero.
             expect(String(error)).toContain("GitHubRepositoryUnavailableError")
           }
 
           const zero = yield* github.countOpenNonDraftPullRequests(acmeWidgets)
           expect(zero).toBe(0)
-
-          // Genuine zero is success-cached; failures above must not have been.
-          const cachedZero =
-            yield* github.countOpenNonDraftPullRequests(acmeWidgets)
-          expect(cachedZero).toBe(0)
         }).pipe(Effect.provide(layer))
 
         expect(runs).toHaveLength(3)
-      }),
-  )
-
-  it.effect(
-    "a successful count cache hit bypasses a held coordinator permit",
-    () =>
-      Effect.gen(function* () {
-        const lifecycleHelperStarted = yield* Deferred.make<void>()
-        const releaseLifecycleHelper = yield* Deferred.make<void>()
-        let helperCalls = 0
-        const keymaxxerLayer = Layer.succeed(KeymaxxerService, {
-          initialize: Effect.void,
-          findSecret: () => Effect.succeed("GITHUB_TOKEN_ACME_WIDGETS"),
-          findSecrets: () => Effect.die("not used"),
-          hasSecret: () => Effect.die("not used"),
-          addSecret: () => Effect.die("not used"),
-          runWithSecrets: (input) =>
-            Effect.gen(function* () {
-              helperCalls += 1
-              if (
-                input.command.includes("count-open-non-draft-pull-requests.ts")
-              ) {
-                return {
-                  exitCode: 0,
-                  stdout: "8",
-                  stderr: successfulHelperControl,
-                }
-              }
-              yield* Deferred.succeed(lifecycleHelperStarted, undefined)
-              yield* Deferred.await(releaseLifecycleHelper)
-              return {
-                exitCode: 0,
-                stdout: JSON.stringify({ _tag: "open" }),
-                stderr: successfulHelperControl,
-              }
-            }),
-        })
-        const layer = keymaxxerGitHubLayer({
-          workspaceRoot: "/workspace",
-          openPullRequestCountFreshnessMs: 60_000,
-        }).pipe(Layer.provide(keymaxxerLayer))
-        const context = yield* Layer.buildWithScope(layer, yield* Effect.scope)
-        const github = Context.get(context, GitHubService)
-        expect(yield* github.countOpenNonDraftPullRequests(acmeWidgets)).toBe(8)
-
-        const lifecycle = yield* github
-          .getPullRequestLifecycleStatus(acmeWidgets, "branch")
-          .pipe(Effect.forkChild)
-        yield* Deferred.await(lifecycleHelperStarted)
-
-        expect(yield* github.countOpenNonDraftPullRequests(acmeWidgets)).toBe(8)
-        expect(helperCalls).toBe(2)
-
-        yield* Deferred.succeed(releaseLifecycleHelper, undefined)
-        expect((yield* Fiber.join(lifecycle))._tag).toBe("open")
       }),
   )
 
@@ -2518,131 +2107,127 @@ describe("Keymaxxer-backed GitHub layer", () => {
       }),
   )
 
-  it.effect(
-    "GitHub throttling blocks live and due refresh counts until the provider deadline",
-    () =>
-      Effect.gen(function* () {
-        let keymaxxerSecretLookups = 0
-        let keymaxxerHelperRuns = 0
-        let ambientTokenResolutions = 0
-        let ambientCountOperations = 0
-        const clock = yield* Clock.Clock
-        const now = () => clock.currentTimeMillisUnsafe()
-        const coordinator = makeGitHubOperationCoordinator({ now })
-        const retryAt = now() + 120_000
-        coordinator.reportThrottle(
-          new GitHubThrottledError({
-            retryAt,
-            usedFallback: false,
+  it.effect("GitHub throttling blocks counts until the provider deadline", () =>
+    Effect.gen(function* () {
+      let keymaxxerSecretLookups = 0
+      let keymaxxerHelperRuns = 0
+      let ambientTokenResolutions = 0
+      let ambientCountOperations = 0
+      const clock = yield* Clock.Clock
+      const now = () => clock.currentTimeMillisUnsafe()
+      const coordinator = makeGitHubOperationCoordinator({ now })
+      const retryAt = now() + 120_000
+      coordinator.reportThrottle(
+        new GitHubThrottledError({
+          retryAt,
+          usedFallback: false,
+        }),
+      )
+      const coordinatorLayer = Layer.succeed(
+        GitHubOperationCoordinator,
+        coordinator,
+      )
+      const keymaxxerLayer = Layer.succeed(KeymaxxerService, {
+        initialize: Effect.void,
+        findSecret: () =>
+          Effect.sync(() => {
+            keymaxxerSecretLookups += 1
+            return "GITHUB_TOKEN_ACME_WIDGETS"
           }),
-        )
-        const coordinatorLayer = Layer.succeed(
-          GitHubOperationCoordinator,
-          coordinator,
-        )
-        const keymaxxerLayer = Layer.succeed(KeymaxxerService, {
-          initialize: Effect.void,
-          findSecret: () =>
-            Effect.sync(() => {
-              keymaxxerSecretLookups += 1
-              return "GITHUB_TOKEN_ACME_WIDGETS"
-            }),
-          findSecrets: () => Effect.die("not used"),
-          hasSecret: () => Effect.die("not used"),
-          addSecret: () => Effect.die("not used"),
-          runWithSecrets: () =>
-            Effect.sync(() => {
-              keymaxxerHelperRuns += 1
-              return {
-                exitCode: 0,
-                stdout: "7",
-                stderr: successfulHelperControl,
-              }
-            }),
+        findSecrets: () => Effect.die("not used"),
+        hasSecret: () => Effect.die("not used"),
+        addSecret: () => Effect.die("not used"),
+        runWithSecrets: () =>
+          Effect.sync(() => {
+            keymaxxerHelperRuns += 1
+            return {
+              exitCode: 0,
+              stdout: "7",
+              stderr: successfulHelperControl,
+            }
+          }),
+      })
+      const ambientService = {
+        listReadyIssues: () => Effect.die("not used"),
+        observeSpecs: () => Effect.die("not used"),
+        publishSpecFollowUps: () => Effect.die("not used"),
+        getAuthenticatedUserLogin: () => Effect.die("not used"),
+        getOpenPullRequestNumber: () => Effect.die("not used"),
+        findOpenPullRequestNumber: () => Effect.die("not used"),
+        closeOpenPullRequestsAndDeleteBranch: () => Effect.die("not used"),
+        createDraftPullRequest: () => Effect.die("not used"),
+        updateOpenDraftPullRequestCopy: () => Effect.die("not used"),
+        countOpenNonDraftPullRequests: () =>
+          Effect.sync(() => {
+            ambientCountOperations += 1
+            return 7
+          }),
+        getPullRequestCheckStatus: () => Effect.die("not used"),
+        getPrStatusCheckDiagnostics: () => Effect.die("not used"),
+        observeAutomatedReviewEvidence: () => Effect.die("not used"),
+        getPullRequestLifecycleStatus: () => Effect.die("not used"),
+        markPullRequestReadyForReview: () => Effect.die("not used"),
+        mergePullRequest: () => Effect.die("not used"),
+        rerunWorkflowRun: () => Effect.die("not used"),
+        uploadUserAttachment: () => Effect.die("not used"),
+        ensureIssueCompletedWithSummary: () => Effect.die("not used"),
+        readSpecBaseline: () => Effect.die("not used"),
+        listCiGateCatalog: () => Effect.succeed([]),
+        observeCiGate: () =>
+          Effect.succeed({ defaultBranch: "main", observations: [] }),
+      } satisfies GitHubServiceShape
+      const scope = yield* Effect.scope
+      const keymaxxerContext = yield* Layer.buildWithScope(
+        makeKeymaxxerGitHubLayer({ workspaceRoot: "/workspace" }).pipe(
+          Layer.provide(idleRecoveryLayer),
+          Layer.provide(keymaxxerLayer),
+          Layer.provide(coordinatorLayer),
+        ),
+        scope,
+      )
+      const ambientContext = yield* Layer.buildWithScope(
+        ambientGitHubLayer({
+          workspaceRoot: "/workspace",
+          resolveToken: async () => {
+            ambientTokenResolutions += 1
+            return "ambient-token"
+          },
+          makeService: () => ambientService,
+        }).pipe(
+          Layer.provide(idleRecoveryLayer),
+          Layer.provide(coordinatorLayer),
+          Layer.provide(processLayer),
+        ),
+        scope,
+      )
+      const keymaxxer = Context.get(keymaxxerContext, GitHubService)
+      const ambient = Context.get(ambientContext, GitHubService)
+
+      const [keymaxxerFailure, ambientFailure] = yield* Effect.all([
+        keymaxxer.countOpenNonDraftPullRequests(acmeWidgets).pipe(Effect.flip),
+        ambient.countOpenNonDraftPullRequests(acmeWidgets).pipe(Effect.flip),
+      ])
+
+      expect(keymaxxerFailure).toBeInstanceOf(GitHubThrottledError)
+      expect(ambientFailure).toBeInstanceOf(GitHubThrottledError)
+      // A refresh is due again before the provider allows another request.
+      yield* TestClock.adjust("90 seconds")
+      const refresh = (github: GitHubServiceShape) =>
+        github.countOpenNonDraftPullRequests(acmeWidgets, {
+          refreshDeadlineMs: now() + 10_000,
         })
-        const ambientService = {
-          listReadyIssues: () => Effect.die("not used"),
-          observeSpecs: () => Effect.die("not used"),
-          publishSpecFollowUps: () => Effect.die("not used"),
-          getAuthenticatedUserLogin: () => Effect.die("not used"),
-          getOpenPullRequestNumber: () => Effect.die("not used"),
-          findOpenPullRequestNumber: () => Effect.die("not used"),
-          closeOpenPullRequestsAndDeleteBranch: () => Effect.die("not used"),
-          createDraftPullRequest: () => Effect.die("not used"),
-          updateOpenDraftPullRequestCopy: () => Effect.die("not used"),
-          countOpenNonDraftPullRequests: () =>
-            Effect.sync(() => {
-              ambientCountOperations += 1
-              return 7
-            }),
-          getPullRequestCheckStatus: () => Effect.die("not used"),
-          getPrStatusCheckDiagnostics: () => Effect.die("not used"),
-          observeAutomatedReviewEvidence: () => Effect.die("not used"),
-          getPullRequestLifecycleStatus: () => Effect.die("not used"),
-          markPullRequestReadyForReview: () => Effect.die("not used"),
-          mergePullRequest: () => Effect.die("not used"),
-          rerunWorkflowRun: () => Effect.die("not used"),
-          uploadUserAttachment: () => Effect.die("not used"),
-          ensureIssueCompletedWithSummary: () => Effect.die("not used"),
-          readSpecBaseline: () => Effect.die("not used"),
-          listCiGateCatalog: () => Effect.succeed([]),
-          observeCiGate: () =>
-            Effect.succeed({ defaultBranch: "main", observations: [] }),
-        } satisfies GitHubServiceShape
-        const scope = yield* Effect.scope
-        const keymaxxerContext = yield* Layer.buildWithScope(
-          makeKeymaxxerGitHubLayer({ workspaceRoot: "/workspace" }).pipe(
-            Layer.provide(idleRecoveryLayer),
-            Layer.provide(keymaxxerLayer),
-            Layer.provide(coordinatorLayer),
-          ),
-          scope,
-        )
-        const ambientContext = yield* Layer.buildWithScope(
-          ambientGitHubLayer({
-            workspaceRoot: "/workspace",
-            resolveToken: async () => {
-              ambientTokenResolutions += 1
-              return "ambient-token"
-            },
-            makeService: () => ambientService,
-          }).pipe(
-            Layer.provide(idleRecoveryLayer),
-            Layer.provide(coordinatorLayer),
-            Layer.provide(processLayer),
-          ),
-          scope,
-        )
-        const keymaxxer = Context.get(keymaxxerContext, GitHubService)
-        const ambient = Context.get(ambientContext, GitHubService)
-
-        const [keymaxxerFailure, ambientFailure] = yield* Effect.all([
-          keymaxxer
-            .countOpenNonDraftPullRequests(acmeWidgets)
-            .pipe(Effect.flip),
-          ambient.countOpenNonDraftPullRequests(acmeWidgets).pipe(Effect.flip),
-        ])
-
-        expect(keymaxxerFailure).toBeInstanceOf(GitHubThrottledError)
-        expect(ambientFailure).toBeInstanceOf(GitHubThrottledError)
-        // A refresh is due again before the provider allows another request.
-        yield* TestClock.adjust("90 seconds")
-        const refresh = (github: GitHubServiceShape) =>
-          github.countOpenNonDraftPullRequests(acmeWidgets, {
-            refreshDeadlineMs: now() + 10_000,
-          })
-        for (const github of [keymaxxer, ambient]) {
-          const error = yield* Effect.flip(refresh(github))
-          expect(error).toMatchObject({ _tag: "GitHubThrottledError", retryAt })
-        }
-        expect(keymaxxerSecretLookups).toBe(0)
-        expect(keymaxxerHelperRuns).toBe(0)
-        expect(ambientTokenResolutions).toBe(0)
-        expect(ambientCountOperations).toBe(0)
-        yield* TestClock.setTime(retryAt)
-        expect(yield* refresh(keymaxxer)).toBe(7)
-        expect(yield* refresh(ambient)).toBe(7)
-      }),
+      for (const github of [keymaxxer, ambient]) {
+        const error = yield* Effect.flip(refresh(github))
+        expect(error).toMatchObject({ _tag: "GitHubThrottledError", retryAt })
+      }
+      expect(keymaxxerSecretLookups).toBe(0)
+      expect(keymaxxerHelperRuns).toBe(0)
+      expect(ambientTokenResolutions).toBe(0)
+      expect(ambientCountOperations).toBe(0)
+      yield* TestClock.setTime(retryAt)
+      expect(yield* refresh(keymaxxer)).toBe(7)
+      expect(yield* refresh(ambient)).toBe(7)
+    }),
   )
 
   it.effect(

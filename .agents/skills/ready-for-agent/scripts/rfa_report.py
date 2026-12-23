@@ -51,7 +51,7 @@ KANBAN_QUERY = """
     id projectPath forgeHost localPath paused __MERGE_FIELD__
     effectiveAgentBackend defaultModel defaultThinkingLevel reviewModel
     includeAllIssueAuthors issuesReconciledAt
-    blockingUnfinishedWorkItemCount
+    blockingUnfinishedWorkItemCount __COUNT_FIELD__
   }
   agentBackendStatuses { kind reason backend { id label } }
   kanbanStatus {
@@ -88,14 +88,6 @@ query ($repositoryId: ID!, $issueNumber: Int!) {
 }
 """
 
-# `pullRequestCount` is `Int!` and reaches the Forge API, so when that call
-# fails the non-null propagates and nulls the WHOLE query — one rate-limited
-# lookup would otherwise cost the entire progress report. Fetch it on its own
-# and treat failure as "unknown".
-PR_COUNT_QUERY = """
-{ repositories { id pullRequestCount } }
-"""
-
 THROUGHPUT_QUERY = """
 query ($from: String!, $to: String!) {
   committedPullRequestsCount(from: $from, to: $to)
@@ -125,37 +117,22 @@ def gql(endpoint: str, query: str, variables: dict | None = None) -> dict:
     if errors and data is None:
         sys.exit("GraphQL errors:\n" + json.dumps(errors, indent=2))
     if errors:
-        # Field-level failures are routine: `pullRequestCount` reaches the Forge
-        # API and dies on rate limits, auth, or a network blip. GraphQL still
-        # returns every field that resolved, so report the gap and keep going
-        # rather than discarding a whole progress report over one nullable field.
+        # GraphQL still returns every field that resolved, so report the gap and
+        # keep going rather than discarding a whole progress report over one
+        # nullable field.
         for err in errors:
             path = ".".join(str(p) for p in err.get("path") or []) or "query"
             print(f"  ! partial data — {path}: {err.get('message')}", file=sys.stderr)
     return data
 
 
-def fetch_pr_counts(endpoint: str) -> dict[str, int]:
-    """Best-effort open-PR counts, keyed by repository id; {} when the Forge call fails."""
-    payload = json.dumps({"query": PR_COUNT_QUERY}).encode()
-    req = urllib.request.Request(
-        endpoint, data=payload, headers={"Content-Type": "application/json"}
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            body = json.load(resp)
-        repos = (body.get("data") or {}).get("repositories") or []
-        return {r["id"]: r["pullRequestCount"] for r in repos}
-    except Exception:
-        return {}
-
-
-def detect_merge_field(endpoint: str) -> str:
-    """Return whichever Repository merge field this harness serves."""
+def detect_repository_fields(endpoint: str) -> tuple[str, str]:
+    """Return the merge field and saved PR count field (or "") this harness serves."""
     data = gql(endpoint,
                '{ __type(name: "Repository") { fields { name } } }')
     names = {f["name"] for f in (data["__type"] or {}).get("fields", [])}
-    return MERGE_FIELD_MODERN if MERGE_FIELD_MODERN in names else MERGE_FIELD_LEGACY
+    merge = MERGE_FIELD_MODERN if MERGE_FIELD_MODERN in names else MERGE_FIELD_LEGACY
+    return merge, "savedPullRequestCount" if "savedPullRequestCount" in names else ""
 
 
 def render_merge(repo: dict, field: str) -> str:
@@ -260,10 +237,10 @@ def main() -> None:
                     help="include merged-PR counts and the completed archive")
     args = ap.parse_args()
 
-    merge_field = detect_merge_field(args.endpoint)
-    pr_counts = fetch_pr_counts(args.endpoint)
+    merge_field, count_field = detect_repository_fields(args.endpoint)
     data = gql(args.endpoint,
-               KANBAN_QUERY.replace("__MERGE_FIELD__", merge_field))
+               KANBAN_QUERY.replace("__MERGE_FIELD__", merge_field)
+               .replace("__COUNT_FIELD__", count_field))
     repos = data["repositories"]
 
     def repo_match(path: str) -> bool:
@@ -317,6 +294,7 @@ def main() -> None:
 
     print("\nRepositories")
     for r in selected:
+        pr_count = r.get("savedPullRequestCount")
         recon = age_ms(r["issuesReconciledAt"])
         print(f"  {r['projectPath']} ({r['forgeHost']})"
               f"  merge={render_merge(r, merge_field)}"
@@ -326,7 +304,7 @@ def main() -> None:
               f"/{r['defaultThinkingLevel'] or '-'}"
               f"  review={r['reviewModel'] or 'same as build'}")
         print(f"    blocking unfinished={r['blockingUnfinishedWorkItemCount']}"
-              f"  open PRs on forge={pr_counts.get(r['id'], '?')}"
+              f"  open PRs (saved)={'?' if pr_count is None else pr_count}"
               f"  issues reconciled {human_ms(recon)} ago"
               f"{'  (STALE)' if recon and recon > 30 * 60 * 1000 else ''}")
 

@@ -170,17 +170,6 @@ export interface GitHubServiceShape
     repository: GitHubRepository,
     headRefName: string,
   ) => Effect.Effect<number | null, GitHubServiceError>
-  /** Credential generation for cached counts. Vault adapters also accept
-   * metadata already resolved by the Repository credential listing. */
-  readonly pullRequestCountGeneration?: (
-    repository: GitHubRepository,
-    tokenName?: string | null,
-  ) => number
-  /** Retire cached counts on removal or token setup. */
-  readonly resetPullRequestCount?: (
-    repository: GitHubRepository,
-    configuredTokenName?: string,
-  ) => void
   /**
    * Create a draft pull request for head against the Repository default base
    * (or an explicit base). Returns the new PR number. Does not push the head
