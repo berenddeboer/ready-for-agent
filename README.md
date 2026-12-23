@@ -555,13 +555,18 @@ Claude** when the connection is ready. Messages you send there become
 part of the same conversation. The session runs with the same unattended
 tool permissions as automated turns.
 
-Ready for Agent keeps Claude available for 15 minutes of inactivity after
-a reply. Automated turns wait for Claude to finish all Stop hooks. A new
-turn reconnects to the same session, so the link may disappear briefly.
-If a browser prompt is active, finish it before retrying automation. Starting
-a different session in the same checkout closes the idle session. Reset
-and worktree cleanup also disconnect it. If a browser turn never returns
-to idle, the harness disconnects after 30 minutes without hook activity.
+Ready for Agent keeps an idle Claude session open with no time limit, so
+you can still open it while a Work Item waits for your decision. It closes
+when the worktree is cleaned up or the Work Item is reset, when a new
+automated turn starts in the same session or checkout, when Claude exits or
+ends the session, or when the harness shuts down. Each unfinished Work Item
+can therefore keep one idle Claude process in memory.
+
+Automated turns wait for Claude to finish all Stop hooks. A new turn
+reconnects to the same session, so the link may disappear briefly. If a
+browser prompt is active, finish it before retrying automation. If a browser
+prompt never returns to idle, the harness disconnects after 30 minutes
+without hook activity.
 
 The harness uses temporary HTTP hooks on localhost and leaves your hook
 configuration untouched. It checks Claude’s local session status to confirm

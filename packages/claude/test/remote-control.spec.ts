@@ -22,7 +22,7 @@ import {
   usesClaudeAccount,
   wantsRemoteControl,
 } from "../src/lib/remote-preference.js"
-import { describe, expect, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 
 // A real PTY child exercises argv, authentication, HTTP and process teardown.
 // No installed Claude, account, workspace trust or network access is needed.
@@ -162,6 +162,58 @@ const startBrowserPrompt = async (dir: string) => {
   while (!(await started.exists()) && Date.now() < deadline) await Bun.sleep(10)
   expect(await started.exists()).toBeTrue()
   return pid
+}
+
+/** Virtual clock for minute-scale timers only. The PTY child, HTTP hooks and
+ * status polling keep running in real time. */
+const withLongTimers = async (
+  run: (clock: {
+    advance: (minutes: number) => void
+    pending: () => number
+  }) => Promise<void>,
+) => {
+  const realSet = globalThis.setTimeout
+  const realClear = globalThis.clearTimeout
+  const timers = new Map<unknown, { due: number; fire: () => void }>()
+  let now = 0
+  const set = spyOn(globalThis, "setTimeout").mockImplementation(((
+    handler: (...args: unknown[]) => void,
+    ms?: number,
+    ...args: unknown[]
+  ) => {
+    const timer = realSet(handler, ms, ...args)
+    if (ms !== undefined && ms >= 60_000)
+      timers.set(timer, { due: now + ms, fire: () => handler(...args) })
+    return timer
+  }) as typeof setTimeout)
+  const clear = spyOn(globalThis, "clearTimeout").mockImplementation(((
+    timer: Parameters<typeof clearTimeout>[0],
+  ) => {
+    timers.delete(timer)
+    realClear(timer)
+  }) as typeof clearTimeout)
+  try {
+    await run({
+      advance: (minutes) => {
+        now += minutes * 60_000
+        for (const [timer, { due, fire }] of Array.from(timers)) {
+          if (due > now) continue
+          clearTimeout(timer as Parameters<typeof clearTimeout>[0])
+          fire()
+        }
+      },
+      pending: () => timers.size,
+    })
+  } finally {
+    set.mockRestore()
+    clear.mockRestore()
+  }
+}
+
+const waitUntil = async (condition: () => boolean) => {
+  const deadline = Date.now() + 2000
+  while (!condition() && Date.now() < deadline) await Bun.sleep(10)
+  expect(condition()).toBeTrue()
 }
 
 const input = {
@@ -527,6 +579,75 @@ interactive("Claude interactive turns", () => {
           expect(result.assistantText).toContain("try again")
         }).pipe(Effect.provide(layer)),
       )
+    })
+  })
+
+  test("an idle session has no time limit, including after a browser prompt finishes", async () => {
+    await withLongTimers(async (clock) => {
+      await withAgent(async ({ dir, layer, remote }) => {
+        const { sessionId } = await Effect.runPromise(
+          Effect.gen(function* () {
+            const agent = yield* AgentBackend
+            return yield* agent.startTurn({
+              ...input,
+              cwd: dir,
+              prompt: "busy",
+            })
+          }).pipe(Effect.provide(layer)),
+        )
+        const expectOpenAfterADay = async (pid: number) => {
+          clock.advance(24 * 60)
+          await Bun.sleep(250)
+          expect(remote.sessionUrl(sessionId)).toBe(
+            "https://claude.ai/code/session_test",
+          )
+          expect(process.kill(pid, 0)).toBe(true)
+        }
+        await expectOpenAfterADay(
+          Number(await readFile(join(dir, "child"), "utf8")),
+        )
+
+        const pid = await startBrowserPrompt(dir)
+        expect(clock.pending()).toBe(1)
+        await writeStatus(dir, pid, sessionId, "session_test")
+        await waitUntil(() => clock.pending() === 0)
+        await expectOpenAfterADay(pid)
+
+        await Effect.runPromise(remote.releaseWorktree(dir))
+        expect(remote.sessionUrl(sessionId)).toBeNull()
+        expect(() => process.kill(pid, 0)).toThrow()
+      })
+    })
+  })
+
+  test("a browser prompt that never returns to idle disconnects after 30 minutes without hook activity", async () => {
+    await withLongTimers(async (clock) => {
+      await withAgent(async ({ dir, layer, remote }) => {
+        const { sessionId } = await Effect.runPromise(
+          Effect.gen(function* () {
+            const agent = yield* AgentBackend
+            return yield* agent.startTurn({
+              ...input,
+              cwd: dir,
+              prompt: "busy",
+            })
+          }).pipe(Effect.provide(layer)),
+        )
+        await startBrowserPrompt(dir)
+        clock.advance(29)
+        // More hook activity restarts the 30 minutes.
+        await rm(join(dir, "browser-prompt"))
+        const pid = await startBrowserPrompt(dir)
+        clock.advance(29)
+        await Bun.sleep(250)
+        expect(remote.sessionUrl(sessionId)).toBeTruthy()
+        expect(process.kill(pid, 0)).toBe(true)
+        clock.advance(1)
+        await waitUntil(() => remote.sessionUrl(sessionId) === null)
+        // The link drops first; releasing awaits the process teardown.
+        await Effect.runPromise(remote.releaseWorktree(dir))
+        expect(() => process.kill(pid, 0)).toThrow()
+      })
     })
   })
 

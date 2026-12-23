@@ -17,7 +17,6 @@ import { ClaudeHooks, type HookListener } from "./remote-hooks.js"
 import { type ClaudeStatus, readClaudeStatus } from "./remote-status.js"
 import type { ClaudeTurn } from "./types.js"
 
-const IDLE_MS = 15 * 60_000
 const STARTUP_MS = 30_000
 const BROWSER_STALL_MS = 30 * 60_000
 
@@ -265,7 +264,7 @@ const runTerminal = (
     let accepted = false
     let candidate: string | undefined
     let idleAfter = 0
-    let idle: ReturnType<typeof setTimeout> | undefined
+    let browserStall: ReturnType<typeof setTimeout> | undefined
     let startup: ReturnType<typeof setTimeout> | undefined
     let check: ReturnType<typeof setTimeout> | undefined
     const finish = () => Deferred.doneUnsafe(end, Effect.void)
@@ -293,8 +292,8 @@ const runTerminal = (
         )
         return
       }
-      clearTimeout(idle)
-      idle = setTimeout(finish, IDLE_MS)
+      // An idle session has no time limit; only the browser safeguard expires.
+      clearTimeout(browserStall)
       // Completing the deferred can synchronously start the next turn.
       live.busy = false
       if (!Deferred.isDoneUnsafe(reply) && candidate !== undefined)
@@ -311,8 +310,8 @@ const runTerminal = (
       if (Deferred.isDoneUnsafe(reply)) {
         // A rejected browser submission may never send a completion hook.
         // Recover on idle; bound the lease even if the status record vanishes.
-        clearTimeout(idle)
-        idle = setTimeout(finish, BROWSER_STALL_MS)
+        clearTimeout(browserStall)
+        browserStall = setTimeout(finish, BROWSER_STALL_MS)
       }
     }
     const receive: HookListener = (body) => {
@@ -399,7 +398,7 @@ const runTerminal = (
       Effect.sync(() => {
         Deferred.doneUnsafe(end, Effect.void)
         clearTimeout(startup)
-        clearTimeout(idle)
+        clearTimeout(browserStall)
         clearTimeout(check)
         live.status = () => null
       }),
