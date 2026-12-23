@@ -97,8 +97,9 @@ describe("single application server topology", () => {
     // Vault-backed live e2e intentionally keeps Keymaxxer enabled: it validates
     // the real Sidecar, CLI, and fixture credentials.
     expect(harness.targets.e2e?.options?.env?.KEYMAXXER_ENABLED).toBeUndefined()
+    // @fake-github needs the ambient GitHub connection, which a vault replaces.
     expect(harness.targets.e2e?.options?.command).toContain(
-      "--grep-invert @no-backend",
+      "--grep-invert '@no-backend|@fake-github'",
     )
     // Live-Forge: vault-backed fixture clone path (issue #999).
     expect(

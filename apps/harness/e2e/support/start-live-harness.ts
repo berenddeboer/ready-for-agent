@@ -207,6 +207,26 @@ exit 1
   chmodSync(join(binDir, "opencode"), 0o755)
 }
 
+/**
+ * UI-history runs must not use the operator's `gh` login or reach GitHub.
+ * A fake `gh` supplies a dummy token and `fake-github.ts` answers requests.
+ */
+const fakeGitHub = process.env.E2E_UI_HISTORY === "1"
+if (fakeGitHub) {
+  writeFileSync(
+    join(binDir, "gh"),
+    `#!/usr/bin/env bash
+if [ "$*" = "auth token" ]; then
+  echo "e2e-fake-token"
+  exit 0
+fi
+echo "e2e fake gh: unsupported invocation: $*" >&2
+exit 1
+`,
+  )
+  chmodSync(join(binDir, "gh"), 0o755)
+}
+
 const productPath = buildProductPath({
   mode: agentBackendMode,
   fakeCliBinDir: binDir,
@@ -231,6 +251,7 @@ const env: NodeJS.ProcessEnv = {
   SQLITE_DATABASE_PATH: dbPath,
   PORT: String(port),
   NO_BROWSER: "1",
+  E2E_CONTROL_DIR: controlDir,
 }
 // First-party configuration mode: a stale Bedrock value must be visible as
 // unavailable rather than accepted, and no AWS discovery may be attempted.
@@ -280,7 +301,12 @@ const startChild = () => {
   generation += 1
   child = spawn(
     process.execPath,
-    ["--conditions", "@ready-for-agent/source", serverEntry],
+    [
+      ...(fakeGitHub ? ["--preload", join(supportDir, "fake-github.ts")] : []),
+      "--conditions",
+      "@ready-for-agent/source",
+      serverEntry,
+    ],
     { cwd: harnessRoot, env, stdio: "inherit" },
   )
   writeFileSync(controlFile(CONTROL_FILES.generation), String(generation))
