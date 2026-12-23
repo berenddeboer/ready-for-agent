@@ -27,6 +27,7 @@ import {
   WorkItemLifecycle,
   WorkItemLifecycleLive,
   createWorktree,
+  readSpecWaiverOptions,
   stubActiveAgentBackendLayer,
   stubAzureDevOpsServiceLayer,
   stubGitHubServiceLayer,
@@ -103,6 +104,12 @@ it.each([
     deployedStatus: 404,
     expected: "UNMET",
     decision: "authorship",
+  },
+  {
+    tracker: "github",
+    deployedStatus: 404,
+    expected: "UNMET",
+    decision: "new-question",
   },
   ...(["github", "linear"] as const).flatMap((tracker) =>
     (
@@ -349,6 +356,7 @@ it.each([
       })
     const question =
       "Did you personally waive deployed MCP, or was that an agent deferral?"
+    const newQuestion = "Which region should be validated first?"
     const evidence = `The same tracker account posted a purported waiver and the agent's deferral at ${specUrl}#deferral.`
     const report = (payload: unknown) => ({
       sessionId,
@@ -622,7 +630,21 @@ it.each([
                 probe("local"),
                 probe("deployed"),
               ])
-              return report(findings)
+              expect(children.size).toBe(0)
+              return report(
+                decision === "new-question"
+                  ? {
+                      kind: "decision_needed",
+                      question: newQuestion,
+                      evidence: ["The regional rollout order is not stated."],
+                      findings: findings.map((finding) =>
+                        finding.status === "unmet"
+                          ? { ...finding, amendment: { kind: "kept" } }
+                          : finding,
+                      ),
+                    }
+                  : findings,
+              )
             }),
       inspect: no,
     }
@@ -1295,8 +1317,17 @@ it.each([
             expect(parked.completionSummary).toContain(
               "UNMET — deployed MCP accepts initialize",
             )
-            expect(parked.completionSummary).toContain(gapUrl("public-route"))
-            expect(children.size).toBe(1)
+            // The validator marked no waiver, so every undelivered requirement
+            // is offered and none of them gets a follow-up yet.
+            expect(
+              readSpecWaiverOptions(parked.stepRuns.at(-1)!.reasonDetail),
+            ).toEqual([
+              {
+                requirementId: "mcp-deployed",
+                requirement: "deployed MCP accepts initialize",
+              },
+            ])
+            expect(children.size).toBe(0)
             expect(commentAttempts).toBe(1)
             expect(parentComments.size).toBe(0)
             expect(
@@ -1424,16 +1455,22 @@ it.each([
           const item = items[0]!
           expect(item).toMatchObject({
             id: saved.id,
-            state: decision === "authorship" ? "needs_human" : "complete",
+            state: decision === "new-question" ? "needs_human" : "complete",
             sessionId,
             startingCommitOid: integratedCommit,
             pullRequestNumber: null,
           })
-          if (decision === "authorship") {
-            // The operator kept the requirement, but integration still fails
-            // the same check. Do not file the already-owned gap again.
-            expect(item.failureMessage).toContain("still lacks a resolution")
-            expect(item.failureMessage).toContain(gapUrl("public-route"))
+          if (decision !== undefined) {
+            // The operator kept the requirement, so its follow-up is now due.
+            expect([...children.keys()]).toEqual(["public-route"])
+            expect(item.completionSummary).toContain(gapUrl("public-route"))
+          }
+          if (decision === "new-question") {
+            expect(item.failureMessage).toContain(newQuestion)
+            expect(item.failureMessage).not.toContain(question)
+            expect(
+              readSpecWaiverOptions(item.stepRuns.at(-1)!.reasonDetail),
+            ).toEqual([])
           }
           expect(item.stepRuns.map(({ step }) => step)).toEqual([
             "create_worktree",

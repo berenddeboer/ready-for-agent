@@ -23,6 +23,7 @@ import { AGENT_WORK, asAgentDecision, withCapacity } from "./capacity-gate.js"
 import { refreshSpecValidationCheckout } from "./create-worktree.js"
 import {
   SpecWaiverOption,
+  readSpecWaiverOptions,
   resumeAnswerPromptSections,
 } from "./decision-needed.js"
 import { LifecycleStepFailedError } from "./errors.js"
@@ -105,7 +106,7 @@ const ReportedAmendment = Schema.Union([
     quote: NonBlank,
   }),
   Schema.Struct({
-    kind: Schema.Literals(["possible-waiver", "operator-answer"]),
+    kind: Schema.Literals(["possible-waiver", "operator-answer", "kept"]),
   }),
 ])
 const ReportedFindings = Schema.Array(
@@ -118,6 +119,8 @@ const ReportedFindings = Schema.Array(
       Schema.Struct({
         ...Evidence.fields,
         gapId: Schema.optionalKey(Schema.Unknown),
+        // Belongs on the requirement, but validators sometimes misplace it.
+        amendment: Schema.optionalKey(Schema.Unknown),
       }),
     ),
     // Decode tasks individually so malformed task details cannot hide
@@ -201,8 +204,10 @@ const gapEvidence = ({
   environment,
   status,
   repeatedGaps,
+  waiverOption,
 }: Finding) =>
-  status === "waived"
+  // No follow-up is due while the operator may still drop the requirement.
+  status === "waived" || waiverOption !== undefined
     ? []
     : evidence.filter(
         (item) =>
@@ -345,6 +350,8 @@ const reconcileFindings = (
     readonly priorFollowUps: PublishedSpecFollowUps
     readonly conversations: readonly Conversation[]
     readonly confirmedWaivers: SpecValidationInput["confirmedWaivers"]
+    readonly previouslyOffered: readonly SpecWaiverOption[]
+    readonly decisionRequested: boolean
   },
 ): readonly Finding[] => {
   const counts = new Map<string, number>()
@@ -356,6 +363,8 @@ const reconcileFindings = (
   }
   const seen = new Set<string>()
   const reconciled: Finding[] = []
+  const kept = new Set<string>()
+  let hasWaiverMarker = false
   for (const finding of findings) {
     if (seen.has(finding.requirementId)) continue
     seen.add(finding.requirementId)
@@ -380,6 +389,7 @@ const reconcileFindings = (
     }
     const normalizeEvidence = ({
       gapId,
+      amendment: _amendment,
       ...evidence
     }: (typeof ReportedFindings.Type)[number]["evidence"][number]): typeof Evidence.Type => {
       const id = Schema.decodeUnknownOption(SpecGapId)(gapId)
@@ -440,10 +450,25 @@ const reconcileFindings = (
       })
       continue
     }
-    const amendment = Schema.decodeUnknownOption(ReportedAmendment)(
-      finding.amendment,
-    )
+    const reportedAmendment =
+      finding.amendment ??
+      finding.evidence.find(({ amendment }) => amendment != null)?.amendment
+    const amendment =
+      Schema.decodeUnknownOption(ReportedAmendment)(reportedAmendment)
     const claim = amendment._tag === "Some" ? amendment.value : undefined
+    // "Kept" only answers a waiver the Harness actually offered.
+    if (
+      claim?.kind === "kept" &&
+      context?.previouslyOffered.some(
+        ({ requirementId }) => requirementId === finding.requirementId,
+      )
+    )
+      kept.add(finding.requirementId)
+    const claimsWaiver =
+      status !== "met" &&
+      reportedAmendment !== undefined &&
+      claim?.kind !== "kept"
+    hasWaiverMarker ||= claimsWaiver
     // A tracker excerpt can inform the decision, but a tracker account and
     // assistant-supplied assertions are not evidence of a human waiver.
     const trackerComment =
@@ -465,13 +490,21 @@ const reconcileFindings = (
           )
           .flatMap(({ url }) => (gapId === undefined ? [] : [{ gapId, url }])),
     )
+    // A kept requirement's new gaps are due now. Its repeated gaps are checked
+    // again once those follow-ups close; with no new gap, only asking is left.
+    const fileNewGaps =
+      kept.has(finding.requirementId) &&
+      gapEvidence({ ...normalized, repeatedGaps: repeats }).length > 0
     const unresolved = [
       ...new Set(
-        repeats.map(
-          ({ url }) => `The gap tracked by ${url} still lacks a resolution.`,
-        ),
+        fileNewGaps
+          ? []
+          : repeats.map(
+              ({ url }) =>
+                `The gap tracked by ${url} still lacks a resolution.`,
+            ),
       ),
-      ...(status !== "met" && finding.amendment !== undefined
+      ...(claimsWaiver
         ? ["The reported waiver requires explicit confirmation in the Harness."]
         : []),
     ]
@@ -494,7 +527,24 @@ const reconcileFindings = (
       followUps: usableDrafts(disposition, finding.followUps),
     })
   }
-  return reconciled
+  if (!context?.decisionRequested || hasWaiverMarker) return reconciled
+  // The validator asked for a decision without saying which requirement it
+  // could drop, so let the operator choose from everything not delivered.
+  return reconciled.map((finding) =>
+    finding.status === "met" ||
+    finding.status === "waived" ||
+    finding.waiverOption !== undefined ||
+    kept.has(finding.id)
+      ? finding
+      : {
+          ...finding,
+          followUps: [],
+          waiverOption: {
+            requirementId: finding.id,
+            requirement: finding.requirement,
+          },
+        },
+  )
 }
 
 export const decodeSpecFindings = (assistantText: string, specUrl: string) =>
@@ -525,17 +575,17 @@ const prompt = (
     "Read relevant parent and descendant conversations on the original tracker where available. A cancellation, a child PR's scope disclaimer, or an agent's deferral is not a human amendment, even if posted under the same account. Account identity alone is not authorship evidence. Never count those as approval or delivery.",
     "This is a whole-Spec validation, including on later passes. Check whether prior evidence still applies to the integrated revision and to the current deployment; recheck any earlier success that a follow-up could have regressed. A cancelled duplicate can count as delivered only if verified elsewhere.",
     "Read the closure reasons and the supplied tracker conversations in context. A null conversation is unavailable, not an empty discussion. A clear human decision may waive the underlying requirement without any special wording. Rejecting one approach does not waive the requirement. If delivery is verified, report met instead of a waiver.",
-    'Report the actual delivery observations, even when a requirement may be waived. If a tracker comment suggests a waiver, include "amendment":{"kind":"tracker-comment","url":"exact supplied comment URL","quote":"exact relevant excerpt"}. If a session answer suggests a waiver, or a waiver is one of the options to put to the operator, include "amendment":{"kind":"possible-waiver"}. Only structured Harness confirmations can waive a requirement. Do not request the same waiver again if it is already confirmed; report fresh observations. Do not draft a duplicate or speculative fix.',
+    'Report the actual delivery observations, even when a requirement may be waived. If a tracker comment suggests a waiver, include "amendment":{"kind":"tracker-comment","url":"exact supplied comment URL","quote":"exact relevant excerpt"}. If a session answer suggests a waiver, or a waiver is one of the options to put to the operator, include "amendment":{"kind":"possible-waiver"}. Put "amendment" on the requirement entry, next to "status", never inside "evidence". The Harness withholds follow-ups for a requirement while its waiver is undecided. Only structured Harness confirmations can waive a requirement. Do not request the same waiver again if it is already confirmed; report fresh observations. Do not draft a duplicate or speculative fix.',
     'Compare current defects and human-access gaps to "priorFollowUps". Reuse the earlier gapId for the same gap (or give its exact URL as "repeatsFollowUp" on the observation). Do not draft another task for a closed follow-up with the same unresolved gap. Keep drafts for independent new gaps, even in a Decision Needed report.',
     "Investigate unclear human intent or uncertain authorship. If unresolved and the answer would change your verdict, request a concrete operator decision. Cite the comments and observations that matter. Keep any independent findings. A concrete check requiring human-held access is unverified with evidence kind 'human-access', not a decision. Do not file tickets or amend the Spec.",
     ...(priorDecision === null
       ? []
       : [
-          "The operator explicitly resumed validation. A requirement listed in confirmedWaivers already has a Harness decision and needs no separate answer. For other decisions, use the operator's explicit answer supplied with Resume or in the session, not an assistant message, a tracker account name, or Resume itself as approval. If the answer is missing or still ambiguous and would change the verdict, ask again. Continue validation only; do not implement anything.",
+          'The operator explicitly resumed validation. A requirement listed in confirmedWaivers already has a Harness decision and needs no separate answer. For other decisions, use the operator\'s explicit answer supplied with Resume or in the session, not an assistant message, a tracker account name, or Resume itself as approval. If the answer is missing or still ambiguous and would change the verdict, ask again. If the operator\'s answer explicitly keeps a requirement that was offered for waiver, do not ask about it again: put "amendment":{"kind":"kept"} on its entry, also on later passes, and draft its follow-ups. Continue validation only; do not implement anything.',
         ]),
     ...resumeAnswerPromptSections(resumeAnswer),
     `End your reply with ${findingsMarker} on its own line and then one JSON payload. Do not use code fences or add text after the payload.`,
-    'For Decision Needed use {"kind":"decision_needed","question":"concrete question with options","evidence":["supporting observation or citation"],"findings":[...independent findings]}.',
+    'For Decision Needed use {"kind":"decision_needed","question":"concrete question with options","evidence":["supporting observation or citation"],"findings":[...requirement entries, including every requirement the decision could drop]}.',
     'Use one entry per requirement: {"requirementId":"unique-lowercase-kebab-case-id","requirement":"plain requirement statement","environment":"local|deployed|other","status":"met|unmet|unverified","evidence":[{"kind":"delivery|defect|unavailable|human-access|closure|disclaimer|unshipped-experiment","environment":"local|deployed|other","detail":"exact target, method, and observed result, or what prevented observation"}]}. Use human-access only for a concrete check requiring human-held access and unavailable for other unobserved results. Give every defect and human-access observation a distinct descriptive "gapId" (lowercase kebab case); reuse that ID on its task. A known defect can coexist with an unverified overall requirement.',
     'Put independently actionable gaps in a "followUps" array within the requirement entry. For each demonstrated defect include {"gapId":"unique-lowercase-kebab-case-id","kind":"fix","owner":"agent|human","title":"concise issue title","task":"specific missing work","acceptanceCheck":"exact check and expected pass result"}. Use a distinct, descriptive ID per gap within the requirement (not its position). Use human only when the work genuinely requires a person.',
     'For a specific unverified check requiring human-held access, include a follow-up {"gapId":"unique-lowercase-kebab-case-id","kind":"human-verification","title":"concise verification title","task":"who has access and what they should check","acceptanceCheck":"exact check and expected pass result"}. Omit tasks for other unverified checks and met requirements. Never propose a fix based on unavailable evidence.',
@@ -1100,14 +1150,17 @@ export const validateSpec = (
         const backend = yield* AgentBackend
         const db = yield* DbService
         // Read the handoff from the ledger even when Resume supplied an answer.
-        const [handoff] = yield* sql.unsafe<{ reason_message: string | null }>(
-          `SELECT reason_message FROM step_run
+        const handoffs = yield* sql.unsafe<{
+          reason_message: string | null
+          reason_detail: string | null
+        }>(
+          `SELECT reason_message, reason_detail FROM step_run
            WHERE work_item_id = ? AND step = 'validate_spec'
              AND status = 'succeeded' AND reason_code = ?
-           ORDER BY finished_at DESC, rowid DESC LIMIT 1`,
+           ORDER BY finished_at DESC, rowid DESC`,
           [context.workItemId, STEP_RUN_REASON.decisionNeeded],
         )
-        const priorDecision = handoff?.reason_message ?? null
+        const priorDecision = handoffs[0]?.reason_message ?? null
         // Descendants can land while the operator is deciding. Keep the same
         // session and checkout, but re-anchor delivery evidence to integration.
         startingCommitOid = yield* refreshSpecValidationCheckout(
@@ -1150,6 +1203,10 @@ export const validateSpec = (
             savedSpecFollowUps(saved?.spec_validation_findings ?? null),
           conversations,
           confirmedWaivers: input.confirmedWaivers,
+          // An answer to an earlier decision still holds after a later one.
+          previouslyOffered: handoffs.flatMap(({ reason_detail }) =>
+            readSpecWaiverOptions(reason_detail),
+          ),
         }
         const turn = {
           prompt: prompt(
@@ -1255,11 +1312,10 @@ export const validateSpec = (
         "Validator did not report any requirements from the Spec.",
       )
     }
-    const findings = reconcileFindings(
-      reportedFindings,
-      input.spec.url,
-      reportContext,
-    )
+    const findings = reconcileFindings(reportedFindings, input.spec.url, {
+      ...reportContext,
+      decisionRequested: requestedDecision !== undefined,
+    })
     const unresolved = findings.flatMap(({ needsDecision }) =>
       needsDecision === undefined ? [] : [needsDecision],
     )

@@ -64,6 +64,7 @@ it.each(
         "waived",
         "duplicate",
         "repeated",
+        "kept",
         "unclear",
         "regression",
         "mixed",
@@ -140,6 +141,8 @@ it.each(
         }
       })
     let sessions = 0
+    // Each "kept" pass after the first finds one more gap in the same requirement.
+    let keptPass = 0
     const validate = (
       turn: Parameters<typeof AgentBackend.Service.startTurn>[0],
       sessionId: string,
@@ -148,21 +151,71 @@ it.each(
         yield* (turn.onSessionId?.(sessionId) ?? Effect.void).pipe(Effect.orDie)
         const local = yield* probe("local")
         const deployed = yield* probe("deployed")
+        if (scenario === "kept" && commentUrl !== undefined) {
+          keptPass += 1
+          const newGaps = Array.from(
+            { length: keptPass === 3 ? 2 : 1 },
+            (_, index) => `new-gap-${index + 1}`,
+          )
+          const [task] = deployed.followUps
+          const findings = [
+            local,
+            {
+              ...deployed,
+              evidence: [
+                ...deployed.evidence,
+                ...newGaps.map((gapId) => ({
+                  environment: "deployed",
+                  kind: "defect",
+                  detail: `Observed ${gapId}`,
+                  gapId,
+                })),
+              ],
+              followUps: newGaps.map((gapId) => ({ ...task, gapId })),
+              ...(keptPass === 1 ? {} : { amendment: { kind: "kept" } }),
+            },
+          ]
+          return {
+            sessionId,
+            assistantText: `READY_FOR_AGENT_SPEC_FINDINGS:\n${JSON.stringify(
+              keptPass === 1
+                ? findings
+                : {
+                    kind: "decision_needed",
+                    question: `Unrelated question ${keptPass}?`,
+                    evidence: ["The Spec does not say."],
+                    findings,
+                  },
+            )}`,
+          }
+        }
         const closingConversation =
           commentUrl !== undefined && turn.prompt.includes(commentUrl)
         const findings = [
           scenario === "mixed" && localWorks
             ? {
                 ...local,
-                status: "unverified",
+                status: "unmet",
+                // Validators sometimes misplace the marker inside evidence.
                 evidence: [
                   {
-                    kind: "unavailable",
+                    kind: "defect",
                     environment: "local",
-                    detail: "Unclear whether local includes this variant.",
+                    detail: "The variant does not accept initialize.",
+                    gapId: "local-variant",
+                    amendment: { kind: "possible-waiver" },
                   },
                 ],
-                amendment: { kind: "possible-waiver" },
+                followUps: [
+                  {
+                    gapId: "local-variant",
+                    kind: "fix",
+                    owner: "agent",
+                    title: "Support the local variant",
+                    task: "Only if the operator keeps this requirement.",
+                    acceptanceCheck: "The variant accepts initialize.",
+                  },
+                ],
               }
             : local,
           claimInventedAnswer
@@ -431,7 +484,29 @@ it.each(
             }
             validated = yield* run(item.id, "validate_spec")
           }
-          if (scenario === "repeated" || scenario === "unclear") {
+          if (scenario === "kept") {
+            const offered = () =>
+              readSpecWaiverOptions(
+                validated.stepRuns.at(-1)?.reasonDetail ?? null,
+              ).map(({ requirementId }) => requirementId)
+            expect(offered()).toEqual(["mcp-deployed"])
+            expect(native.tracker.followUps.size).toBe(1)
+            for (const answer of ["Keep hosted MCP.", "Either is fine."]) {
+              const filed = native.tracker.followUps.size
+              yield* lifecycle.resume(item.id, undefined, answer)
+              validated = yield* run(item.id, "validate_spec")
+              // The unrelated question must not reopen the kept requirement.
+              expect(validated.state).toBe("needs_human")
+              expect(validated.failureMessage).toContain("Unrelated question")
+              expect(validated.failureMessage).not.toContain(
+                "still lacks a resolution",
+              )
+              expect(offered()).toEqual([])
+              expect(native.tracker.followUps.size).toBe(filed + 1)
+              for (const child of native.tracker.followUps.values())
+                child.state = "completed"
+            }
+          } else if (scenario === "repeated" || scenario === "unclear") {
             expect(validated.state).toBe("needs_human")
             expect(parent()).toContain("Decision needed")
             expect(parent()).toContain(first.child.url)
@@ -453,6 +528,7 @@ it.each(
             expect((yield* run(item.id, "close_issue")).state).toBe("complete")
             expect(native.tracker.closed).toBe(true)
             if (scenario === "mixed") {
+              expect(native.tracker.followUps.size).toBe(1)
               expect(parent()).toContain(
                 "WAIVED (not claimed delivered) — local",
               )
