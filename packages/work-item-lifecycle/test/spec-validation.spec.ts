@@ -34,7 +34,11 @@ import {
   stubGitLabServiceLayer,
 } from "../src/index.js"
 import { specCloseOutTracker } from "../src/lib/spec-close-out-tracker-test.js"
-import { decodeSpecFindings, validateSpec } from "../src/lib/validate-spec.js"
+import {
+  decodeReport,
+  decodeSpecFindings,
+  validateSpec,
+} from "../src/lib/validate-spec.js"
 import { expect, it } from "bun:test"
 
 const git = (cwd: string, ...args: string[]) => {
@@ -1722,4 +1726,70 @@ it("treats duplicate requirement IDs as unverified", async () => {
     ["mcp-local", "unverified"],
   ])
   expect(findings[0]?.evidence[0]?.detail).toContain("more than once")
+})
+
+const reportEntry = {
+  requirementId: "greeting",
+  requirement: "the CLI prints a greeting",
+  environment: "local",
+  status: "met",
+  evidence: [
+    { kind: "delivery", environment: "local", detail: "Printed hello" },
+  ],
+}
+const framed = (payload: unknown) =>
+  `READY_FOR_AGENT_SPEC_FINDINGS:\n${JSON.stringify(payload)}`
+
+it("reconciles bare and wrapped ordinary findings identically", async () => {
+  const decode = (payload: unknown) =>
+    Effect.runPromise(
+      decodeSpecFindings(framed(payload), "https://example.com/spec/1"),
+    )
+  const bare = await decode([reportEntry])
+  expect(bare).toMatchObject([{ id: "greeting", status: "met" }])
+  expect(await decode({ kind: "findings", findings: [reportEntry] })).toEqual(
+    bare,
+  )
+})
+
+it("keeps the question and evidence of a Decision Needed report", async () => {
+  const decision = {
+    kind: "decision_needed",
+    question: "Keep or drop the greeting?",
+    evidence: ["A comment suggests dropping it."],
+    findings: [reportEntry],
+  }
+  expect(await Effect.runPromise(decodeReport(framed(decision)))).toMatchObject(
+    decision,
+  )
+})
+
+it.each([
+  ["wrapped findings without a list", { kind: "findings" }],
+  [
+    "wrapped findings without evidence",
+    { kind: "findings", findings: [{ ...reportEntry, evidence: [] }] },
+  ],
+  [
+    "a decision without a question",
+    {
+      kind: "decision_needed",
+      evidence: ["A comment"],
+      findings: [reportEntry],
+    },
+  ],
+  [
+    "a decision without evidence",
+    {
+      kind: "decision_needed",
+      question: "Keep it?",
+      evidence: [],
+      findings: [reportEntry],
+    },
+  ],
+  ["an unknown kind", { kind: "summary", findings: [reportEntry] }],
+])("rejects %s", async (_, payload) => {
+  await expect(
+    Effect.runPromise(decodeReport(framed(payload))),
+  ).rejects.toThrow("Validator did not return valid requirement evidence.")
 })

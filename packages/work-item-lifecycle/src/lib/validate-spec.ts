@@ -133,6 +133,10 @@ const ValidationReport = Schema.fromJsonString(
   Schema.Union([
     ReportedFindings,
     Schema.Struct({
+      kind: Schema.Literal("findings"),
+      findings: ReportedFindings,
+    }),
+    Schema.Struct({
       kind: Schema.Literal("decision_needed"),
       question: NonBlank,
       evidence: Schema.NonEmptyArray(NonBlank),
@@ -322,7 +326,7 @@ const attachGapIds = (
   return [attach(first), ...rest.map(attach)]
 }
 
-const decodeReport = (assistantText: string) => {
+export const decodeReport = (assistantText: string) => {
   // Some adapters concatenate assistant progress messages with the final
   // reply. Only the terminal, explicitly framed payload can record findings.
   const lines = assistantText.split("\n")
@@ -337,6 +341,10 @@ const decodeReport = (assistantText: string) => {
     .join("\n")
     .trim()
   return Schema.decodeUnknownEffect(ValidationReport)(json).pipe(
+    // Validators sometimes wrap ordinary findings like a Decision Needed report.
+    Effect.map((report) =>
+      "kind" in report && report.kind === "findings" ? report.findings : report,
+    ),
     Effect.mapError((cause) =>
       failed("Validator did not return valid requirement evidence.", cause),
     ),
@@ -585,6 +593,7 @@ const prompt = (
         ]),
     ...resumeAnswerPromptSections(resumeAnswer),
     `End your reply with ${findingsMarker} on its own line and then one JSON payload. Do not use code fences or add text after the payload.`,
+    `For ordinary findings the payload is a bare JSON array of requirement entries, not an object around it:\n${findingsMarker}\n[{"requirementId":"first-requirement",...},{"requirementId":"second-requirement",...}]`,
     'For Decision Needed use {"kind":"decision_needed","question":"concrete question with options","evidence":["supporting observation or citation"],"findings":[...requirement entries, including every requirement the decision could drop]}.',
     'Use one entry per requirement: {"requirementId":"unique-lowercase-kebab-case-id","requirement":"plain requirement statement","environment":"local|deployed|other","status":"met|unmet|unverified","evidence":[{"kind":"delivery|defect|unavailable|human-access|closure|disclaimer|unshipped-experiment","environment":"local|deployed|other","detail":"exact target, method, and observed result, or what prevented observation"}]}. Use human-access only for a concrete check requiring human-held access and unavailable for other unobserved results. Give every defect and human-access observation a distinct descriptive "gapId" (lowercase kebab case); reuse that ID on its task. A known defect can coexist with an unverified overall requirement.',
     'Put independently actionable gaps in a "followUps" array within the requirement entry. For each demonstrated defect include {"gapId":"unique-lowercase-kebab-case-id","kind":"fix","owner":"agent|human","title":"concise issue title","task":"specific missing work","acceptanceCheck":"exact check and expected pass result"}. Use a distinct, descriptive ID per gap within the requirement (not its position). Use human only when the work genuinely requires a person.',
