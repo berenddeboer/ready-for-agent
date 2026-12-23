@@ -1,0 +1,54 @@
+name: Local execution smoke tests
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: local-execution-${{ github.event_name == 'workflow_dispatch' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  local-execution:
+    name: Local execution (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Manual runs use macOS and Windows; the PR caller only needs Linux.
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["macos-latest", "windows-latest"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      RFA_EXPECT_DIRECT_LAUNCH: "1"
+      # Make the Linux user manager unreachable, as in a container.
+      XDG_RUNTIME_DIR: /nonexistent
+      DBUS_SESSION_BUS_ADDRESS: unix:path=/nonexistent
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          filter: tree:0
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          install_args: bun
+
+      # The repository's own setup scripts are not needed to run these tests.
+      - run: bun install --no-cache --frozen-lockfile --linker=isolated --ignore-scripts
+
+      - name: Add a local repository
+        working-directory: packages/local-git
+        run: bun --conditions=@ready-for-agent/source test --timeout 30000 test/local-git.test.ts
+
+      - name: Run, cancel and retry local work
+        working-directory: packages/work-item-lifecycle
+        run: bun --conditions=@ready-for-agent/source test test/local-execution.smoke.spec.ts
