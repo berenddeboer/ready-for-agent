@@ -18,7 +18,7 @@ approved design also promised a deployed endpoint. Nothing owned that promise
 once the last child closed. The final check belongs to the Harness, independently
 of who implemented the children or whether their individual PRs should merge.
 
-The spec-publishing workflow applies the [`spec` label](../agents/triage-labels.md#spec-label)
+The spec-publishing workflow applies the `spec` label
 to the parent. The Harness initiates a separate **Spec Validation Work Item**
 for that spec, never a validation ticket. This preserves the
 [leaf-only implementation rule](0006-only-leaf-issues-are-work-units.md):

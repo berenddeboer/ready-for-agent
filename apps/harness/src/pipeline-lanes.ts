@@ -239,7 +239,7 @@ export type LifecycleChipPresentationBlock =
  *   and Create PR chips join Build history; remaining focus chips stay visible.
  * - **All reached** (`collapseAllReachedLanes`): every reached lifecycle lane
  *   collapses — used for terminal COMPLETE repos chrome so PR is not left as
- *   a permanent expanded strip (`docs/harness-design-system.md` §4.6).
+ *   a permanent expanded strip.
  *
  * Expanded collapsed lanes are those present in `expandedEarlierLanes`
  * (ephemeral UI set). Optional `prLaneLabel` overrides the PR-lane summary

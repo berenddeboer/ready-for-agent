@@ -67,8 +67,8 @@ The prototype uses an industrial control-board language:
   throughput and in-flight flow are visible together.
 - Repository management and intake live on `/repos`, not under the board.
 
-The visual treatment follows the Interchange design system
-(`docs/harness-design-system.md`) for tokens and type, implemented
+The visual treatment follows the Interchange design system for tokens and
+type, implemented
 **Tailwind-first** (`apps/harness/src/ui.ts` recipes; tokens in
 `styles.css`). The board is a dense industrial control surface: a route line
 of lane-colored roundels showing each lane’s work-item count, above flush

@@ -1,6 +1,6 @@
 # Schedule work through one gate for model and local machine capacity
 
-Status: accepted (supersedes ADR 0022 and ADR 0065)
+Status: accepted (supersedes ADR 0022 and ADR 0065, which are only in Git history)
 
 A Work Item used to occupy a Worker Slot throughout its lifecycle, even while
 it waited for CI or made a short decision. Capacity is now taken only while

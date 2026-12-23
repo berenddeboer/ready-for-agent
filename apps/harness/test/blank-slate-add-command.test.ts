@@ -72,7 +72,7 @@ describe("blank-slate add repository command", () => {
     expect(blank).toContain('heading="No repositories configured"')
   })
 
-  test("blank slate uses Interchange §4.7 Setup kicker, dashed panel, primary plate", () => {
+  test("blank slate uses Interchange Setup kicker, dashed panel, primary plate", () => {
     const guidance = addRepositoryGuidanceSource()
     expect(guidance).toContain("className={ui.blankSlate}")
     expect(guidance).toContain("ui.kickerTag")

@@ -706,6 +706,16 @@ describe("Claude AgentBackend adapter (reported models)", () => {
     expect(result.warnings).toEqual([])
   })
 
+  it("ignores blank identifiers", async () => {
+    const result = await inspectReply(
+      reply([
+        { value: " ", resolvedModel: "claude-opus-9" },
+        { value: "opus", resolvedModel: "" },
+      ]),
+    )
+    expect(result.models.map(({ id }) => id)).toEqual(["opus", "claude-opus-9"])
+  })
+
   it("leaves out default, best, opusplan and context-window variants", async () => {
     const result = await inspectReply(
       reply([

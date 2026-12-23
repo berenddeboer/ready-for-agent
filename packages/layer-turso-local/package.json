@@ -21,26 +21,6 @@
       "default": "./dist/lib/database-path.js"
     }
   },
-  "nx": {
-    "name": "layer-turso-local",
-    "targets": {
-      "test": {
-        "executor": "nx:run-commands",
-        "options": {
-          "cwd": "{projectRoot}",
-          "command": "bun test"
-        },
-        "inputs": [
-          "default",
-          "^production"
-        ],
-        "cache": true,
-        "dependsOn": [
-          "^build"
-        ]
-      }
-    }
-  },
   "dependencies": {
     "@tursodatabase/database": "0.8.4",
     "effect": "4.2.1",

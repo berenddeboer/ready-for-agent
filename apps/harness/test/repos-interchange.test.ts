@@ -30,7 +30,7 @@ const sliceBetweenMarkers = (
 }
 
 /**
- * Interchange phase 4 — repos page + blank slate (issue #703 / §4.6–4.7).
+ * Interchange phase 4 — repos page + blank slate (issue #703).
  * Structural + design-token contract tests; no behavior changes.
  */
 describe("Interchange phase 4: repos page + blank slate", () => {

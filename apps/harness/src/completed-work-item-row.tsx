@@ -34,8 +34,7 @@ export type CompletedWorkItemIssueLookup = {
 }
 
 /**
- * Completed Work Item archive row for the historical Completed page
- * (`docs/harness-design-system.md` §4.5, wayfinder #698 prototype).
+ * Completed Work Item archive row for the historical Completed page.
  *
  * Complete rows: 2px ink border on all sides, no stamp. Abandoned rows: dashed border,
  * ghosted title, dashed ABANDONED stamp. Footer carries lane-coloured archive

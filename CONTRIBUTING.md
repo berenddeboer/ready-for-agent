@@ -224,9 +224,7 @@ still running, before you start editing.
 This repo is an [Nx monorepo](https://nx.dev/). Your agent will know
 how to deal with this.
 
-Architecture notes are in
-[ARCHITECTURE.md](ARCHITECTURE.md) and domain language in
-[GLOSSARY.md](GLOSSARY.md).
+Domain language is in [GLOSSARY.md](GLOSSARY.md).
 
 ## Repo map
 

@@ -93,7 +93,8 @@ const githubTokenCreationUrl = (repository: Repository) => {
   // Actions write enables workflow reruns and job-log reads. Workflows write
   // is a separate permission required to push `.github/workflows/**`.
   // Commit statuses help with CI visibility. Per-check CheckRun nodes need Checks
-  // API access, which fine-grained PATs cannot grant — see AGENTS.md.
+  // API access, which fine-grained PATs cannot grant, so that 403 is expected:
+  // status reads fall back to Actions jobs (docs/forge-token-scopes.md).
   url.searchParams.set("actions", "write")
   url.searchParams.set("workflows", "write")
   url.searchParams.set("statuses", "read")

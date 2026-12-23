@@ -1,6 +1,6 @@
 /**
  * Shared Jobs progress chrome: lifecycle chips, status tags, PR badges.
- * Tailwind recipes from `ui.ts` (§5.1–5.2, §5.5).
+ * Tailwind recipes from `ui.ts`.
  */
 import type { LifecyclePipelineLaneId } from "./pipeline-lanes.js"
 import { cx, ui } from "./ui.js"
@@ -57,7 +57,7 @@ export function lifecycleLaneCssVars(lane: LifecyclePipelineLaneId): {
 }
 
 /**
- * Badge tone by operator-visible status (§5.1).
+ * Badge tone by operator-visible status.
  * Hold statuses share dashed treatment; alarms share Attention fill.
  */
 export function statusBadgeClassNameForStatus(status: string): string {
@@ -82,7 +82,7 @@ export function statusBadgeClassNameForStatus(status: string): string {
 }
 
 /**
- * Journey-leg chip class for a step status (§5.2 board treatment).
+ * Journey-leg chip class for a step status (board treatment).
  * Running chips also need `lifecycleLaneCssVars` for current-lane fill.
  * Needs-human steps share the Attention fill with failures (status tags
  * already use alarm); they are not lane-colored "in progress" fills.
@@ -120,7 +120,7 @@ export function isStatusMessageAlarm(status: string): boolean {
   )
 }
 
-/** Message line under the status tag (§5.1). Alarm statuses get ▲ in the row. */
+/** Message line under the status tag. Alarm statuses get ▲ in the row. */
 export function statusMessageClassNameForStatus(status: string): string {
   if (isStatusMessageAlarm(status)) {
     return cx(ui.statusMessage, ui.statusMessageAlarm)

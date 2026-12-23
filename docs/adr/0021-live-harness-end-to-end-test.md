@@ -36,6 +36,6 @@ A shared e2e policy (`apps/harness/e2e/support/keymaxxer-e2e-policy.ts`) gates b
 
 `KEYMAXXER_ENABLED=false` soft-disables Keymaxxer (same product switch as overnight / packed smoke): the supervisor skips vault seeding and Sidecar coordination. No fixture clone or Forge secrets are required. Overnight published-install smoke remains the packaging multi-arch gate and is not replaced by this suite.
 
-Ordinary Harness test targets (`test`, `slow-test`, `smoke`) are a separate, credential-free concern: their Nx target environments force `KEYMAXXER_ENABLED=false`, and the unit-test runner (`scripts/run-unit-tests.sh`) exports the same override for direct invocation, so neither can inherit an ambient `KEYMAXXER_ENABLED=true` and start prompting.
+Ordinary Harness test targets (`test`, `slow-test`, `smoke`) are a separate, credential-free concern: their Nx target environments force `KEYMAXXER_ENABLED=false`, and the unit-test runner (`apps/harness/scripts/run-unit-tests.sh`) exports the same override for direct invocation, so neither can inherit an ambient `KEYMAXXER_ENABLED=true` and start prompting.
 
 Work Item creation, Agent Turns, pull request / merge request creation, status checks, review, merge, and cleanup remain out of scope for the automated live e2e (operator demos may exercise the full GitLab lifecycle separately with write credentials).

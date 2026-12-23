@@ -15,26 +15,6 @@
       "default": "./dist/index.js"
     }
   },
-  "nx": {
-    "name": "sqlite-queue-service",
-    "targets": {
-      "test": {
-        "executor": "nx:run-commands",
-        "options": {
-          "cwd": "{projectRoot}",
-          "command": "bun test"
-        },
-        "inputs": [
-          "default",
-          "^production"
-        ],
-        "cache": true,
-        "dependsOn": [
-          "^build"
-        ]
-      }
-    }
-  },
   "dependencies": {
     "@ready-for-agent/db": "workspace:*",
     "@ready-for-agent/queue-service": "workspace:*",

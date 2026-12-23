@@ -297,9 +297,6 @@ must still return the hook output after the worker home is deleted.
 
 ## Not a harness invocation
 
-- `.agents/skills/audit-opencode-session-tokens` calls `opencode db path`.
-  That skill is not a harness launch. `test/v2-api-contract.spec.ts` already
-  asserts the command is rejected. Do not add a second copy here.
 - `opencode service start`, `service stop`, and `serve --service` are not
   production. ADR 0078 forbids `--service` because it registers the
   operator's background service. The contract must not run them.

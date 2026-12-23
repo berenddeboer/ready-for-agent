@@ -2,7 +2,7 @@ import type { ButtonHTMLAttributes, ReactNode } from "react"
 import { cx, ui } from "./ui.js"
 
 /**
- * Interchange banner pattern (`docs/harness-design-system.md` §4.8).
+ * Interchange banner pattern.
  * One frame, two tones: alarm (Attention orange) and guidance (signal yellow).
  */
 export type BannerTone = "alarm" | "guidance"

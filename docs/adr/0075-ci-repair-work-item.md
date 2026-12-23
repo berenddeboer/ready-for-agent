@@ -8,7 +8,8 @@ amends:
 
 # Repair red default-branch CI with an ordinary Work Item
 
-ADR 0074's standalone repair agent ran outside the Work Item lifecycle with its
+ADR 0074 is superseded in full and is only in Git history. Its standalone repair
+agent ran outside the Work Item lifecycle with its
 own deadline, attempt records, and broad authority. Operators could not watch
 it on the pipeline, and it duplicated supervision the lifecycle already has.
 Replace it with a **CI Repair Work Item**: a one-off Work Item whose input is

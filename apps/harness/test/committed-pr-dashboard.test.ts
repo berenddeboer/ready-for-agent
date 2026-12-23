@@ -316,7 +316,7 @@ describe("Committed pull requests dashboard UI", () => {
       "Could not load committed pull requests. Please try again.",
     )
     expect(source).toContain('role="alert"')
-    // Failure banner sits inside the stats panel (§4.2).
+    // Failure banner sits inside the stats panel.
     const failedBranch = source.slice(
       source.indexOf("if (failed)"),
       source.indexOf("const today = todayQuery.data"),

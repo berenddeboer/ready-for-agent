@@ -27,6 +27,9 @@ test("loads as a V2 plugin and registers the execution guard", async () => {
       "git commit --squash HEAD",
       "git commit --no-verify",
       "git commit -n",
+      "bunx nx run harness:dev",
+      "PORT=4021 bunx nx run harness:start",
+      "bunx nx dev harness",
     ]) {
       for (const input of [command, { command }, { args: { command } }]) {
         assert.throws(() => hook({ tool, input }), (error) => {
@@ -37,6 +40,14 @@ test("loads as a V2 plugin and registers the execution guard", async () => {
       }
     }
     assert.doesNotThrow(() => hook({ tool, input: { command: "bunx nx affected -t test" } }))
+    for (const input of [
+      { command: "bunx nx run harness:dev", background: true },
+      { args: { command: "bunx nx run harness:dev", background: true } },
+      { command: "bunx nx run harness:dev-smoke" },
+      { command: "bunx nx run harness:test" },
+    ]) {
+      assert.doesNotThrow(() => hook({ tool, input }))
+    }
     assert.doesNotThrow(() => hook({ tool, input: {} }))
     assert.doesNotThrow(() => hook({ tool, input: { command: 123 } }))
     assert.doesNotThrow(() => hook({ tool, input: { args: { command: 123 } } }))

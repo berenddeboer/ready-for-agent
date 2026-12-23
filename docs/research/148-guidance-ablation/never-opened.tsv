@@ -1,0 +1,130 @@
+file	kind	runs_it_was_available_in
+.agents/skills/audit-opencode-session-tokens/BASELINE.md	skill support file	6
+.agents/skills/audit-opencode-session-tokens/SKILL.md	skill	6
+.agents/skills/audit-opencode-session-tokens/scripts/audit.ts	skill support file	6
+.agents/skills/claroview/SKILL.md	skill	6
+.agents/skills/code-review/SKILL.md	skill	6
+.agents/skills/code-review/agents/openai.yaml	skill support file	6
+.agents/skills/codebase-design/DEEPENING.md	skill support file	6
+.agents/skills/codebase-design/DESIGN-IT-TWICE.md	skill support file	6
+.agents/skills/codebase-design/SKILL.md	skill	6
+.agents/skills/codebase-design/agents/openai.yaml	skill support file	6
+.agents/skills/diagnosing-bugs/SKILL.md	skill	6
+.agents/skills/diagnosing-bugs/agents/openai.yaml	skill support file	6
+.agents/skills/diagnosing-bugs/scripts/hitl-loop.template.sh	skill support file	6
+.agents/skills/improve-codebase-architecture/HTML-REPORT.md	skill support file	6
+.agents/skills/improve-codebase-architecture/SKILL.md	skill	6
+.agents/skills/improve-codebase-architecture/agents/openai.yaml	skill support file	6
+.agents/skills/ontology-change/SKILL.md	skill	6
+.agents/skills/principle-boundary-discipline/SKILL.md	skill	6
+.agents/skills/principle-encode-lessons-in-structure/SKILL.md	skill	6
+.agents/skills/principle-guard-the-context-window/SKILL.md	skill	6
+.agents/skills/principle-type-system-discipline/SKILL.md	skill	6
+.agents/skills/research/SKILL.md	skill	6
+.agents/skills/research/agents/openai.yaml	skill support file	6
+.agents/skills/tdd/SKILL.md	skill	6
+.agents/skills/tdd/agents/openai.yaml	skill support file	6
+.agents/skills/tdd/mocking.md	skill support file	6
+.agents/skills/tdd/tests.md	skill support file	6
+.agents/skills/typescript-best-practices/references/patterns.md	skill support file	6
+.agents/skills/vendor-update/SKILL.md	skill	6
+.agents/skills/wait-what/SKILL.md	skill	6
+.agents/skills/wait-what/agents/openai.yaml	skill support file	6
+.opencode/skills/link-workspace-packages/SKILL.md	skill	6
+.opencode/skills/nx-generate/SKILL.md	skill	6
+.opencode/skills/nx-import/SKILL.md	skill	6
+.opencode/skills/nx-import/references/ESLINT.md	skill support file	6
+.opencode/skills/nx-import/references/GRADLE.md	skill support file	6
+.opencode/skills/nx-import/references/JEST.md	skill support file	6
+.opencode/skills/nx-import/references/NEXT.md	skill support file	6
+.opencode/skills/nx-import/references/TURBOREPO.md	skill support file	6
+.opencode/skills/nx-import/references/VITE.md	skill support file	6
+.opencode/skills/nx-plugins/SKILL.md	skill	6
+.opencode/skills/nx-run-tasks/SKILL.md	skill	6
+.opencode/skills/nx-workspace/SKILL.md	skill	6
+.opencode/skills/nx-workspace/references/AFFECTED.md	skill support file	6
+docs/adr/0001-drizzle-for-db-schema.md	decision record	12
+docs/adr/0002-branded-entity-ids.md	decision record	12
+docs/adr/0005-github-authoritative-issue-projection.md	decision record	12
+docs/adr/0005-tanstack-start-single-application-server.md	decision record	12
+docs/adr/0006-only-leaf-issues-are-work-units.md	decision record	12
+docs/adr/0007-host-job-worker-in-harness.md	decision record	12
+docs/adr/0008-durable-work-item-lifecycle.md	decision record	12
+docs/adr/0009-work-items-reference-live-issues.md	decision record	12
+docs/adr/0010-pre-commit-validation-before-local-review.md	decision record	12
+docs/adr/0011-commit-after-local-review.md	decision record	12
+docs/adr/0012-create-pr-after-commit.md	decision record	12
+docs/adr/0014-mark-pr-ready-for-review.md	decision record	12
+docs/adr/0015-decide-pr-merge.md	decision record	12
+docs/adr/0019-serialize-issue-polling-with-keyed-recurring-jobs.md	decision record	12
+docs/adr/0020-resume-needs-human-after-human-merge.md	decision record	12
+docs/adr/0021-live-harness-end-to-end-test.md	decision record	12
+docs/adr/0022-limit-concurrent-work-items.md	decision record	12
+docs/adr/0023-public-npm-binary-distribution.md	decision record	12
+docs/adr/0024-manual-oidc-npm-release.md	decision record	12
+docs/adr/0025-complete-issues-without-repository-changes.md	decision record	12
+docs/adr/0026-issue-author-scope-default-own.md	decision record	12
+docs/adr/0029-actionable-local-review-fix-loop.md	decision record	12
+docs/adr/0031-built-in-headless-agent-backends.md	decision record	12
+docs/adr/0033-backend-scoped-optional-session-telemetry.md	decision record	12
+docs/adr/0034-risk-based-local-review-reruns.md	decision record	12
+docs/adr/0035-hot-activate-agent-backend.md	decision record	12
+docs/adr/0036-report-agent-outcomes-in-work-turns.md	decision record	12
+docs/adr/0037-per-repository-agent-backend.md	decision record	12
+docs/adr/0038-queue-blocked-issues-as-work-items.md	decision record	12
+docs/adr/0040-atomic-parent-implementation-with-work-item-merge-mode.md	decision record	12
+docs/adr/0040-parent-implement-all-merge-mode-always.md	decision record	12
+docs/adr/0041-codex-build-agent-backend.md	decision record	12
+docs/adr/0042-forge-identity-model.md	decision record	12
+docs/adr/0045-production-lifecycle-effect-scope.md	decision record	12
+docs/adr/0046-refresh-merge-conflict-from-needs-human.md	decision record	12
+docs/adr/0048-browser-addressable-dialog-routes.md	decision record	12
+docs/adr/0049-claude-code-file-backed-session-telemetry.md	decision record	12
+docs/adr/0050-harness-github-operation-coordinator.md	decision record	12
+docs/adr/0051-harness-owned-intake-and-kanban-automation.md	decision record	12
+docs/adr/0052-explicit-work-item-execution-profile.md	decision record	12
+docs/adr/0053-competing-issue-closing-pr-quarantine.md	decision record	12
+docs/adr/0054-implement-with-auto-merge-and-local-inspection.md	decision record	12
+docs/adr/0055-autonomous-merge-requires-successful-checks.md	decision record	12
+docs/adr/0056-grok-acp-agent-turns.md	decision record	12
+docs/adr/0057-interrupt-work-item.md	decision record	12
+docs/adr/0059-three-state-merge-policy.md	decision record	12
+docs/adr/0061-azure-devops-merge-and-status-mapping.md	decision record	12
+docs/adr/0062-fail-fast-on-stale-binary-schema-drift.md	decision record	12
+docs/adr/0063-mark-pr-ready-for-review-repair-fallback.md	decision record	12
+docs/adr/0064-shared-repair-fallback-helper.md	decision record	12
+docs/adr/0065-fair-share-agent-turn-admission.md	decision record	12
+docs/adr/0066-azure-devops-queued-pr-completion.md	decision record	12
+docs/adr/0067-implement-with-on-parent-issues.md	decision record	12
+docs/adr/0068-repository-ci-failure-circuit-breaker.md	decision record	12
+docs/adr/0069-review-no-progress-timeout.md	decision record	12
+docs/adr/0070-independent-issue-tracker.md	decision record	12
+docs/adr/0071-scope-aware-local-review.md	decision record	12
+docs/adr/0072-issue-hierarchies-of-any-depth.md	decision record	12
+docs/adr/0073-jump-worktree-shell-environment.md	decision record	12
+docs/adr/0074-agent-owned-ci-repair.md	decision record	12
+docs/adr/0075-ci-repair-work-item.md	decision record	12
+docs/adr/0076-opencode-v2-session-telemetry.md	decision record	12
+docs/adr/0077-durable-provider-recovery.md	decision record	12
+docs/adr/0077-open-opencode-session-in-web-ui.md	decision record	12
+docs/adr/0078-harness-owned-opencode-server.md	decision record	12
+docs/adr/0079-provider-recovery-cooldown.md	decision record	12
+docs/adr/0080-shorten-healthy-issue-polling-to-a-45-second-base.md	decision record	12
+docs/adr/0081-automatic-ci-repair-ignores-repository-pause.md	decision record	12
+docs/adr/0082-ci-gate-freshness-versus-coverage.md	decision record	12
+docs/adr/0083-ci-repair-observes-failed-job-retry.md	decision record	12
+docs/adr/0084-shorten-healthy-issue-polling-to-a-30-second-base.md	decision record	12
+docs/adr/0085-validate-spec-delivery-after-all-children-close.md	decision record	12
+docs/adr/0087-shared-model-and-local-machine-capacity-gate.md	decision record	12
+docs/adr/0088-show-saved-repository-status.md	decision record	12
+docs/agents/domain.md	agent guidance	12
+docs/agents/issue-tracker.md	agent guidance	6
+docs/agents/triage-labels.md	agent guidance	6
+docs/harness-design-system.md	design spec	6
+docs/prd/interactive-session-jump.md	spec	6
+docs/prd/per-repository-agent-backend.md	spec	6
+docs/prd/repository-intake-cli.md	spec	6
+docs/research/109-keymaxxer-mcp-facade-contract.md	research note	6
+docs/research/110-multi-client-broker-concurrency.md	research note	6
+docs/research/111-sidecar-vault-session-lifecycles.md	research note	6
+docs/research/113-shared-broker-security-model.md	research note	6

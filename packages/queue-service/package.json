@@ -21,23 +21,6 @@
       "default": "./dist/lib/test-fixtures.js"
     }
   },
-  "nx": {
-    "name": "queue-service",
-    "targets": {
-      "test": {
-        "executor": "nx:run-commands",
-        "options": {
-          "cwd": "{projectRoot}",
-          "command": "bun test"
-        },
-        "inputs": [
-          "default",
-          "^production"
-        ],
-        "cache": true
-      }
-    }
-  },
   "dependencies": {
     "effect": "4.2.1",
     "tslib": "^2.9.1",
