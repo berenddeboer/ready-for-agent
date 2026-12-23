@@ -71,6 +71,33 @@ describe("internal Keymaxxer Sidecar mode", () => {
     })
   })
 
+  test("trusts Bun over file names for the running process", () => {
+    const originalExecPath = process.execPath
+    const originalArgv = process.argv
+    try {
+      // File names alone would classify this source process as standalone.
+      process.execPath = "/opt/ready-for-agent"
+      process.argv = ["/opt/ready-for-agent", "start"]
+      expect(isStandaloneExecutable()).toBe(false)
+    } finally {
+      process.execPath = originalExecPath
+      process.argv = originalArgv
+    }
+  })
+
+  test("re-executes a standalone binary with a script-like embedded path", () => {
+    expect(
+      resolveKeymaxxerSidecarChildSpawn({
+        execPath: "/opt/ready-for-agent",
+        argv: ["bun", "/$bunfs/root/main.ts"],
+        standalone: true,
+      }),
+    ).toEqual({
+      command: "/opt/ready-for-agent",
+      args: [INTERNAL_KEYMAXXER_SIDECAR_ARG],
+    })
+  })
+
   test("re-invokes the current source entry with workspace conditions", () => {
     expect(
       resolveKeymaxxerSidecarChildSpawn({

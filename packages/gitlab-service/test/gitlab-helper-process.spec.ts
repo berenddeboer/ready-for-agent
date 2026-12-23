@@ -54,6 +54,41 @@ describe("internal GitLab helper mode", () => {
     })
   })
 
+  test("trusts Bun over file names for the running process", () => {
+    const originalExecPath = process.execPath
+    const originalArgv = process.argv
+    try {
+      // File names alone would classify this source process as standalone.
+      process.execPath = "/opt/ready-for-agent"
+      process.argv = ["/opt/ready-for-agent", "start"]
+      expect(isStandaloneExecutable()).toBe(false)
+    } finally {
+      process.execPath = originalExecPath
+      process.argv = originalArgv
+    }
+  })
+
+  test("re-executes a standalone binary with a script-like embedded path", () => {
+    expect(
+      resolveGitLabHelperChildSpawn({
+        operation: "list-ready-issues",
+        args: ["gitlab", "gitlab.com", "group/project"],
+        execPath: "/opt/ready-for-agent",
+        argv: ["bun", "/$bunfs/root/main.ts"],
+        standalone: true,
+      }),
+    ).toEqual({
+      command: "/opt/ready-for-agent",
+      args: [
+        INTERNAL_GITLAB_HELPER_ARG,
+        "list-ready-issues",
+        "gitlab",
+        "gitlab.com",
+        "group/project",
+      ],
+    })
+  })
+
   test("uses workspace bin scripts under a Bun source runtime", () => {
     const spawnPlan = resolveGitLabHelperChildSpawn({
       operation: "verify-project",
