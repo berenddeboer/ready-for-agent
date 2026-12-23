@@ -341,7 +341,10 @@ test("the application checks its own prerequisites for implementRemotely", async
         })
       }).pipe(Effect.provide(DbServiceLive.pipe(Layer.provideMerge(database)))),
     )
-    application = await createApplication(environment, { startWorker: false })
+    application = await createApplication(environment, {
+      startWorker: false,
+      inspectAgentBackendsOnStartup: false,
+    })
     const response = await application.context.graphqlApi.fetch(
       new Request("http://localhost/graphql", {
         method: "POST",

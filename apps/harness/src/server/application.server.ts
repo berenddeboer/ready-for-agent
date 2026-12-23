@@ -107,6 +107,8 @@ export interface Application {
 export interface CreateApplicationOptions {
   readonly checkoutExecution?: CheckoutExecutionShape
   readonly startWorker?: boolean
+  /** Tests that do not exercise backend discovery can skip its live CLI probes. */
+  readonly inspectAgentBackendsOnStartup?: boolean
   readonly sidecarLayerOptions?: SidecarLayerOptions
   /**
    * Explicit OpenCode server. When set, agent turns, telemetry reads, and
@@ -572,6 +574,8 @@ export const createApplication = async (
       Effect.gen(function* () {
         const keymaxxer = yield* KeymaxxerService
         yield* keymaxxer.initialize
+        if (options.inspectAgentBackendsOnStartup === false) return
+
         // Automatic startup inspection with a one-shot malformed-output
         // confirmation (issue #1076), then default-backend operator guidance.
         const guidance = yield* inspectBackendsAtStartup({
