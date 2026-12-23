@@ -93,6 +93,13 @@
       "entry": ["test/**/*.{test,spec}.ts", "test/fixtures/ownership-host.ts"],
       "project": ["src/**/*.ts", "test/**/*.ts"]
     },
+    "packages/work-item-lifecycle": {
+      "entry": [
+        "test/**/*.{test,spec}.ts",
+        "test/fixtures/{hold-lock,smoke-agent}.ts"
+      ],
+      "project": ["src/**/*.{ts,tsx}", "test/**/*.ts"]
+    },
     "packages/*": {
       "entry": ["test/**/*.{test,spec}.ts"],
       "project": ["src/**/*.{ts,tsx}", "test/**/*.ts"]

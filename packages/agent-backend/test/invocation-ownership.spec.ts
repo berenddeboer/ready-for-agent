@@ -7,8 +7,9 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import {
   type InvocationReceipt,
   acquireInvocation,
+  directLaunchReason,
   invocationCommand,
-  requireInvocationContainment,
+  processCleanupNotice,
   runCliTurn,
   sanitizeInheritedEnvironment,
   spawnOwned,
@@ -123,10 +124,31 @@ describe("invocation ownership", () => {
   }
 })
 
-// Platform policy is deliberate: neither setsid nor taskkill proves ownership.
-it("rejects platforms without a durable containment implementation", () => {
-  for (const platform of ["darwin", "win32", "freebsd"] as const) {
-    expect(() => requireInvocationContainment(platform)).toThrow("Linux")
+it("uses cgroups on a capable host without telling the operator anything", async () => {
+  expect(await directLaunchReason()).toBeUndefined()
+  expect(await processCleanupNotice()).toBeUndefined()
+})
+
+it("checks a directly launched process without ever signalling it", async () => {
+  const child = Bun.spawn(["/bin/sleep", "100"])
+  try {
+    const receipt = { unit: "direct-fixture", pid: child.pid }
+    for (const check of [
+      stopRecordedInvocation,
+      verifyRecordedInvocationStopped,
+    ])
+      await expect(Effect.runPromise(check(receipt))).rejects.toThrow(
+        `Process ${child.pid} from the earlier run is still running`,
+      )
+    expect(await alive(child.pid)).toBe(true)
+    // The same pid, started at another time, is a different process.
+    await Effect.runPromise(
+      stopRecordedInvocation({ ...receipt, startedAt: "1" }),
+    )
+    expect(await alive(child.pid)).toBe(true)
+  } finally {
+    child.kill("SIGKILL")
+    await child.exited
   }
 })
 
@@ -140,7 +162,7 @@ it("rejects a revoked launch gate before executing repository code", async () =>
             cwd,
             forceKillAfter: "100 millis",
           })
-          return invocationCommand(boundary.membership, "/bin/sh", [
+          return invocationCommand(boundary, "/bin/sh", [
             "-c",
             "touch should-not-exist",
           ])
@@ -308,6 +330,8 @@ for (const ending of ["timeout", "interrupt", "success"] as const) {
                 }),
             },
           })
+          if (boundary.membership === undefined)
+            throw new Error("fixture requires cgroups")
           events = join(boundary.membership, "../../cgroup.events")
           // Real OS failure: deny observation of this invocation and disconnect
           // only this test process's manager client. No kill function is mocked.

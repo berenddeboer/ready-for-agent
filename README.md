@@ -60,7 +60,8 @@ action.
    `ready-for-agent`. The UI opens at
    [http://127.0.0.1:6056/](http://127.0.0.1:6056/). On first run it
    takes you to Settings to pick your coding agent and a default build
-   model and effort (thinking).
+   model and effort (thinking). This is the same on macOS, Windows and
+   Linux.
 
 3. Add a local Git repo from the UI. After start, the blank slate
    prompts you to pick the first repository:
@@ -107,12 +108,14 @@ action.
 
 ## Requirements
 
-Local agent and repository execution requires Linux (x64 or arm64), cgroup v2,
-and a delegated systemd user manager (systemd 254 or newer). Run the Harness in
-a systemd user service or user scope. See [local process ownership](docs/process-ownership.md)
-for setup, cleanup diagnostics, and recovery. macOS and Windows packages can
-start the application, but refuse local execution until durable containment is
-implemented for those platforms.
+Ready for Agent runs from a normal terminal on macOS, Windows and Linux (x64
+and arm64). Older Linux distributions, containers and WSL work too. No virtual
+machine or special setup is needed.
+
+How well leftover background processes are cleaned up depends on the host. The
+harness picks the best method at startup and says so if it is the basic one. See
+[local process ownership](docs/process-ownership.md) for the differences and
+troubleshooting. Keymaxxer is not available on Windows.
 
 **Always required on PATH** (start fails fast if missing):
 

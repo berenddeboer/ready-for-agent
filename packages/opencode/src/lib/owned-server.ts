@@ -10,6 +10,7 @@
 import { randomBytes } from "node:crypto"
 import { createServer } from "node:net"
 import { Effect } from "effect"
+import { directCommand } from "@ready-for-agent/agent-backend"
 import { makeOpencodeEnvironment } from "./environment.js"
 import type { ConnectOpencodeV2Result } from "./opencode-v2-client.js"
 import { persistentFailure } from "./opencode-v2-compatibility.js"
@@ -236,8 +237,9 @@ export const startTemporaryOpenCodeServer = async (
   const port = await reserveLoopbackPort()
   const baseUrl = `http://${LOOPBACK_HOST}:${String(port)}`
   const args = ownedOpenCodeServeArgs(port)
+  const launch = directCommand(binary, args, serverEnv)
   const proc = Bun.spawn({
-    cmd: [binary, ...args],
+    cmd: [launch.command, ...launch.args],
     env: serverEnv,
     cwd: options.cwd,
     stdin: "ignore",
@@ -345,10 +347,11 @@ export const startOwnedOpenCodeServer = async (
   const args = ownedOpenCodeServeArgs(port)
   let proc: Bun.Subprocess
   try {
+    const launch = directCommand(binary, args, serverEnv)
     proc =
       options.spawn?.(args, serverEnv) ??
       Bun.spawn({
-        cmd: [binary, ...args],
+        cmd: [launch.command, ...launch.args],
         env: serverEnv,
         ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
         stdin: "ignore",

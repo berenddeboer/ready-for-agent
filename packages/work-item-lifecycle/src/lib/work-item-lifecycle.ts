@@ -662,10 +662,14 @@ const decodePendingImplementStop = Schema.decodeUnknownEffect(
       }),
       Schema.Struct({
         ...savedTurn,
-        invocation: Schema.Struct({
-          unit: Schema.String,
-          cgroupPath: Schema.String,
-        }),
+        invocation: Schema.Union([
+          Schema.Struct({ unit: Schema.String, cgroupPath: Schema.String }),
+          Schema.Struct({
+            unit: Schema.String,
+            pid: Schema.Int,
+            startedAt: Schema.optionalKey(Schema.String),
+          }),
+        ]),
       }),
       Schema.Struct({
         ...savedTurn,
@@ -9819,7 +9823,9 @@ export const makeWorkItemLifecycleLive = (
             const cwd = cleanupContext.worktreePath
             const guidance =
               "invocation" in target
-                ? `Check the Harness systemd user service and invocation ${target.invocation.unit}, then retry Reset.`
+                ? "pid" in target.invocation
+                  ? `Stop process ${target.invocation.pid} if it is still running, then retry Reset.`
+                  : `Check the Harness systemd user service and invocation ${target.invocation.unit}, then retry Reset.`
                 : target.queuedPromptId === undefined
                   ? "Check the original OpenCode server, stop that session if active, then retry Reset."
                   : `Check the original OpenCode server, cancel queued prompt ${target.queuedPromptId} if present, stop the session if active, then retry Reset.`

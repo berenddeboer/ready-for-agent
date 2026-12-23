@@ -16,6 +16,7 @@ import {
 } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import type { ChildProcessHandle } from "effect/process/ChildProcessSpawner"
+import { processCleanupNotice } from "@ready-for-agent/agent-backend"
 import {
   DatabaseLive,
   logMigrationsAppliedIfAny,
@@ -799,6 +800,10 @@ export const startProductionLifecycle = async (
     `Ready for Agent v${releaseVersion} listening on ${listenUrl.slice(0, -1)}`,
   )
   onEvent("http-ready")
+  // Also decides how work is launched, before the first launch needs it.
+  void processCleanupNotice().then((notice) => {
+    if (notice !== undefined) logInfo(notice)
+  })
 
   if (
     shouldOpenBrowser({

@@ -177,7 +177,8 @@ const commandOptions = (input: {
   stderr: (input.captureStderr === true ? "pipe" : "ignore") as
     | "pipe"
     | "ignore",
-  // Keep terminal signals separate; the invocation cgroup owns descendants.
+  // Its own process group: keeps terminal signals separate, and lets hosts
+  // without cgroups clean up the whole group.
   detached: process.platform !== "win32",
   killSignal: "SIGTERM" as const,
   forceKillAfter: input.forceKillAfter ?? DEFAULT_FORCE_KILL_AFTER,
@@ -204,7 +205,7 @@ const mapSpawnError = (
   })
 }
 
-/** Stop the durable invocation boundary and await verified emptiness. */
+/** Stop everything the invocation owns and wait until it is gone. */
 const terminateCliTree = (
   handle: ChildProcessHandle,
   _forceKillAfter: Duration.Input,

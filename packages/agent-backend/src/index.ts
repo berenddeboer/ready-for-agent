@@ -23,3 +23,4 @@ export {
 } from "./lib/sanitize-exit-message.js"
 export * from "./lib/session-telemetry.js"
 export * from "./lib/types.js"
+export { directCommand } from "./lib/windows-command.js"

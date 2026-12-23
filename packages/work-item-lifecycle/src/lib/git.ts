@@ -64,6 +64,12 @@ export const gitExitCode = (
     }),
   )
 
+/** Git prints Windows paths with forward slashes. */
+export const comparablePath = (path: string, platform = process.platform) => {
+  const trimmed = path.replace(/[/\\]+$/, "")
+  return platform === "win32" ? trimmed.replaceAll("\\", "/") : trimmed
+}
+
 export const branchCheckedOutAt = (
   repository: GitRepository,
   branchName: string,
@@ -71,7 +77,7 @@ export const branchCheckedOutAt = (
 ) =>
   runGit(repository, ["worktree", "list", "--porcelain"]).pipe(
     Effect.map((output) => {
-      const normalized = worktreePath.replace(/[/\\]+$/, "")
+      const normalized = comparablePath(worktreePath)
       const blocks = output.split("\n\n")
       return blocks.some((block) => {
         const lines = block.split("\n")
@@ -80,7 +86,7 @@ export const branchCheckedOutAt = (
         if (pathLine === undefined || branchLine === undefined) {
           return false
         }
-        const path = pathLine.slice("worktree ".length).replace(/[/\\]+$/, "")
+        const path = comparablePath(pathLine.slice("worktree ".length))
         const branch = branchLine.slice("branch ".length)
         return (
           path === normalized &&

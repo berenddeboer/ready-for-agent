@@ -6,7 +6,9 @@
  * opaque platform error rather than an Agent Backend error. 64 KiB stays well
  * under both bounds while leaving ordinary lifecycle prompts on argv.
  */
-export const PROMPT_ARGV_BYTE_LIMIT = 64 * 1024
+export const PROMPT_ARGV_BYTE_LIMIT =
+  // Windows allows 32,767 characters for the whole command line.
+  process.platform === "win32" ? 16 * 1024 : 64 * 1024
 
 /**
  * True when a prompt is too large to hand to a CLI through argv and must be
