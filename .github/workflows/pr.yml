@@ -162,48 +162,11 @@ jobs:
         if: matrix.project == 'harness'
         run: bash scripts/ci-owned-execution.sh bunx nx run harness:slow-test
 
-  # Implementing locally must keep working on every OS we ship for. Real
-  # processes, no model calls. Linux runs without cgroup delegation here;
-  # quality-gates covers the same tests with it.
+  # Verify direct launch without cgroup delegation on every PR.
   local-execution:
-    name: Local execution (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
     permissions:
       contents: read
-    defaults:
-      run:
-        shell: bash
-    env:
-      RFA_EXPECT_DIRECT_LAUNCH: "1"
-      # Make the Linux user manager unreachable, as in a container.
-      XDG_RUNTIME_DIR: /nonexistent
-      DBUS_SESSION_BUS_ADDRESS: unix:path=/nonexistent
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          filter: tree:0
-          fetch-depth: 1
-          persist-credentials: false
-
-      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
-        with:
-          install_args: bun
-
-      # The repository's own setup scripts are not needed to run these tests.
-      - run: bun install --no-cache --frozen-lockfile --linker=isolated --ignore-scripts
-
-      - name: Add a local repository
-        working-directory: packages/local-git
-        run: bun --conditions=@ready-for-agent/source test --timeout 30000 test/local-git.test.ts
-
-      - name: Run, cancel and retry local work
-        working-directory: packages/work-item-lifecycle
-        run: bun --conditions=@ready-for-agent/source test test/local-execution.smoke.spec.ts
+    uses: ./.github/workflows/local-execution.yml
 
   # Preserve the required check name, including when a matrix leg fails.
   quality-result:
