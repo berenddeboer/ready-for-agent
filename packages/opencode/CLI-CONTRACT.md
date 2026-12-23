@@ -253,9 +253,16 @@ history or compaction that loses the prior instructions means a full prompt.
 ## Machine worker (protocol 3)
 
 The Machine case uses the existing owned `serve` and explicit-server turn
-commands with `OPENCODE_FLAGS=machines` in the isolated fixture. Production
-OpenCode argv and the default local launch environment are unchanged.
-Pair through authenticated `POST /api/experimental/machine` with a name
+commands with `OPENCODE_FLAGS=machines` in the isolated fixture. The
+Harness-owned server also enables `machines` for private MicroVM startup;
+its `serve` argv and loopback binding are unchanged. For a MicroVM,
+the Harness connects the authenticated AWS WebSocket to the local Machine link.
+The invitation advertises the worker-side loopback relay; only the worker
+exchanges protocol 3 frames with OpenCode over that bridge. The GitHub token
+is delivered to the VM checkout service separately and does not enter the
+OpenCode API or Machine link.
+
+The local fixture pairs through authenticated `POST /api/experimental/machine` with a name
 and a URL reach pointing to the same loopback server's
 `ws://127.0.0.1:<port>/api/experimental/machine/link`. Only the one-use
 `data.join` goes to the worker. No Harness listener or system service is
