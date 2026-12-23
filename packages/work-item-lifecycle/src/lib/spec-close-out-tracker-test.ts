@@ -128,6 +128,18 @@ export const specCloseOutTracker = (specUrl: string, approval: Approval) => {
           })
         )
       }
+      if (query.includes("updateIssueComment(")) {
+        const { id, body } = Object.values(variables)[0] as {
+          id: string
+          body: string
+        }
+        const index =
+          Number(id.replace("comment-", "")) - approvalComments.length - 1
+        if (tracker.comments[index] === undefined)
+          throw new Error("Wrong findings comment target")
+        tracker.comments[index] = body
+        return ok({ updateIssueComment: { issueComment: { id, body } } })
+      }
       if (query.includes("closeIssue(")) {
         if (tracker.comments.length === 0)
           throw new Error("Close preceded verdict")
