@@ -37,6 +37,7 @@ action.
     - [Azure DevOps](#azure-devops)
     - [Linear](#linear)
   - [Supported forges](#supported-forges)
+- [Viewing sessions](#viewing-sessions)
 - [Command reference](#command-reference)
 - [Troubleshooting](#troubleshooting)
 - [Frequently Asked Questions](#frequently-asked-questions)
@@ -93,8 +94,9 @@ action.
 
 4. Mark a Ready Issue: label a GitHub, GitLab, or Linear issue
    `ready-for-agent`, or tag an Azure Boards work item
-   `ready-for-agent`. On GitHub, set the issue status to **Todo**.
-   Issues in **Backlog** stay hidden. By default only
+   `ready-for-agent`. On GitHub, move issues out of **Backlog** to
+   **Todo** when you're ready; issues without a status can also appear.
+   By default only
    issues you authored are listed — see
    [Troubleshooting](#troubleshooting). Azure specifics (PAT, empty
    repos, Merge Policy) are in [Azure DevOps](#azure-devops).
