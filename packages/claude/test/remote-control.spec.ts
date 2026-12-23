@@ -27,7 +27,7 @@ import { describe, expect, spyOn, test } from "bun:test"
 // A real PTY child exercises argv, authentication, HTTP and process teardown.
 // No installed Claude, account, workspace trust or network access is needed.
 const fakeClaude = `#!${process.execPath}
-import {appendFileSync} from "node:fs"
+import {appendFileSync,mkdirSync} from "node:fs"
 const argv = process.argv.slice(2)
 const arg = flag => argv[argv.indexOf(flag)+1]
 if (argv[0] === "--version") {
@@ -66,6 +66,48 @@ const status=(status, fields={})=>Bun.write(
 await Bun.write("child",String(process.pid))
 if(prompt==="exit") process.exit(7)
 await status("busy")
+// Claude's own record of a delivered prompt, keyed by the hooks' prompt_id.
+const record=(content, promptId, fields={})=>{
+ const dir=process.env.CLAUDE_CONFIG_DIR+"/projects/checkout"
+ mkdirSync(dir,{recursive:true})
+ appendFileSync(dir+"/"+session_id+".jsonl",JSON.stringify({type:"user",promptId,isSidechain:false,timestamp:new Date().toISOString(),message:{role:"user",content},...fields})+"\\n")
+}
+const released=async()=>{
+ await Bun.write("ready","")
+ while(!(await Bun.file("release").exists())) await Bun.sleep(10)
+}
+const finishTurn=async()=>{
+ await send("Stop",{last_assistant_message:"done"})
+ await status("idle")
+ setInterval(()=>{},10000)
+ await new Promise(()=>{})
+}
+if(prompt==="silent") await released()
+if(prompt==="unattributed"){
+ record("an operator's prompt","b")
+ record(prompt,"stale",{timestamp:new Date(Date.now()-60000).toISOString()})
+ record(prompt,"side",{isSidechain:true})
+ await send("UserPromptSubmit",{prompt:"an operator's prompt"},"b")
+ await send("PreToolUse",{},"b")
+ await send("Stop",{last_assistant_message:"wrong"},"stale")
+ await send("PreToolUse",{},"side")
+ await send("PreToolUse",{agent_id:"nested"})
+ await released()
+}
+if(prompt.endsWith("missed")){
+ const slash=/^\\/(\\S+)\\n([\\s\\S]*)$/.exec(prompt)
+ record(slash?"<command-message>"+slash[1]+"</command-message>\\n<command-name>/"+slash[1]+"</command-name>\\n<command-args>"+slash[2]+"</command-args>":prompt,"a")
+ await send("PreToolUse")
+ await released()
+ await finishTurn()
+}
+if(prompt==="unmatched"){
+ record(prompt,"a")
+ await send("UserPromptSubmit",{prompt:"rewritten"})
+ await released()
+ await finishTurn()
+}
+if(prompt==="silent"||prompt==="unattributed") await new Promise(()=>setInterval(()=>{},10000))
 await send("UserPromptSubmit",{prompt:"unrelated"},"b")
 await send("UserPromptSubmit",{prompt})
 await send("UserPromptSubmit",{prompt})
@@ -164,7 +206,7 @@ const startBrowserPrompt = async (dir: string) => {
   return pid
 }
 
-/** Virtual clock for minute-scale timers only. The PTY child, HTTP hooks and
+/** Virtual clock for the startup deadline and longer timers only. The PTY child, HTTP hooks and
  * status polling keep running in real time. */
 const withLongTimers = async (
   run: (clock: {
@@ -182,7 +224,7 @@ const withLongTimers = async (
     ...args: unknown[]
   ) => {
     const timer = realSet(handler, ms, ...args)
-    if (ms !== undefined && ms >= 60_000)
+    if (ms !== undefined && ms >= 30_000)
       timers.set(timer, { due: now + ms, fire: () => handler(...args) })
     return timer
   }) as typeof setTimeout)
@@ -214,6 +256,13 @@ const waitUntil = async (condition: () => boolean) => {
   const deadline = Date.now() + 2000
   while (!condition() && Date.now() < deadline) await Bun.sleep(10)
   expect(condition()).toBeTrue()
+}
+
+const waitForFile = async (path: string) => {
+  const deadline = Date.now() + 2000
+  while (!(await Bun.file(path).exists()) && Date.now() < deadline)
+    await Bun.sleep(10)
+  expect(await Bun.file(path).exists()).toBeTrue()
 }
 
 const input = {
@@ -582,6 +631,78 @@ interactive("Claude interactive turns", () => {
     })
   })
 
+  test.each([
+    ["a lost UserPromptSubmit", { prompt: "missed" }],
+    [
+      "a lost slash command UserPromptSubmit",
+      { prompt: "missed", command: "review" },
+    ],
+    ["an unmatched UserPromptSubmit and no tool call", { prompt: "unmatched" }],
+  ])(
+    "a resumed turn survives the startup deadline after %s",
+    async (_, turn) => {
+      await withLongTimers(async (clock) => {
+        await withAgent(async ({ dir, layer }) => {
+          let accepted = 0
+          const running = Effect.runPromise(
+            Effect.gen(function* () {
+              const agent = yield* AgentBackend
+              return yield* agent.continueTurn({
+                ...input,
+                ...turn,
+                cwd: dir,
+                sessionId: "existing",
+                onPromptAccepted: () => accepted++,
+              })
+            }).pipe(Effect.provide(layer)),
+          )
+          await waitForFile(join(dir, "ready"))
+          clock.advance(0.5)
+          await writeFile(join(dir, "release"), "")
+          expect((await running).assistantText).toBe("done")
+          expect(accepted).toBe(1)
+        })
+      })
+    },
+  )
+
+  test.each([
+    ["silent", "did not confirm the prompt"],
+    ["unattributed", "could not be attributed"],
+  ])(
+    "fails at the deadline without replay when the start is %s",
+    async (prompt, detail) => {
+      await withLongTimers(async (clock) => {
+        await withAgent(async ({ dir, layer }) => {
+          let accepted = 0
+          const running = Effect.runPromise(
+            Effect.gen(function* () {
+              const agent = yield* AgentBackend
+              return yield* agent
+                .continueTurn({
+                  ...input,
+                  cwd: dir,
+                  sessionId: "existing",
+                  prompt,
+                  onPromptAccepted: () => accepted++,
+                })
+                .pipe(Effect.flip)
+            }).pipe(Effect.provide(layer)),
+          )
+          await waitForFile(join(dir, "ready"))
+          clock.advance(0.5)
+          const error = await running
+          expect(error.message).toContain(detail)
+          expect(error.message).toContain("not retried")
+          expect(accepted).toBe(0)
+          expect(await readFile(join(dir, "submissions"), "utf8")).toBe(
+            "existing\n",
+          )
+        })
+      })
+    },
+  )
+
   test("an idle session has no time limit, including after a browser prompt finishes", async () => {
     await withLongTimers(async (clock) => {
       await withAgent(async ({ dir, layer, remote }) => {
@@ -776,7 +897,11 @@ interactive("Claude interactive turns", () => {
       const response = await Effect.runPromise(
         Effect.gen(function* () {
           const agent = yield* AgentBackend
-          return yield* agent.startTurn({ ...input, cwd: dir, prompt: "plain" })
+          return yield* agent.startTurn({
+            ...input,
+            cwd: dir,
+            prompt: "plain",
+          })
         }).pipe(Effect.provide(layer)),
       )
       expect(response.assistantText).toBe("headless")

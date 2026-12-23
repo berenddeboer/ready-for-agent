@@ -15,6 +15,7 @@ import {
 import { buildPromptBody, claudeSessionArgs } from "./build-args.js"
 import { ClaudeHooks, type HookListener } from "./remote-hooks.js"
 import { type ClaudeStatus, readClaudeStatus } from "./remote-status.js"
+import { findSubmittedPrompts } from "./submitted-prompt.js"
 import type { ClaudeTurn } from "./types.js"
 
 const STARTUP_MS = 30_000
@@ -268,6 +269,9 @@ const runTerminal = (
     let startup: ReturnType<typeof setTimeout> | undefined
     let check: ReturnType<typeof setTimeout> | undefined
     const finish = () => Deferred.doneUnsafe(end, Effect.void)
+    let launchedAt = 0
+    // Event names only, for diagnostics: never prompt or reply contents.
+    const unmatched: unknown[] = []
 
     // Stop hooks run concurrently and can require another model response.
     // Keep the latest matching candidate until the *process* reports an idle
@@ -314,6 +318,24 @@ const runTerminal = (
         browserStall = setTimeout(finish, BROWSER_STALL_MS)
       }
     }
+    // Without an ID, adopt whatever this launch delivered.
+    const confirmFromTranscript = (id?: string) => {
+      const delivered = findSubmittedPrompts(turn, prompt, launchedAt)
+      const match = id ?? Array.from(delivered.keys()).at(-1)
+      const at = match === undefined ? undefined : delivered.get(match)
+      if (at === undefined) return
+      promptId = match
+      clearTimeout(startup)
+      awaitIdle()
+      // Claude may have gone idle before the Harness could attribute the prompt.
+      idleAfter = at
+      Effect.runFork(
+        Effect.logWarning("Claude prompt confirmed from its transcript", {
+          sessionId,
+          unmatchedHooks: unmatched,
+        }),
+      )
+    }
     const receive: HookListener = (body) => {
       if (Deferred.isDoneUnsafe(end)) return
       const event = body.hook_event_name
@@ -333,12 +355,16 @@ const runTerminal = (
           clearTimeout(startup)
         }
         if (promptId) awaitIdle()
+        else confirmFromTranscript(id)
+        if (!promptId) unmatched.push(event)
         return
       }
       if (Deferred.isDoneUnsafe(reply)) {
         if (event === "PreToolUse" || event === "Stop") awaitIdle()
         return
       }
+      if (!promptId) confirmFromTranscript(id)
+      if (!promptId) unmatched.push(event)
       if (id !== promptId) return
       // Submission can still be rejected by another hook. A tool request
       // or an assistant response proves Claude actually processed the input.
@@ -410,6 +436,7 @@ const runTerminal = (
       "--",
       prompt,
     ])
+    launchedAt = Date.now()
     child = yield* Effect.try({
       try: () =>
         Bun.spawn([launch.command, ...launch.args], {
@@ -443,12 +470,22 @@ const runTerminal = (
       )
     })
     // Missing callbacks are ambiguous. Never replay a potentially delivered prompt.
-    startup = setTimeout(
-      () =>
-        fail(
-          "Claude did not confirm the prompt. Open Claude in this repository to check workspace trust, login and HTTP hooks. The prompt was not retried.",
-        ),
-      STARTUP_MS,
-    )
+    const expireStartup = () => {
+      confirmFromTranscript()
+      if (promptId) return
+      Effect.runFork(
+        Effect.logWarning("Claude prompt was not confirmed", {
+          sessionId,
+          unmatchedHooks: unmatched,
+        }),
+      )
+      fail(
+        unmatched.length === 0
+          ? "Claude did not confirm the prompt. Open Claude in this repository to check workspace trust, login and HTTP hooks. The prompt was not retried."
+          : "Claude reported activity that could not be attributed to this prompt. Claude may have started work: inspect the worktree and the Claude session before retrying. The prompt was not retried.",
+      )
+    }
+    // A hook can confirm the prompt while the launch is still being attached.
+    if (!promptId) startup = setTimeout(expireStartup, STARTUP_MS)
     yield* Deferred.await(end)
   })
