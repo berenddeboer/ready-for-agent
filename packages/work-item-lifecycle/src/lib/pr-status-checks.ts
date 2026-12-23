@@ -7,9 +7,10 @@ import {
   agentBackendLabel,
 } from "@ready-for-agent/agent-backend"
 import { DbService } from "@ready-for-agent/db-service"
-import type {
-  PrStatusCheckDiagnostic,
-  TerminalPrStatusCheck,
+import {
+  type PrStatusCheckDiagnostic,
+  type TerminalPrStatusCheck,
+  stripAnsi,
 } from "@ready-for-agent/forge-contract"
 import {
   GREEN_NO_REVIEW_EVIDENCE_REASON,
@@ -696,7 +697,12 @@ export const formatDiagnosticBlock = (
       urlLine,
       pathLine,
       "Log excerpt (use this evidence first):",
-      promptUserContentSection("check_log", diagnostic.logFetch.excerpt),
+      // Claude drops ESC bytes, so a coloured log would no longer match the
+      // prompt we sent. Strip before boundary tags, which colour could split.
+      promptUserContentSection(
+        "check_log",
+        stripAnsi(diagnostic.logFetch.excerpt),
+      ),
     ].join("\n")
   }
   return [

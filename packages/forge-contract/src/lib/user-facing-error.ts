@@ -1,7 +1,7 @@
 const ESC = String.fromCharCode(0x1b)
 const CSI = String.fromCharCode(0x9b)
 const ANSI_ESCAPE_RE = new RegExp(
-  `[${ESC}${CSI}][[()#;?]*(?:[0-9]{1,4}(?:;[0-9]{0,4})*)?[0-9A-ORZcf-nqry=><]`,
+  `[${ESC}${CSI}][[()#;?]*(?:[0-9]{1,4}(?:[;:][0-9]{0,4})*)?[0-9A-ORZcf-nqry=><]`,
   "g",
 )
 
