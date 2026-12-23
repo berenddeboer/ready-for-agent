@@ -24,9 +24,8 @@ export const GITHUB_SENTINEL_ISSUE_TITLE =
   "E2E fixture: Ready-labeled Issue refresh"
 
 // --- GitLab End-to-End Fixture Repository (git.drupalcode.org) ---
-// Project path and sentinel iid are fixed identities once the operator
-// provisions the throwaway sandbox (see docs/e2e-fixture.md). Env overrides
-// support local bootstrap before constants are locked.
+// Environment overrides let the operator verify a new sandbox before
+// committing its project path and sentinel issue number.
 export const FIXTURE_GITLAB_FORGE_HOST =
   process.env.E2E_GITLAB_FORGE_HOST?.trim() || "git.drupalcode.org"
 /** Project Path and UI display identity for the GitLab fixture Repository. */

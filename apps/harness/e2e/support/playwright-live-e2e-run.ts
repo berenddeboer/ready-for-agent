@@ -1,10 +1,8 @@
 /**
  * Playwright worker / webServer layout for live e2e (issue #1000).
  *
- * `E2E_HARNESS_WORKERS` greater than 1 is the UI-history isolation switch:
- * each Playwright worker starts its own Harness, so a shared `webServer` would
- * race on one database. Live-Forge and the union suite leave the env unset
- * and keep one worker plus Playwright's `webServer`.
+ * Only UI-history can isolate a Harness per worker. Ignore a global
+ * PLAYWRIGHT_WORKERS setting in suites that share one fixture repository.
  */
 
 export type PlaywrightLiveE2eRun = {
@@ -24,14 +22,14 @@ const singleWorkerRun: PlaywrightLiveE2eRun = {
 export const resolvePlaywrightLiveE2eRun = (
   env: Record<string, string | undefined>,
 ): PlaywrightLiveE2eRun => {
-  const raw = env.E2E_HARNESS_WORKERS
-  if (raw === undefined || raw.trim() === "") {
+  if (env.E2E_UI_HISTORY !== "1") {
     return singleWorkerRun
   }
-  const workers = Number(raw)
+  const raw = env.PLAYWRIGHT_WORKERS?.trim()
+  const workers = raw ? Number(raw) : 4
   if (!Number.isSafeInteger(workers) || workers < 1) {
     throw new Error(
-      `E2E_HARNESS_WORKERS must be a positive integer, got ${JSON.stringify(raw)}`,
+      `PLAYWRIGHT_WORKERS must be a positive integer, got ${JSON.stringify(raw)}`,
     )
   }
   if (workers === 1) {
@@ -39,7 +37,9 @@ export const resolvePlaywrightLiveE2eRun = (
   }
   return {
     workers,
-    fullyParallel: true,
+    // Keep each feature's scenarios on one worker so they can reuse its
+    // seeded database. Each new seed stops and restarts the Harness.
+    fullyParallel: false,
     isolateHarnessWorkers: true,
     webServerEnabled: false,
   }

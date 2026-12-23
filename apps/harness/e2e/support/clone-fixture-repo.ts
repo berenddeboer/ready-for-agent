@@ -64,8 +64,8 @@ export const gitlabFixtureSpec = (): FixtureCloneSpec => ({
 const missingCredentialMessage = (spec: FixtureCloneSpec) => {
   const regenHint =
     spec.forge === "gitlab"
-      ? "Regenerate with: ./scripts/regenerate-e2e-keymaxxer-vault.sh --with-gitlab (see docs/e2e-fixture.md)."
-      : "Regenerate with: ./scripts/regenerate-e2e-keymaxxer-vault.sh (see docs/e2e-fixture.md)."
+      ? "Regenerate with: ./scripts/regenerate-e2e-keymaxxer-vault.sh --with-gitlab"
+      : "Regenerate with: ./scripts/regenerate-e2e-keymaxxer-vault.sh"
   return [
     `Live e2e requires a Keymaxxer credential for account ${spec.account}`,
     `(canonical name ${spec.secretName}, provider=${spec.provider}).`,

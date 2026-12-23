@@ -238,7 +238,6 @@ Next steps:
        export E2E_GITLAB_PROJECT_PATH='${PROJECT_PATH}'
        ./scripts/regenerate-e2e-keymaxxer-vault.sh --with-gitlab
        # paste GitHub fine-grained token, then GitLab PAT
-  4. Run the isolated GitLab clone smoke test (docs/e2e-fixture.md), then commit
-     e2e/fixtures/keymaxxer/vault.db and vault.meta.json
-  5. Run: E2E_REQUIRE_GITLAB=1 bunx nx run harness:e2e
+  4. Verify access: E2E_REQUIRE_GITLAB=1 bunx nx run harness:e2e-live-forge
+  5. Commit e2e/fixtures/keymaxxer/vault.db and vault.meta.json.
 EOF

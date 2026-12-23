@@ -213,9 +213,8 @@ Given(
       const message = [
         "GitLab e2e credential is not present in the Keymaxxer vault.",
         `Expected secret ${spec.secretName} (provider=gitlab account=${spec.account}).`,
-        "Create the throwaway fixture on git.drupalcode.org, mint a PAT, and run",
+        "To include a read-only GitLab token, run:",
         "./scripts/regenerate-e2e-keymaxxer-vault.sh --with-gitlab",
-        "(see docs/e2e-fixture.md).",
         "Set E2E_REQUIRE_GITLAB=1 to fail instead of skipping.",
       ].join(" ")
       if (requireGitlab) {

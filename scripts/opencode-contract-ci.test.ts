@@ -138,7 +138,6 @@ describe("OpenCode contract CI wiring", () => {
     expect(doc).toContain("`OPENCODE_V2_BASELINE`")
     expect(doc).toContain("OPENCODE_CONTRACT_MODE=latest")
     expect(doc).not.toContain("CI required-check wiring is BER-36")
-    expect(read("docs/e2e-fixture.md")).toContain("`opencode-cli-contract`")
   })
 })
 

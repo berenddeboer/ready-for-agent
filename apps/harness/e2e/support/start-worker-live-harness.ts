@@ -1,7 +1,7 @@
 /**
  * Start one live-Harness supervisor for a Playwright worker (issue #1000).
  *
- * Used when `E2E_HARNESS_WORKERS` is greater than 1 so Playwright's single
+ * Used when UI-history runs multiple workers, so Playwright's single
  * `webServer` cannot own the Harness. Each worker gets an isolated database,
  * port, control plane, and Keymaxxer home / Sidecar.
  */

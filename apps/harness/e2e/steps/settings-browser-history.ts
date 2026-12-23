@@ -367,8 +367,10 @@ When(
 
 When(
   "another tab sets the remote lifetime to {string}",
-  async ({ page }, seconds: string) => {
-    const other = await page.context().newPage()
+  async ({ browser, baseURL }, seconds: string) => {
+    // Each page holds open GraphQL subscriptions. Give the second page its
+    // own HTTP connection pool so neither page queues behind those streams.
+    const other = await browser.newPage({ baseURL })
     try {
       await other.goto("/settings")
       const dialog = settingsDialog(other)
