@@ -1,6 +1,6 @@
 import { Effect, FileSystem, Path } from "effect"
 import { DbService } from "@ready-for-agent/db-service"
-import { LOCAL_WORK, withCapacity } from "./capacity-gate.js"
+import { HARNESS_WORK, withCapacity } from "./capacity-gate.js"
 import { CheckoutExecution } from "./checkout-execution.js"
 import {
   CreateWorktreeRepositoryNotFoundError,
@@ -278,9 +278,8 @@ export const createWorktree = (
       gitRepository,
       context.origin === "spec_validation",
     )
-    // Runs the repository's post-checkout hook.
     yield* withCapacity(
-      LOCAL_WORK,
+      HARNESS_WORK,
       runGit(gitRepository, [
         "worktree",
         "add",

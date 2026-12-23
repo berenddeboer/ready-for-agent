@@ -1892,9 +1892,10 @@ function SettingsChrome() {
                       }
                     />
                     <span className={ui.dialogFieldHint}>
-                      Maximum simultaneous resource-intensive workloads on this
-                      machine, including coding, building and testing. Lower
-                      this to reduce CPU, memory and disk pressure.
+                      Limits how many agents can code, build or test on this
+                      machine at once. Each pre-commit check shares that limit.
+                      Read-only reviews, worktree creation and direct dependency
+                      installs can proceed while all local slots are busy.
                     </span>
                   </label>
                 </section>

@@ -9,7 +9,7 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { BunServices } from "@effect/platform-bun"
-import { Duration, Effect, Layer } from "effect"
+import { Deferred, Duration, Effect, Fiber, Layer } from "effect"
 import { SqlClient } from "effect/sql"
 import {
   AgentBackend,
@@ -20,10 +20,11 @@ import {
   retrySilentKnownSessionStartup,
 } from "@ready-for-agent/agent-backend"
 import { DatabaseTest } from "@ready-for-agent/db/test"
-import { DbServiceLive } from "@ready-for-agent/db-service"
+import { DbService, DbServiceLive } from "@ready-for-agent/db-service"
 import type { LifecycleStepContext } from "../src/index.js"
 import {
   CurrentStepRun,
+  LOCAL_WORK,
   MAX_REVIEW_FIX_ROUNDS,
   PreCommitOpenCodeError,
   REVIEW_APPLYING_FINDINGS_MESSAGE,
@@ -39,18 +40,22 @@ import {
   ReviewSessionContextMissingError,
   ReviewWorktreeContextMissingError,
   STEP_RUN_REASON,
+  SharedCapacityGate,
   buildDesignCheckPrompt,
   buildRerunAssessmentPrompt,
   buildReviewingPrompt,
   formatAcceptedReviewSummary,
   formatDeferredReviewSummary,
   formatReviewNoProgressTimeoutMessage,
+  limitAgentTurns,
+  makeCapacityGate,
   makeWorkItemId,
   parseApplyReviewResult,
   parseDesignCheckResult,
   parseRerunAssessmentResult,
   parseReviewResult,
   review,
+  reviewWaitingMessage,
 } from "../src/index.js"
 import { scopeHandoffPath } from "../src/lib/scope-handoff.js"
 import { describe, expect, it } from "bun:test"
@@ -664,6 +669,10 @@ describe("buildReviewingPrompt", () => {
     expect(prompt).toContain(
       "Do not edit product files, commit, push, open pull requests, or apply findings in this turn.",
     )
+    expect(prompt).toContain(
+      "Do not run builds, tests, type checks, linters or other project checks",
+    )
+    expect(prompt).toContain("Every delegate has the same limits")
     expect(prompt).toContain("low = no plausible runtime or contract impact")
     expect(prompt).toContain("medium = bounded behavior or correctness impact")
     expect(prompt).toContain(
@@ -802,6 +811,165 @@ describe("review design check", () => {
       expect(count("repair")).toBe(7)
     }))
 
+  it("reviews while local capacity is full, then waits for it to apply findings", () =>
+    withTempGit(async (root) => {
+      const context = await setup(root)
+      const { backend, turns } = scriptedReview(root, {
+        severity: (pass) => (pass === 1 ? "medium" : "clean"),
+      })
+      const stepRunId = "srun-01JREVIEWCAPACITY000000001"
+      const { repositoryId, workItemId } = context
+      await run(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient
+          const db = yield* DbService
+          yield* db.updateConfig({
+            selectedAgentBackend: "opencode",
+            defaultModel: null,
+            defaultThinkingLevel: null,
+            reviewModel: null,
+            reviewThinkingLevel: null,
+            maxConcurrentAgentTurns: 7,
+            maxConcurrentWorkItems: 1,
+          })
+          yield* sql.unsafe(
+            `INSERT INTO repository (
+               id, forge, forge_host, project_path, local_path, is_bare, paused,
+               issues_reconciled_at, created_at, updated_at
+             ) VALUES (?, 'github', 'github.com', 'o/r', '/tmp/capacity', 1, 0, NULL, 0, 0)`,
+            [repositoryId],
+          )
+          yield* sql.unsafe(
+            `INSERT INTO work_item (
+               id, repository_id, issue_number, state, state_ready_at, worktree_path,
+               session_id, failure_code, failure_message, created_at, updated_at
+             ) VALUES (?, ?, 91, 'review', 0, ?, 'ses_implement_session', NULL, NULL, 0, 0)`,
+            [workItemId, repositoryId, root],
+          )
+          yield* sql.unsafe(
+            `INSERT INTO step_run (
+               id, work_item_id, step, status, queue_job_id, queued_at,
+               started_at, finished_at, reason_code, reason_message,
+               created_at, updated_at
+             ) VALUES (?, ?, 'review', 'running', NULL, 0, 0, NULL, NULL, NULL, 0, 0)`,
+            [stepRunId, workItemId],
+          )
+          const gate = yield* makeCapacityGate(db, sql)
+          const limited = limitAgentTurns(yield* AgentBackend, gate)
+          const release = yield* Deferred.make<void>()
+          const holding = yield* gate
+            .withCapacity(LOCAL_WORK, Deferred.await(release))
+            .pipe(Effect.forkChild)
+          yield* Effect.sleep("40 millis")
+
+          const reviewing = yield* review(context).pipe(
+            Effect.provideService(CurrentStepRun, { stepRunId, repositoryId }),
+            Effect.provideService(SharedCapacityGate, gate),
+            Effect.provideService(AgentBackend, limited),
+            Effect.forkChild,
+          )
+          const waiting = yield* Effect.gen(function* () {
+            for (;;) {
+              const [row] = yield* sql.unsafe<{
+                reason_code: string | null
+                reason_detail: string | null
+              }>(
+                "SELECT reason_code, reason_detail FROM step_run WHERE id = ?",
+                [stepRunId],
+              )
+              if (row?.reason_code === STEP_RUN_REASON.waitingForLocalCapacity)
+                return row
+              yield* Effect.sleep("10 millis")
+            }
+          }).pipe(Effect.timeout("5 seconds"))
+          expect(turns).toEqual(["review"])
+          expect(reviewWaitingMessage(waiting.reason_detail)).toBe(
+            "Waiting to apply findings",
+          )
+
+          yield* Deferred.succeed(release, undefined)
+          yield* Fiber.join(holding)
+          expect(yield* Fiber.join(reviewing)).toEqual({ _tag: "clean" })
+          expect(turns).toEqual(["review", "repair", "review"])
+        }).pipe(Effect.scoped),
+        backend,
+      )
+    }))
+
+  it("names the activity each turn of a Review would wait for", () =>
+    withTempGit(async (root) => {
+      const context = await setup(root)
+      // Fails once, then passes.
+      await writeHook(
+        root,
+        "#!/bin/sh\ntest -e .git/tried || { touch .git/tried; exit 1; }\n",
+      )
+      const stepRunId = "srun-01JREVIEWACTIVITY000000001"
+      const { repositoryId, workItemId } = context
+      const seen: string[] = []
+      const replies = [
+        "No marker.",
+        "READY_FOR_AGENT_RESULT: REVIEW_HAS_FINDINGS: low",
+        "No marker.",
+        "READY_FOR_AGENT_RESULT: REVIEW_FIXED",
+        "Fixed the hook failure.",
+        "READY_FOR_AGENT_RESULT: REVIEW_RERUN_NOT_REQUIRED: direct fix",
+      ]
+      await run(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient
+          yield* sql.unsafe(
+            `INSERT INTO repository (
+               id, forge, forge_host, project_path, local_path, is_bare, paused,
+               issues_reconciled_at, created_at, updated_at
+             ) VALUES (?, 'github', 'github.com', 'o/r', '/tmp/activity', 1, 0, NULL, 0, 0)`,
+            [repositoryId],
+          )
+          yield* sql.unsafe(
+            `INSERT INTO work_item (
+               id, repository_id, issue_number, state, state_ready_at, worktree_path,
+               session_id, failure_code, failure_message, created_at, updated_at
+             ) VALUES (?, ?, 91, 'review', 0, ?, 'ses_implement_session', NULL, NULL, 0, 0)`,
+            [workItemId, repositoryId, root],
+          )
+          yield* sql.unsafe(
+            `INSERT INTO step_run (
+               id, work_item_id, step, status, queue_job_id, queued_at,
+               started_at, finished_at, reason_code, reason_message,
+               created_at, updated_at
+             ) VALUES (?, ?, 'review', 'running', NULL, 0, 0, NULL, NULL, NULL, 0, 0)`,
+            [stepRunId, workItemId],
+          )
+          yield* review(context).pipe(
+            Effect.provideService(CurrentStepRun, { stepRunId, repositoryId }),
+            Effect.provide(
+              stubOpencode({
+                continueTurn: ({ sessionId }) =>
+                  Effect.gen(function* () {
+                    const [row] = yield* sql
+                      .unsafe<{ reason_detail: string | null }>(
+                        "SELECT reason_detail FROM step_run WHERE id = ?",
+                        [stepRunId],
+                      )
+                      .pipe(Effect.orDie)
+                    seen.push(reviewWaitingMessage(row?.reason_detail ?? null))
+                    return { sessionId, assistantText: replies.shift() ?? "" }
+                  }),
+              }),
+            ),
+          )
+        }),
+      )
+      expect(seen).toEqual([
+        "Waiting to review",
+        "Waiting to report the verdict",
+        "Waiting to apply findings",
+        "Waiting to report the repair outcome",
+        "Waiting to fix pre-commit failures",
+        "Waiting to assess rerun",
+      ])
+    }))
+
   it("records why unrelated findings continue, keeps six rounds, and resets on Retry", () =>
     withTempGit(async (root) => {
       const context = await setup(root)
@@ -848,7 +1016,7 @@ describe("review design check", () => {
             "SELECT reason_detail FROM step_run WHERE id = ?",
             [stepRunId],
           )
-          expect(JSON.parse(rows[0]?.reason_detail ?? "null")).toEqual({
+          expect(JSON.parse(rows[0]?.reason_detail ?? "null")).toMatchObject({
             reviewDesignCheck: "unrelated defects",
           })
 

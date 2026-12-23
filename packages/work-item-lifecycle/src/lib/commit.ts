@@ -14,7 +14,6 @@ import {
 } from "./assess-changes.js"
 import {
   CurrentStepRun,
-  LOCAL_WORK,
   asAgentDecision,
   withCapacity,
 } from "./capacity-gate.js"
@@ -33,6 +32,7 @@ import {
 } from "./commit-errors.js"
 import { parseDecisionNeeded } from "./decision-needed.js"
 import type { LifecycleStepContext } from "./lifecycle-steps.js"
+import { preCommitDemand } from "./pre-commit.js"
 import {
   PUBLICATION_COPY_SOURCE,
   type PublicationCopy,
@@ -669,8 +669,10 @@ const attemptNativeCommit = (worktreePath: string, message: string) =>
     // so a global commit.gpgsign=true cannot hang waiting for pinentry.
     // Verbatim cleanup keeps Markdown headings (`##`) in canonical publication
     // copy; strip/comment cleanup treats `#` as git commentary.
+    // Git runs every commit hook inside this one command, so a pre-commit check
+    // holds its local capacity until the commit ends.
     const commitResult = yield* withCapacity(
-      LOCAL_WORK,
+      yield* preCommitDemand(worktreePath),
       runGitInWorktree(worktreePath, [
         "-c",
         "commit.gpgsign=false",
@@ -872,6 +874,7 @@ export const commit = (context: LifecycleStepContext) =>
       string,
       CommitError | PlatformError,
       | ChildProcessSpawner.ChildProcessSpawner
+      | FileSystem.FileSystem
       | DbService
       | SqlClient.SqlClient
       | AgentBackend

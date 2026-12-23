@@ -41,10 +41,16 @@ export type CapacityDemand = {
 
 /** An Agent Turn that can edit code or run builds or tests. */
 export const AGENT_WORK: CapacityDemand = { model: 1, local: 1 }
-/** A short Agent Turn that only decides or writes text. */
+/** An Agent Turn that only reads, decides or writes text. */
 export const AGENT_DECISION: CapacityDemand = { model: 1, local: 0 }
-/** Agent-free install, build, test or Git hook. */
+/** A pre-commit check the harness runs, directly or through `git commit`. */
 export const LOCAL_WORK: CapacityDemand = { model: 0, local: 1 }
+/**
+ * Any other operation the harness runs itself, such as a checkout, install or
+ * push. It never waits, but it starts the Step Run: a later wait for an agent
+ * must not run the operation again.
+ */
+export const HARNESS_WORK: CapacityDemand = { model: 0, local: 0 }
 
 /** Closest to merged first. Taken from the Lifecycle Step, not the activity. */
 const STAGE_RANK = { pull_request: 0, review: 1, build: 2 } as const
@@ -148,7 +154,7 @@ const AgentTurnDemand = Context.Reference<CapacityDemand>(
   { defaultValue: () => AGENT_WORK },
 )
 
-/** Mark an Agent Turn as a short decision or text: no local capacity. */
+/** Mark an Agent Turn as read-only, a decision or text: no local capacity. */
 export const asAgentDecision = Effect.provideService(
   AgentTurnDemand,
   AGENT_DECISION,
@@ -590,12 +596,22 @@ export const makeCapacityGate = (
         const demand: CapacityDemand = checkout.remote
           ? { ...requested, local: 0 }
           : requested
+        const stepRun = yield* CurrentStepRun
+        const admission = stepRun?.admission
+        if (demand.model === 0 && demand.local === 0) {
+          if (admission?.started === false) {
+            admission.started = true
+            // Granted for an activity this attempt has not reached.
+            if (admission.request !== undefined) {
+              yield* admission.request.release
+            }
+          }
+          return yield* effect
+        }
         const held = yield* HeldCapacity
         if (held.model >= demand.model && held.local >= demand.local) {
           return yield* effect
         }
-        const stepRun = yield* CurrentStepRun
-        const admission = stepRun?.admission
         yield* refreshLimits
 
         // Taking capacity and wiring its release must not straddle an

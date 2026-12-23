@@ -9,6 +9,7 @@ import {
   type CapacityDemand,
   CurrentStepRun,
   type CurrentStepRunValue,
+  HARNESS_WORK,
   LOCAL_WORK,
   asAgentDecision,
   limitAgentTurns,
@@ -1329,14 +1330,14 @@ describe("shared model and local machine capacity", () => {
       }),
     ))
 
-  it("starts an agent-free install while model capacity is full", () =>
+  it("starts a pre-commit check while model capacity is full", () =>
     runTest(
       Effect.gen(function* () {
         const { open, started } = yield* makeWorkload(1, 2)
         yield* open("code", AGENT_WORK)
         yield* open("waiting-decision", AGENT_DECISION)
-        yield* open("install", LOCAL_WORK)
-        expect(started).toEqual(["code", "install"])
+        yield* open("pre-commit", LOCAL_WORK)
+        expect(started).toEqual(["code", "pre-commit"])
       }),
     ))
 
@@ -1348,6 +1349,38 @@ describe("shared model and local machine capacity", () => {
         yield* open("waiting-code", AGENT_WORK)
         yield* open("decision", AGENT_DECISION)
         expect(started).toEqual(["install", "decision"])
+      }),
+    ))
+
+  it("runs setup while every model and local slot is busy", () =>
+    runTest(
+      Effect.gen(function* () {
+        const { open, started } = yield* makeWorkload(7, 3)
+        for (const name of ["code-1", "code-2", "code-3"]) {
+          yield* open(name, AGENT_WORK)
+        }
+        for (const name of ["copy-1", "copy-2", "copy-3", "copy-4"]) {
+          yield* open(name, AGENT_DECISION)
+        }
+        yield* open("worktree", HARNESS_WORK)
+        yield* open("install", HARNESS_WORK)
+        yield* open("implement", AGENT_WORK)
+        expect(started.slice(7)).toEqual(["worktree", "install"])
+      }),
+    ))
+
+  it("fills three local slots with two coding turns and one pre-commit check", () =>
+    runTest(
+      Effect.gen(function* () {
+        const { open, started } = yield* makeWorkload(7, 3)
+        yield* open("code-1", AGENT_WORK)
+        yield* open("code-2", AGENT_WORK)
+        const check = yield* open("pre-commit", LOCAL_WORK)
+        yield* open("code-3", AGENT_WORK)
+        yield* open("review", AGENT_DECISION)
+        expect(started).toEqual(["code-1", "code-2", "pre-commit", "review"])
+        yield* check.finish
+        expect(started.at(-1)).toBe("code-3")
       }),
     ))
 
