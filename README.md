@@ -1,7 +1,13 @@
 # Ready for Agent: Clanker Harness for 150+ PRs a week
 
-Ready for Agent takes tickets from GitHub, GitLab, Azure DevOps, or Linear,
-implements and reviews the changes, opens a PR, and merges it if you allow it.
+Ready for Agent is a low-friction way to get more out of your existing
+coding agent.
+
+You create tickets in GitHub, GitLab, Azure DevOps, or Linear. Ready
+for Agent takes it from there — implementing the changes, reviewing
+the code, submitting a PR, watching CI checks, and even merging if you
+allow it.
+
 You design, you architect, you verify where needed — the harness removes
 the babysitting between issue and merged PR.
 
@@ -87,7 +93,8 @@ action.
 
 4. Mark a Ready Issue: label a GitHub, GitLab, or Linear issue
    `ready-for-agent`, or tag an Azure Boards work item
-   `ready-for-agent`. It shows up in the UI shortly. By default only
+   `ready-for-agent`. On GitHub, set the issue status to **Todo**.
+   Issues in **Backlog** stay hidden. By default only
    issues you authored are listed — see
    [Troubleshooting](#troubleshooting). Azure specifics (PAT, empty
    repos, Merge Policy) are in [Azure DevOps](#azure-devops).
@@ -115,7 +122,7 @@ machine or special setup is needed.
 How well leftover background processes are cleaned up depends on the host. The
 harness picks the best method at startup and says so if it is the basic one. See
 [local process ownership](docs/process-ownership.md) for the differences and
-troubleshooting. Keymaxxer is not available on Windows.
+troubleshooting.
 
 **Always required on PATH** (start fails fast if missing):
 
@@ -270,7 +277,7 @@ PORT=7000 ready-for-agent
 
 By default the Harness binds loopback only (`127.0.0.1`). To reach the UI or
 GraphQL from another machine, container, or remote desktop, opt in with
-Vite-style `--host` / `HOST` (the Keymaxxer Sidecar stays on `127.0.0.1`):
+Vite-style `--host` / `HOST`:
 
 ```bash
 # all interfaces (0.0.0.0)
@@ -323,20 +330,6 @@ attention, or merged pull requests.
 To use a custom webhook configuration file, set `READY_FOR_AGENT_WEBHOOKS_FILE`
 to its path and restart the harness.
 
-### KeyMaxxer
-
-Ready for Agent supports
-[keymaxxer](https://github.com/glommer/keymaxxer), but does not
-require it. With KeyMaxxer secrets stay encrypted, and are only
-granted to agents when they need them.
-
-Keymaxxer is automatically enabled if keymaxxer is in your path.
-Disable with:
-
-```bash
-KEYMAXXER_ENABLED=false npx ready-for-agent@latest
-```
-
 ### Supported ticket systems
 
 Ready for Agent supports GitHub Issues, GitLab Issues, Azure Boards,
@@ -348,6 +341,11 @@ change its issue tracker in the repository settings.
 
 GitHub Issues is the default tracker for GitHub repositories.
 Authenticate with the GitHub CLI (`gh`) and label issues `ready-for-agent`.
+
+Keep issues in **Backlog** until you're ready to implement them. Move
+them to **Todo** when you're ready. The harness changes **Todo** to
+**In progress** when the build starts. Issues without a status can
+still appear.
 
 #### GitLab
 
@@ -406,10 +404,16 @@ Ready for Agent supports:
 The issue tracker can be separate from the forge: Linear issues are
 currently supported with GitHub repositories.
 
-## Command reference
+## Viewing sessions
 
-Use `jump` to continue a Work Item's coding-agent session interactively
-in your terminal or tmux. Pass the session's backend Session ID, for example:
+For OpenCode or Claude Code, click the session ID in Ready for Agent,
+then choose **View session** to open it in your browser.
+
+<img src="docs/view-session.png" alt="OpenCode session details with the View session button next to Close" />
+
+For other coding agents, or if **View session** is unavailable, use
+`ready-for-agent jump` followed by the session ID to continue in your
+terminal or tmux. For example:
 
 ```bash
 ready-for-agent jump 85312e9f-9c57-42ef-9757-b2512cee57cd
@@ -422,6 +426,8 @@ that project, and then replaces the shell with the agent from that shell's
 PATH. Jump does not configure those tools. A tmux server can still pass
 through variables from when it started. Shell startup that consumes typed
 input or activates the environment asynchronously is not supported.
+
+## Command reference
 
 See the [full CLI reference](docs/command-reference.md) for all commands,
 flags, environment variables, and shell-completion instructions.
@@ -458,6 +464,8 @@ unaffected (`bun run ready-for-agent`).
 - GitHub, GitLab, and Linear: the issue must carry the `ready-for-agent` label.
   Azure DevOps: the Boards work item must carry the `ready-for-agent`
   tag — not a GitHub-style label. The harness only shows those.
+- GitHub: if the issue is in **Backlog**, move it to **Todo**. It should
+  appear on the next refresh without needing to reapply the label.
 - Linear issues must also belong to the project mapped in the
   repository settings — see [Linear](#linear).
 - By default only issues **you** authored are listed. If someone else's
@@ -550,8 +558,8 @@ To follow a Claude Code session in your browser, sign in with a Claude.ai
 account and enable [Remote Control at startup](https://code.claude.com/docs/en/remote-control)
 in Claude Code (`"remoteControlAtStartup": true` in your user settings).
 Open Claude Code in the checkout first to review any trust or permission
-prompts. In Ready for Agent, open **Session usage** and choose **Open in
-Claude** when the connection is ready. Messages you send there become
+prompts. In Ready for Agent, open **Session usage** and choose **View
+session** when the connection is ready. Messages you send there become
 part of the same conversation. The session runs with the same unattended
 tool permissions as automated turns.
 
