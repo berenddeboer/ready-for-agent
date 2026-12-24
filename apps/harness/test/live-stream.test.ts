@@ -3,13 +3,13 @@ import {
   REPOSITORY_SSE_STALE_AFTER_MS,
   RepositorySubscriptionStaleError,
   parseSubscriptionEvent,
-  streamRepositoryChanges,
-} from "../src/repository-live.js"
+  streamLiveChanges,
+} from "../src/live-stream.js"
 import { describe, expect, test } from "bun:test"
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-describe("Repository live updates", () => {
+describe("Live change stream", () => {
   test("documents a stale bound longer than Yoga's production heartbeat", () => {
     expect(REPOSITORY_SSE_HEARTBEAT_INTERVAL_MS).toBe(12_000)
     expect(REPOSITORY_SSE_STALE_AFTER_MS).toBeGreaterThan(
@@ -20,9 +20,9 @@ describe("Repository live updates", () => {
   test("parses GraphQL SSE events and Yoga heartbeat comments", () => {
     expect(
       parseSubscriptionEvent(
-        'event: next\ndata: {"data":{"repositoriesChanged":true}}',
+        'event: next\ndata: {"data":{"liveChanges":{"kind":"REPOSITORIES","repositoryId":null}}}',
       ),
-    ).toBe("next")
+    ).toEqual({ kind: "REPOSITORIES", repositoryId: null })
     expect(parseSubscriptionEvent("event: complete")).toBe("complete")
     expect(parseSubscriptionEvent(": keep-alive")).toBe("comment")
     expect(parseSubscriptionEvent(":")).toBe("comment")
@@ -30,8 +30,8 @@ describe("Repository live updates", () => {
 
   test("connects and reports every change event", async () => {
     const events = [
-      'event: next\ndata: {"data":{"repositoriesChanged":true}}\n\n',
-      'event: next\ndata: {"data":{"repositoriesChanged":true}}\n\n',
+      'event: next\ndata: {"data":{"liveChanges":{"kind":"REPOSITORIES","repositoryId":null}}}\n\n',
+      'event: next\ndata: {"data":{"liveChanges":{"kind":"REPOSITORIES","repositoryId":null}}}\n\n',
       "event: complete\n\n",
     ]
     const body = new ReadableStream({
@@ -44,7 +44,7 @@ describe("Repository live updates", () => {
     let connected = 0
     let changes = 0
 
-    await streamRepositoryChanges({
+    await streamLiveChanges({
       signal: new AbortController().signal,
       onConnected: () => {
         connected += 1
@@ -83,7 +83,7 @@ describe("Repository live updates", () => {
     let catchUpFinished = false
     const activities: string[] = []
 
-    const streamDone = streamRepositoryChanges({
+    const streamDone = streamLiveChanges({
       signal: new AbortController().signal,
       staleAfterMs: Number.POSITIVE_INFINITY,
       onConnected: async () => {
@@ -109,7 +109,9 @@ describe("Repository live updates", () => {
 
     // Heartbeats and notifications must be observed while catch-up is held.
     pushEvent?.(": keep-alive\n\n")
-    pushEvent?.('event: next\ndata: {"data":{"repositoriesChanged":true}}\n\n')
+    pushEvent?.(
+      'event: next\ndata: {"data":{"liveChanges":{"kind":"REPOSITORIES","repositoryId":null}}}\n\n',
+    )
     await wait(20)
 
     expect(catchUpFinished).toBe(false)
@@ -136,7 +138,7 @@ describe("Repository live updates", () => {
     })
 
     let changes = 0
-    const streamDone = streamRepositoryChanges({
+    const streamDone = streamLiveChanges({
       signal: new AbortController().signal,
       staleAfterMs: Number.POSITIVE_INFINITY,
       onConnected: async () => {
@@ -149,7 +151,9 @@ describe("Repository live updates", () => {
     })
 
     await wait(10)
-    pushEvent?.('event: next\ndata: {"data":{"repositoriesChanged":true}}\n\n')
+    pushEvent?.(
+      'event: next\ndata: {"data":{"liveChanges":{"kind":"REPOSITORIES","repositoryId":null}}}\n\n',
+    )
     await wait(10)
     expect(changes).toBe(1)
 
@@ -170,7 +174,7 @@ describe("Repository live updates", () => {
 
     let staleError: unknown
     try {
-      await streamRepositoryChanges({
+      await streamLiveChanges({
         signal: new AbortController().signal,
         staleAfterMs: 30,
         onConnected: () => undefined,
@@ -191,7 +195,7 @@ describe("Repository live updates", () => {
       start(controller) {
         controller.enqueue(
           encoder.encode(
-            'event: next\ndata: {"data":{"repositoriesChanged":true}}\n\n',
+            'event: next\ndata: {"data":{"liveChanges":{"kind":"REPOSITORIES","repositoryId":null}}}\n\n',
           ),
         )
         controller.close()
@@ -199,7 +203,7 @@ describe("Repository live updates", () => {
     })
 
     let changes = 0
-    const end = await streamRepositoryChanges({
+    const end = await streamLiveChanges({
       signal: new AbortController().signal,
       staleAfterMs: Number.POSITIVE_INFINITY,
       onConnected: () => undefined,
@@ -220,7 +224,7 @@ describe("Repository live updates", () => {
         controller.close()
       },
     })
-    const end = await streamRepositoryChanges({
+    const end = await streamLiveChanges({
       signal: new AbortController().signal,
       staleAfterMs: Number.POSITIVE_INFINITY,
       onConnected: () => undefined,
@@ -260,7 +264,7 @@ describe("Repository live updates", () => {
 
     let staleError: unknown
     try {
-      await streamRepositoryChanges({
+      await streamLiveChanges({
         signal: new AbortController().signal,
         staleAfterMs: 20,
         onConnected: () => undefined,

@@ -342,6 +342,11 @@ jobs:
       - name: Add OpenCode to PATH
         run: echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
 
+      # One scenario needs Firefox's own HTTP/1.1 connection limit.
+      - name: Install Playwright Firefox
+        working-directory: apps/harness
+        run: bunx playwright install --with-deps firefox
+
       - name: UI-history Harness e2e
         id: live-e2e-ui-history
         run: bash scripts/ci-owned-execution.sh bunx nx run harness:e2e-ui-history

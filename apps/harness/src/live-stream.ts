@@ -1,6 +1,14 @@
 import { generateSubscriptionOp } from "@ready-for-agent/graphql-client"
 
-const operation = generateSubscriptionOp({ repositoriesChanged: true })
+const operation = generateSubscriptionOp({
+  liveChanges: { kind: true, repositoryId: true },
+})
+
+/** One change reported by the Harness. */
+export type LiveChange = {
+  readonly kind: "REPOSITORIES" | "ISSUES" | "WORK_ITEMS"
+  readonly repositoryId: string | null
+}
 
 /**
  * GraphQL Yoga production SSE ping interval. Source of truth is graphql-yoga's
@@ -10,7 +18,7 @@ export const REPOSITORY_SSE_HEARTBEAT_INTERVAL_MS = 12_000
 
 /**
  * Bound for missing stream activity (Yoga heartbeat comments or GraphQL
- * events) before treating a half-open Repository subscription as stale and
+ * events) before treating a half-open live subscription as stale and
  * initiating one reconnect. Must be strictly longer than
  * {@link REPOSITORY_SSE_HEARTBEAT_INTERVAL_MS}.
  */
@@ -24,7 +32,7 @@ export class RepositorySubscriptionStaleError extends Error {
 
   constructor(heartbeatAgeMs: number) {
     super(
-      `Repository change subscription went stale after ${heartbeatAgeMs}ms without activity`,
+      `Live change subscription went stale after ${heartbeatAgeMs}ms without activity`,
     )
     this.name = "RepositorySubscriptionStaleError"
     this.heartbeatAgeMs = heartbeatAgeMs
@@ -33,7 +41,7 @@ export class RepositorySubscriptionStaleError extends Error {
 
 export const parseSubscriptionEvent = (
   event: string,
-): "next" | "complete" | "comment" | null => {
+): LiveChange | "complete" | "comment" | null => {
   // SSE comment frames (Yoga heartbeats): lines that are empty or start with `:`.
   const lines = event.split(/\r?\n/)
   const nonEmpty = lines.filter((line) => line.length > 0)
@@ -54,26 +62,26 @@ export const parseSubscriptionEvent = (
   if (data.length === 0) return null
 
   const result = JSON.parse(data.join("\n")) as {
-    data?: { repositoriesChanged?: boolean }
+    data?: { liveChanges?: LiveChange }
     errors?: unknown
   }
   if (result.errors !== undefined) {
-    throw new Error("Repository change subscription failed")
+    throw new Error("Live change subscription failed")
   }
-  return result.data?.repositoriesChanged === true ? "next" : null
+  return result.data?.liveChanges ?? null
 }
 
-/** How a Repository SSE stream ended when it did not throw. */
+/** How the live SSE stream ended when it did not throw. */
 export type RepositoryLiveStreamEnd = "complete" | "stream_ended"
 
-/** Minimal fetch surface used by the Repository subscription stream. */
+/** Minimal fetch surface used by the live subscription stream. */
 export type RepositoryLiveFetch = (
   input: RequestInfo | URL,
   init?: RequestInit,
 ) => Promise<Response>
 
 /**
- * Open the Repository-changed GraphQL SSE subscription and consume the body
+ * Open the window's GraphQL SSE subscription and consume the body
  * immediately.
  *
  * Transport readiness is reported as soon as the HTTP response is accepted —
@@ -88,7 +96,7 @@ export type RepositoryLiveFetch = (
  * Returns {@link RepositoryLiveStreamEnd}: `"complete"` for a GraphQL
  * `event: complete` frame, `"stream_ended"` when the body closes without one.
  */
-export const streamRepositoryChanges = async ({
+export const streamLiveChanges = async ({
   signal,
   onConnected,
   onChange,
@@ -98,7 +106,7 @@ export const streamRepositoryChanges = async ({
 }: {
   signal: AbortSignal
   onConnected: () => void | Promise<void>
-  onChange: () => void | Promise<void>
+  onChange: (change: LiveChange) => void | Promise<void>
   /** Invoked on every stream activity (heartbeats and application events). */
   onActivity?: (info: { readonly kind: "chunk" | "comment" | "next" }) => void
   staleAfterMs?: number
@@ -115,9 +123,7 @@ export const streamRepositoryChanges = async ({
   })
 
   if (!response.ok || response.body === null) {
-    throw new Error(
-      `Repository change subscription returned ${response.status}`,
-    )
+    throw new Error(`Live change subscription returned ${response.status}`)
   }
 
   // Transport health is established by the successful SSE response. Catch-up
@@ -184,11 +190,11 @@ export const streamRepositoryChanges = async ({
       if (parsed === "complete") return "complete"
       if (parsed === "comment") {
         noteActivity("comment")
-      } else if (parsed === "next") {
+      } else if (parsed !== null) {
         noteActivity("next")
         // Do not await: catch-up latency must not stall the reader.
         void Promise.resolve()
-          .then(() => onChange())
+          .then(() => onChange(parsed))
           .catch(() => undefined)
       }
       boundary = buffer.search(/\r?\n\r?\n/)

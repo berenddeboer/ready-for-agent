@@ -69,7 +69,7 @@ setup patches.
 Optional browser/e2e setup:
 
 ```bash
-(cd apps/harness && bunx playwright install --with-deps chromium)
+(cd apps/harness && bunx playwright install --with-deps chromium firefox)
 ```
 
 ## Releases and breaking changes

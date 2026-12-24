@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query"
 import { useEffect } from "react"
 import { followRepositoryWorkItemsLive } from "./refresh-work-items-live.js"
 
-/** Completed owns only the Work Item stream. */
+/** Completed follows Work Items on the window's shared live connection. */
 export function WorkItemsLiveUpdates() {
   const queryClient = useQueryClient()
   useEffect(() => {

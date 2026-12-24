@@ -1,13 +1,12 @@
 import { type QueryClient, isCancelledError } from "@tanstack/react-query"
 import { githubConnectionQueryKey } from "./github-connection-query.js"
-import { kanbanStatusQueryKeyPrefix, refreshLists } from "./refresh-lists.js"
+import { streamRepositoryChanges } from "./live-connection.js"
 import {
-  REPOSITORY_SSE_STALE_AFTER_MS,
   type RepositoryLiveStreamDisconnectReason,
   type RepositoryLiveStreamEnd,
   RepositorySubscriptionStaleError,
-  streamRepositoryChanges,
-} from "./repository-live.js"
+} from "./live-stream.js"
+import { kanbanStatusQueryKeyPrefix, refreshLists } from "./refresh-lists.js"
 
 /**
  * Grace period before the live-updates warning is shown while the Repository
@@ -72,7 +71,6 @@ export type RepositoryMembershipLiveStream = (input: {
   onConnected: () => void | Promise<void>
   onChange: () => void | Promise<void>
   onActivity?: (info: { readonly kind: "chunk" | "comment" | "next" }) => void
-  staleAfterMs?: number
 }) => Promise<RepositoryLiveStreamEnd | undefined>
 
 const isAbortError = (error: unknown): boolean =>
@@ -88,8 +86,8 @@ const isAbortError = (error: unknown): boolean =>
  * - A successful SSE response establishes transport health immediately.
  * - Catch-up is single-flight, generation-scoped, and cannot terminate a
  *   healthy stream when it is slow, canceled, or fails.
- * - Missing heartbeat/event activity beyond {@link REPOSITORY_SSE_STALE_AFTER_MS}
- *   marks the connection stale and reconnects once for that generation.
+ * - Missing heartbeat/event activity marks the shared connection stale and
+ *   reconnects once for that generation.
  * - A newer reconnect generation supersedes stale callbacks from older ones.
  * - Sustained transport disconnection surfaces the live-updates warning after
  *   {@link LIVE_UPDATES_WARNING_GRACE_MS}; recovery clears it promptly.
@@ -102,7 +100,6 @@ export const followRepositoryMembershipLive = async ({
   documentRef = typeof document === "undefined" ? undefined : document,
   retryDelayMs = 1_000,
   warningGraceMs = LIVE_UPDATES_WARNING_GRACE_MS,
-  staleAfterMs = REPOSITORY_SSE_STALE_AFTER_MS,
   onLiveUpdatesUnavailable,
   onDiagnostic,
 }: {
@@ -116,7 +113,6 @@ export const followRepositoryMembershipLive = async ({
   >
   retryDelayMs?: number
   warningGraceMs?: number
-  staleAfterMs?: number
   onLiveUpdatesUnavailable?: (unavailable: boolean) => void
   onDiagnostic?: (diagnostic: RepositoryLiveDiagnostic) => void
 }): Promise<void> => {
@@ -362,7 +358,6 @@ export const followRepositoryMembershipLive = async ({
       try {
         const end = await stream({
           signal: attempt.signal,
-          staleAfterMs,
           onConnected: () => {
             if (attemptGeneration !== generation) return
             // Transport + catch-up first so a throwing diagnostic cannot leave

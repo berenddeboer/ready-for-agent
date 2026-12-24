@@ -765,6 +765,11 @@ const toNativeResponse = (response: unknown): Response => {
  */
 export const DEFAULT_KEYMAXXER_METADATA_TIMEOUT = Duration.seconds(60)
 
+const liveChange = (
+  kind: "REPOSITORIES" | "ISSUES" | "WORK_ITEMS",
+  repositoryId: string | null,
+) => ({ kind, repositoryId })
+
 export const createGraphqlApi = <R>(
   runtime: ManagedRuntime.ManagedRuntime<GraphqlServices | R, unknown>,
   options: {
@@ -2113,6 +2118,35 @@ export const createGraphqlApi = <R>(
             ),
         },
         Subscription: {
+          liveChanges: {
+            subscribe: async (
+              _parent: unknown,
+              _args: unknown,
+              context: GraphqlRequestContext,
+            ) =>
+              runGraphql(
+                Effect.gen(function* () {
+                  const db = yield* DbService
+                  return yield* Stream.toAsyncIterableEffect(
+                    db.repositoryChanges.pipe(
+                      Stream.map(() => liveChange("REPOSITORIES", null)),
+                      Stream.merge(
+                        db.issueChanges.pipe(
+                          Stream.map((id) => liveChange("ISSUES", id)),
+                        ),
+                      ),
+                      Stream.merge(
+                        db.workItemChanges.pipe(
+                          Stream.map((id) => liveChange("WORK_ITEMS", id)),
+                        ),
+                      ),
+                    ),
+                  )
+                }).pipe(Effect.withSpan("graphql-api.liveChanges")),
+                context,
+              ),
+            resolve: (change: ReturnType<typeof liveChange>) => change,
+          },
           repositoriesChanged: {
             subscribe: async (
               _parent: unknown,

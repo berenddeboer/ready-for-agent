@@ -1,5 +1,5 @@
 import { QueryClient, QueryObserver } from "@tanstack/react-query"
-import { streamIssuesChanged } from "../src/issues-live.js"
+import { createLiveConnection } from "../src/live-connection.js"
 import { followRepositoryIssuesLive } from "../src/refresh-issues-live.js"
 import { repositoriesQuery } from "../src/repositories-query.js"
 import { describe, expect, spyOn, test } from "bun:test"
@@ -39,14 +39,12 @@ describe("Repository Issue live-query coordination", () => {
     const live = followRepositoryIssuesLive({
       queryClient,
       signal: controller.signal,
-      stream: (options) =>
-        streamIssuesChanged({
-          ...options,
-          fetch: async () =>
-            new Response(
-              'event: next\ndata: {"data":{"repositoryIssuesChanged":"repo-a"}}\n\n',
-            ),
-        }),
+      stream: createLiveConnection({
+        fetch: async () =>
+          new Response(
+            'event: next\ndata: {"data":{"liveChanges":{"kind":"ISSUES","repositoryId":"repo-a"}}}\n\n',
+          ),
+      }).streamIssuesChanged,
       onRepositoryChanged: (id) => {
         changes.push(id)
         controller.abort()

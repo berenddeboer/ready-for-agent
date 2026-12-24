@@ -5,9 +5,9 @@ import {
   expect as baseExpect,
 } from "@playwright/test"
 import {
+  type LiveChangeKind,
   type ProbeRequest,
   installBrowserProbe,
-  liveTopicCount,
   readTraffic,
 } from "../support/browser-probe.ts"
 import { graphqlRequest } from "../support/clear-repositories.ts"
@@ -137,10 +137,8 @@ const untilSettled = (page: Page) =>
 const streams = (page: Page) =>
   page.evaluate(() => window.e2eProbe.streams.map((stream) => ({ ...stream })))
 
-const eventsOn = async (page: Page, topic: string) =>
-  (await streams(page))
-    .filter((stream) => stream.topic === topic)
-    .reduce((total, stream) => total + stream.events, 0)
+const eventsOn = async (page: Page, kind: LiveChangeKind) =>
+  (await streams(page)).reduce((total, { events }) => total + events[kind], 0)
 
 const setDropEvents = (page: Page, drop: boolean) =>
   page.evaluate((value) => {
@@ -208,10 +206,10 @@ const expectNoHistoryRead = async (page: Page, since: number) => {
   }
 }
 
-const expectLiveConnections = async (page: Page, opened: number) => {
+const expectOneLiveConnection = async (page: Page, opened: number) => {
   const all = await streams(page)
   expect(all).toHaveLength(opened)
-  expect(all.filter(({ open }) => open)).toHaveLength(liveTopicCount)
+  expect(all.filter(({ open }) => open)).toHaveLength(1)
 }
 
 /**
@@ -278,9 +276,7 @@ Given(/^Pipeline is open showing (.+)$/, async ({ page }, view: string) => {
   await expect(board(page).locator("li[data-lane]")).toHaveCount(
     BOARD_CARD_COUNT,
   )
-  await expect
-    .poll(async () => (await streams(page)).length)
-    .toBe(liveTopicCount)
+  await expect.poll(async () => (await streams(page)).length).toBe(1)
   await selectView(page, view)
   await untilSettled(page)
   await expectNoHistoryRead(page, 0)
@@ -496,8 +492,8 @@ Then("Pipeline reconnects once and shows that work", async ({ page }) => {
   await expectCard(page, ISSUES.offline, "build")
   await expect
     .poll(async () => (await streams(page)).filter(({ open }) => open).length)
-    .toBe(liveTopicCount)
-  await expectLiveConnections(page, 2 * liveTopicCount)
+    .toBe(1)
+  await expectOneLiveConnection(page, 2)
 })
 
 When("I switch between Repos and Pipeline four times", async ({ page }) => {
@@ -509,9 +505,9 @@ When("I switch between Repos and Pipeline four times", async ({ page }) => {
 })
 
 Then(
-  "the page kept its live connections and did not read the board again",
+  "the page kept its live connection and did not read the board again",
   async ({ page }) => {
-    await expectLiveConnections(page, liveTopicCount)
+    await expectOneLiveConnection(page, 1)
     const warmReads = await boardReads(page)
     const [firstVisit] = await requests(page, "repositoryIssueCards")
     expect(await boardReads(page, firstVisit?.sentAt)).toBe(0)
@@ -529,8 +525,8 @@ When("work started elsewhere appears on the open board", async ({ page }) => {
 When(
   "Issues and Work Items change many times during one board refresh",
   async ({ page }) => {
-    const issueEvents = await eventsOn(page, "repositoryIssuesChanged")
-    const workItemEvents = await eventsOn(page, "repositoryWorkItemsChanged")
+    const issueEvents = await eventsOn(page, "ISSUES")
+    const workItemEvents = await eventsOn(page, "WORK_ITEMS")
     burstStartedAt = await pageNow(page)
     await hold(page, "kanbanStatus", "response")
     const workItemId = await startElsewhere(page, ISSUES.start)
@@ -545,10 +541,10 @@ When(
     })
     await refreshElsewhere(page, TARGET.repositoryId)
     await expect
-      .poll(() => eventsOn(page, "repositoryWorkItemsChanged"))
+      .poll(() => eventsOn(page, "WORK_ITEMS"))
       .toBeGreaterThanOrEqual(workItemEvents + 12)
     await expect
-      .poll(() => eventsOn(page, "repositoryIssuesChanged"))
+      .poll(() => eventsOn(page, "ISSUES"))
       .toBeGreaterThan(issueEvents)
     await release(page, "kanbanStatus")
   },
@@ -564,16 +560,19 @@ Then("one more board read shows the newest state", async ({ page }) => {
   )
   await untilSettled(page)
   expect(await boardReads(page, burstStartedAt)).toBe(2)
-  await expectLiveConnections(page, liveTopicCount)
+  await expectOneLiveConnection(page, 1)
   await expectNoHistoryRead(page, returnedAt)
 })
 
-After({ tags: "@fake-github" }, async ({ page, $testInfo }) => {
-  try {
-    await reportDiagnostics(page, $testInfo)
-    expect(unexpectedGitHubRequests()).toEqual([])
-  } finally {
-    // Later features on this worker share the database, even after a failure.
-    await clearResponsivenessFixture()
-  }
-})
+After(
+  { tags: "@fake-github and not @firefox" },
+  async ({ page, $testInfo }) => {
+    try {
+      await reportDiagnostics(page, $testInfo)
+      expect(unexpectedGitHubRequests()).toEqual([])
+    } finally {
+      // Later features on this worker share the database, even after a failure.
+      await clearResponsivenessFixture()
+    }
+  },
+)

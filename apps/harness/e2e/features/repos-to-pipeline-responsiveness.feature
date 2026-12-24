@@ -64,7 +64,7 @@ Feature: Started and queued work reaches Pipeline promptly
   Scenario: Repeated navigation and a burst of changes stay bounded
     Given Pipeline is open showing All sources
     When I switch between Repos and Pipeline four times
-    Then the page kept its live connections and did not read the board again
+    Then the page kept its live connection and did not read the board again
     When work started elsewhere appears on the open board
     And Issues and Work Items change many times during one board refresh
     Then one more board read shows the newest state
