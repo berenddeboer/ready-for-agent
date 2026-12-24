@@ -26,7 +26,8 @@ type HoldPhase = "request" | "response"
 
 export type BrowserProbe = {
   readonly requests: ProbeRequest[]
-  readonly streams: { readonly topic: string; open: boolean; events: number }[]
+  /** Live connections, with the changes of each kind they delivered. */
+  readonly streams: { open: boolean; events: Record<LiveChangeKind, number> }[]
   dropEvents: boolean
   /** Hold the next request for `operation`, or its response. */
   hold: (operation: string, phase: HoldPhase) => void
@@ -44,20 +45,10 @@ declare global {
   }
 }
 
-const LIVE_TOPICS = [
-  "repositoriesChanged",
-  "repositoryIssuesChanged",
-  "repositoryWorkItemsChanged",
-] as const
+export type LiveChangeKind = "REPOSITORIES" | "ISSUES" | "WORK_ITEMS"
 
 /** Runs in the page, so it must not use anything from this module. */
-const installProbe = ({
-  topics,
-  historyTitle,
-}: {
-  readonly topics: readonly string[]
-  readonly historyTitle: string
-}) => {
+const installProbe = (historyTitle: string) => {
   // Freeze the clock TanStack Query reads. Cached data then stays inside its
   // 30-second freshness window however slowly the machine runs the scenario.
   const loadedAt = Date.now()
@@ -125,9 +116,12 @@ const installProbe = ({
     }
   }
 
-  const observeStream = (topic: string, response: Response): Response => {
+  const observeStream = (response: Response): Response => {
     if (response.body === null) return response
-    const stream = { topic, open: true, events: 0 }
+    const stream = {
+      open: true,
+      events: { REPOSITORIES: 0, ISSUES: 0, WORK_ITEMS: 0 },
+    }
     probe.streams.push(stream)
     const reader = response.body.getReader()
     const decoder = new TextDecoder()
@@ -140,13 +134,17 @@ const installProbe = ({
             controller.close()
             return
           }
-          const events =
-            decoder.decode(value, { stream: true }).split("event: next")
-              .length - 1
-          stream.events += events
+          const text = decoder.decode(value, { stream: true })
+          for (const [, kind] of text.matchAll(
+            /"kind":"(REPOSITORIES|ISSUES|WORK_ITEMS)"/g,
+          )) {
+            stream.events[kind as LiveChangeKind] += 1
+          }
           // An empty chunk keeps the reader pulling after a dropped event.
           controller.enqueue(
-            events > 0 && probe.dropEvents ? new Uint8Array() : value,
+            text.includes("event: next") && probe.dropEvents
+              ? new Uint8Array()
+              : value,
           )
         } catch (error) {
           stream.open = false
@@ -170,9 +168,8 @@ const installProbe = ({
     if (!url.endsWith("/graphql") || typeof text !== "string") {
       return realFetch(input, init)
     }
-    const topic = topics.find((name) => text.includes(name))
-    if (topic !== undefined) {
-      return observeStream(topic, await realFetch(input, init))
+    if (text.includes("liveChanges")) {
+      return observeStream(await realFetch(input, init))
     }
 
     const parsed: { query: string } | { query: string }[] = JSON.parse(text)
@@ -227,10 +224,7 @@ const installProbe = ({
 export const installBrowserProbe = (
   page: Page,
   historyTitle: string,
-): Promise<unknown> =>
-  page.addInitScript(installProbe, { topics: LIVE_TOPICS, historyTitle })
-
-export const liveTopicCount = LIVE_TOPICS.length
+): Promise<unknown> => page.addInitScript(installProbe, historyTitle)
 
 /**
  * One row per request, splitting the time a request spent waiting inside the

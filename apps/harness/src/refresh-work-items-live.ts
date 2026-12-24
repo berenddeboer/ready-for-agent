@@ -1,7 +1,10 @@
 import type { QueryClient } from "@tanstack/react-query"
 import { configQueryKey } from "./config-query.js"
+import {
+  type LiveChangeStream,
+  streamWorkItemsChanged,
+} from "./live-connection.js"
 import { kanbanStatusQueryKeyPrefix, refreshLists } from "./refresh-lists.js"
-import { streamWorkItemsChanged } from "./work-items-live.js"
 
 export const committedPullRequestsCountQueryKeyPrefix = [
   "committed-pull-requests-count",
@@ -39,7 +42,7 @@ export const followRepositoryWorkItemsLive = async ({
 }: {
   queryClient: QueryClient
   signal: AbortSignal
-  stream?: typeof streamWorkItemsChanged
+  stream?: (...input: Parameters<LiveChangeStream>) => Promise<unknown>
   documentRef?: Pick<
     Document,
     "visibilityState" | "addEventListener" | "removeEventListener"

@@ -1,5 +1,8 @@
 import type { QueryClient } from "@tanstack/react-query"
-import { streamIssuesChanged } from "./issues-live.js"
+import {
+  type LiveChangeStream,
+  streamIssuesChanged,
+} from "./live-connection.js"
 import { kanbanStatusQueryKeyPrefix, refreshLists } from "./refresh-lists.js"
 
 /**
@@ -18,7 +21,7 @@ export const followRepositoryIssuesLive = async ({
   onRepositoryChanged?: (repositoryId: string) => void
   queryClient: QueryClient
   signal: AbortSignal
-  stream?: typeof streamIssuesChanged
+  stream?: (...input: Parameters<LiveChangeStream>) => Promise<unknown>
   documentRef?: Pick<
     Document,
     "visibilityState" | "addEventListener" | "removeEventListener"

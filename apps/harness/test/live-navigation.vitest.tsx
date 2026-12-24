@@ -20,7 +20,7 @@ import {
 import { refreshLists } from "../src/refresh-lists.js"
 import { routeTree } from "../src/routeTree.gen.js"
 
-test("Repos and Pipeline navigation reuses connected streams", async () => {
+test("Repos and Pipeline navigation keeps the window's one live connection", async () => {
   const client = new QueryClient({
     defaultOptions: { queries: { staleTime: 30000, retry: false } },
   })
@@ -83,7 +83,7 @@ test("Repos and Pipeline navigation reuses connected streams", async () => {
     await vi.waitFor(() =>
       expect(node.textContent).toContain("No repositories configured"),
     )
-    await vi.waitFor(() => expect(signals).toHaveLength(3))
+    await vi.waitFor(() => expect(signals).toHaveLength(1))
     for (const to of ["/", "/repos", "/"] as const) {
       await router.navigate({ to })
       await vi.waitFor(() => {
@@ -92,14 +92,8 @@ test("Repos and Pipeline navigation reuses connected streams", async () => {
       })
       expect(node.textContent).toContain("No repositories configured")
     }
-    expect(subscriptions).toHaveLength(3)
-    for (const topic of [
-      "repositoriesChanged",
-      "repositoryIssuesChanged",
-      "repositoryWorkItemsChanged",
-    ])
-      expect(subscriptions.join(" ")).toContain(topic)
-
+    expect(subscriptions).toHaveLength(1)
+    expect(subscriptions[0]).toContain("liveChanges")
     expect(signals.every((signal) => !signal.aborted)).toBe(true)
   } finally {
     root.unmount()
@@ -127,11 +121,11 @@ test.each(["/completed", "/statistics"])(
           return new Response(
             new ReadableStream({
               start(stream) {
-                if (body.includes("repositoriesChanged"))
+                if (body.includes("liveChanges"))
                   announce = () =>
                     stream.enqueue(
                       new TextEncoder().encode(
-                        'event: next\ndata: {"data":{"repositoriesChanged":true}}\n\n',
+                        'event: next\ndata: {"data":{"liveChanges":{"kind":"REPOSITORIES","repositoryId":null}}}\n\n',
                       ),
                     )
                 init?.signal?.addEventListener("abort", () => stream.close(), {

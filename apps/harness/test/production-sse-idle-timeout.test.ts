@@ -547,74 +547,44 @@ describe("production GraphQL SSE idle timeout", () => {
       })
       expect(foreignHost.status).toBe(421)
 
-      const [repositoriesSession, issuesSession, workItemsSession] =
-        await Promise.all([
-          openSubscription(
-            baseUrl,
-            "repositoriesChanged",
-            "subscription { repositoriesChanged }",
-          ),
-          openSubscription(
-            baseUrl,
-            "repositoryIssuesChanged",
-            "subscription { repositoryIssuesChanged }",
-          ),
-          openSubscription(
-            baseUrl,
-            "repositoryWorkItemsChanged",
-            "subscription { repositoryWorkItemsChanged }",
-          ),
-        ])
-      sessions.push(repositoriesSession, issuesSession, workItemsSession)
+      const session = await openSubscription(
+        baseUrl,
+        "liveChanges",
+        "subscription { liveChanges { kind repositoryId } }",
+      )
+      sessions.push(session)
 
-      for (const session of sessions) {
-        expect(session.response.headers.get("content-type")).toContain(
-          "text/event-stream",
-        )
-        // Yoga always emits an immediate SSE comment ping.
-        await readUntil(session, (buffer) => buffer.includes(":"), 5_000)
-      }
+      expect(session.response.headers.get("content-type")).toContain(
+        "text/event-stream",
+      )
+      // Yoga always emits an immediate SSE comment ping.
+      await readUntil(session, (buffer) => buffer.includes(":"), 5_000)
 
       // Remain quiet past the former 10s Bun idle timeout and Yoga's first
-      // 12s interval heartbeat. The original connections must still be open.
+      // 12s interval heartbeat. The original connection must still be open.
       const quietMs = (YOGA_SSE_HEARTBEAT_INTERVAL_SECONDS + 1) * 1_000
       await Bun.sleep(quietMs)
 
-      for (const session of sessions) {
-        await readUntil(
-          session,
-          (buffer) => (buffer.match(/:\n\n/g) ?? []).length >= 2,
-          5_000,
-        )
-      }
+      await readUntil(
+        session,
+        (buffer) => (buffer.match(/:\n\n/g) ?? []).length >= 2,
+        5_000,
+      )
 
       // Publish invalidations only after the quiet interval so delivery
-      // proves the original production connections survived.
+      // proves the original production connection survived.
       await Effect.runPromise(PubSub.publish(repositoryChanges, undefined))
       await Effect.runPromise(PubSub.publish(issueChanges, repository.id))
       await Effect.runPromise(PubSub.publish(workItemChanges, repository.id))
 
-      await readUntil(
-        repositoriesSession,
-        (buffer) => buffer.includes('"data":{"repositoriesChanged":true}'),
-        5_000,
-      )
-      await readUntil(
-        issuesSession,
-        (buffer) =>
-          buffer.includes(
-            `"data":{"repositoryIssuesChanged":"${repository.id}"}`,
-          ),
-        5_000,
-      )
-      await readUntil(
-        workItemsSession,
-        (buffer) =>
-          buffer.includes(
-            `"data":{"repositoryWorkItemsChanged":"${repository.id}"}`,
-          ),
-        5_000,
-      )
+      for (const change of [
+        { kind: "REPOSITORIES", repositoryId: null },
+        { kind: "ISSUES", repositoryId: repository.id },
+        { kind: "WORK_ITEMS", repositoryId: repository.id },
+      ]) {
+        const expected = `"data":${JSON.stringify({ liveChanges: change })}`
+        await readUntil(session, (buffer) => buffer.includes(expected), 5_000)
+      }
     } finally {
       for (const session of sessions) {
         await closeSession(session)

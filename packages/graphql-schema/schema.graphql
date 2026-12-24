@@ -2150,7 +2150,28 @@ type OpenCodeSessionLaunch {
   unavailableReason: String
 }
 
+enum LiveChangeKind {
+  REPOSITORIES
+  ISSUES
+  WORK_ITEMS
+}
+
+"""
+Something an open window shows has changed. repositoryId is null when the
+change is to the Repositories as a whole.
+"""
+type LiveChange {
+  kind: LiveChangeKind!
+  repositoryId: ID
+}
+
 type Subscription {
+  """
+  Every live update a window needs, on one connection. Browsers allow few
+  HTTP/1.1 connections per server and share them between windows, so a window
+  must not open one subscription per kind of change.
+  """
+  liveChanges: LiveChange!
   repositoriesChanged: Boolean!
   issuesChanged(repositoryId: ID!): Boolean!
   repositoryIssuesChanged: ID!

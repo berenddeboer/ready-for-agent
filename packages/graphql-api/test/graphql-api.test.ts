@@ -12597,6 +12597,40 @@ describe("GraphQL API", () => {
     )
   })
 
+  test("streams every kind of change on one connection", async () => {
+    await runtime.dispose()
+    runtime = makeRuntime({
+      repositoryChanges: Stream.make(undefined),
+      issueChanges: Stream.make(repository.id),
+      workItemChanges: Stream.make(repository.id),
+    })
+
+    const response = await createGraphqlApi(runtime).fetch(
+      new Request("http://127.0.0.1:6056/graphql", {
+        method: "POST",
+        headers: {
+          accept: "text/event-stream",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          query: "subscription { liveChanges { kind repositoryId } }",
+        }),
+      }),
+    )
+
+    expect(response.status).toBe(200)
+    const body = await response.text()
+    for (const change of [
+      { kind: "REPOSITORIES", repositoryId: null },
+      { kind: "ISSUES", repositoryId: repository.id },
+      { kind: "WORK_ITEMS", repositoryId: repository.id },
+    ]) {
+      expect(body).toContain(
+        `"data":${JSON.stringify({ liveChanges: change })}`,
+      )
+    }
+  })
+
   test("accepts same-origin browser requests", async () => {
     const response = await createGraphqlApi(runtime).fetch(
       addRepositoryRequest("http://127.0.0.1:6056"),

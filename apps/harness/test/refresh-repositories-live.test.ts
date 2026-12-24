@@ -1,5 +1,6 @@
 import { QueryClient, QueryObserver } from "@tanstack/react-query"
 import { githubConnectionQueryKey } from "../src/github-connection-query.js"
+import { RepositorySubscriptionStaleError } from "../src/live-stream.js"
 import {
   LIVE_UPDATES_UNAVAILABLE_MESSAGE,
   LIVE_UPDATES_WARNING_GRACE_MS,
@@ -7,7 +8,6 @@ import {
   followRepositoryMembershipLive,
   liveUpdatesWarningPresentation,
 } from "../src/refresh-repositories-live.js"
-import { RepositorySubscriptionStaleError } from "../src/repository-live.js"
 import { describe, expect, test } from "bun:test"
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))

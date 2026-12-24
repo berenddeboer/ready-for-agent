@@ -77,7 +77,7 @@ describe("contributor environment pins", () => {
     expect(hkPkl).toContain("export NX_DAEMON=false")
   })
 
-  it("declares bootstrap as bun install and setup-e2e as Harness Playwright Chromium", () => {
+  it("declares bootstrap as bun install and setup-e2e as Harness Playwright browsers", () => {
     const bootstrap = tomlTable(miseToml, "tasks.bootstrap")
     expect(bootstrap).toBeDefined()
     expect(quotedAssignment(bootstrap!, "run")).toBe("bun install")
@@ -85,7 +85,7 @@ describe("contributor environment pins", () => {
     const setupE2e = tomlTable(miseToml, "tasks.setup-e2e")
     expect(setupE2e).toBeDefined()
     expect(quotedAssignment(setupE2e!, "run")).toBe(
-      "bunx playwright install --with-deps chromium",
+      "bunx playwright install --with-deps chromium firefox",
     )
     expect(quotedAssignment(setupE2e!, "dir")).toContain("apps/harness")
   })
