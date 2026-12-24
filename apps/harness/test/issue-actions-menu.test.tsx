@@ -829,7 +829,10 @@ describe("IssueActionsMenu interaction", () => {
       await fixture.runtime.runPromise(configure)
       const requests: string[] = []
       /** Holds the next remote start until resolved. */
-      const gate: { hold: Promise<void> | null } = { hold: null }
+      const gate: { hold: Promise<void> | null; hangCheck: boolean } = {
+        hold: null,
+        hangCheck: false,
+      }
       const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(
         Object.assign(
           async (url: RequestInfo | URL, init?: RequestInit) => {
@@ -837,6 +840,12 @@ describe("IssueActionsMenu interaction", () => {
             for (const field of ["remoteExecutionProblem", "implementRemotely"])
               if (body.includes(field)) requests.push(field)
             if (body.includes("implementRemotely")) await gate.hold
+            if (gate.hangCheck && body.includes("remoteExecutionProblem"))
+              await new Promise((_resolve, reject) => {
+                init?.signal?.addEventListener("abort", () =>
+                  reject(new Error("timed out")),
+                )
+              })
             return fixture.fetch(url, init)
           },
           { preconnect: fetch.preconnect },
@@ -1011,6 +1020,41 @@ describe("IssueActionsMenu interaction", () => {
         ).toHaveLength(1)
         expect(await repos.started()).toEqual([true])
       } finally {
+        await repos.close()
+      }
+    })
+
+    test("a check that never answers times out and can be repeated", async () => {
+      const repos = await openRepos(configureRemote)
+      const { node, gate, remoteItem, toggleMenu } = repos
+      gate.hangCheck = true
+      const limit = new AbortController()
+      const timeout = spyOn(AbortSignal, "timeout").mockReturnValue(
+        limit.signal,
+      )
+      const untilSettled = (done: () => boolean) =>
+        act(async () => {
+          while (!done())
+            await new Promise<void>((resolve) => setTimeout(resolve, 5))
+        })
+      try {
+        toggleMenu()
+        await pause()
+        expect(node.textContent).toContain("Checking the repository")
+        limit.abort()
+        await untilSettled(
+          () => !node.textContent?.includes("Checking the repository"),
+        )
+        expect(node.textContent).toContain("Could not check the repository")
+        expect(remoteItem().disabled).toBe(true)
+
+        toggleMenu()
+        timeout.mockRestore()
+        gate.hangCheck = false
+        toggleMenu()
+        await untilSettled(() => !remoteItem().disabled)
+      } finally {
+        timeout.mockRestore()
         await repos.close()
       }
     })

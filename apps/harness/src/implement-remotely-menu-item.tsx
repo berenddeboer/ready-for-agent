@@ -3,8 +3,9 @@ import { useId } from "react"
 import { createHarnessGraphqlClient } from "./harness-graphql.js"
 import { ui } from "./ui.js"
 
-// Unbatched: the Harness fetches the default branch before it answers.
-const graphql = createHarnessGraphqlClient({ batch: false })
+// Unbatched: the Harness fetches the default branch before it answers. The
+// time limit keeps an unresponsive Git remote from holding the check open.
+const graphql = createHarnessGraphqlClient({ batch: false, timeoutMs: 30_000 })
 
 const remoteExecutionProblemQuery = (repositoryId: string) => ({
   networkMode: "always" as const,
