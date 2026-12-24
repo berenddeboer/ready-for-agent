@@ -29,6 +29,7 @@ const waitingForGitHubWorkItem = {
   issueTitle: "Model Postponed Step Runs and Waiting for GitHub",
   pullRequestNumber: 42,
   agentBackend: { id: "opencode", label: "OpenCode" },
+  remote: false,
   executionProfile: null,
   mergeMode: "ORDINARY",
   mergePolicy: null,

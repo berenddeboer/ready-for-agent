@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs"
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -551,6 +552,25 @@ describe("Implement Remotely eligibility", () => {
       { _tag: unavailable, message: "bootstrap" },
       { miseConfig: '[tools]\nbun = "1"\n' },
     ))
+
+  for (const { miseConfig, problem } of [
+    { miseConfig: undefined, problem: null },
+    { miseConfig: null, problem: "Declare a bootstrap task." },
+  ])
+    it(`reports ${problem ?? "no problem"} without running setup or launching`, () =>
+      scenario(
+        (script, { repository }) =>
+          Effect.gen(function* () {
+            const lifecycle = yield* WorkItemLifecycle
+            expect(yield* lifecycle.remoteExecutionProblem(repository.id)).toBe(
+              problem,
+            )
+            expect(script.launches).toEqual([])
+            for (const directory of [repository.localPath, process.cwd()])
+              expect(existsSync(join(directory, "ran-on-host"))).toBe(false)
+          }),
+        miseConfig,
+      ))
 
   it("rejects a blocked Issue", () =>
     rejects(

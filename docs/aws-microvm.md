@@ -50,11 +50,16 @@ or change Harness settings.
 
 ## Remote Work Items
 
-Start one with the `implementRemotely` GraphQL mutation. There is no action in
-the issue menu yet. The request is rejected, without creating a Work Item or a
-MicroVM, unless remote execution is configured, GitHub is the Issue Tracker,
-OpenCode is the effective Agent Backend and the default branch has a root
-`mise.toml` with a `bootstrap` task. The usual start rules also apply.
+Pick **Implement remotely** from an Issue's kebab menu on Repos, or use the
+`implementRemotely` GraphQL mutation. The menu shows the action only when remote
+execution is configured, GitHub is the Issue Tracker and OpenCode is the
+effective Agent Backend. It is disabled, with the reason, while anything else is
+missing, such as the bootstrap task. Remote Work Items carry a **Remote** badge.
+
+The request is rejected, without creating a Work Item or a MicroVM, unless
+remote execution is configured, GitHub is the Issue Tracker, OpenCode is the
+effective Agent Backend and the default branch has a root `mise.toml` with a
+`bootstrap` task. The usual start rules also apply.
 
 A remote Work Item takes no local machine capacity. It launches and bootstraps
 its MicroVM, then implements, runs the pre-commit hook and reviews there with

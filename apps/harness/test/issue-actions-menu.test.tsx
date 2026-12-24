@@ -4,16 +4,20 @@ import {
   QueryObserver,
   useQuery,
 } from "@tanstack/react-query"
+import { Effect } from "effect"
+import { SqlClient } from "effect/sql"
 import { Window } from "happy-dom"
 import { type ReactNode, act } from "react"
 import { flushSync } from "react-dom"
 import { createRoot } from "react-dom/client"
 import { renderToStaticMarkup } from "react-dom/server"
+import { DbService } from "@ready-for-agent/db-service"
 import {
   ParentIssueGroup,
   RepositoryIssueCardsView,
   RepositoryIssueRow,
   RepositoryIssuesSkeleton,
+  configQuery,
   kanbanStatusQuery,
   repositoriesQuery,
   repositoryIssueCardsQuery,
@@ -116,12 +120,14 @@ function ObservedCards({
 const defaultProps = {
   displayId: "1034",
   issueId: "issue-1034",
+  repositoryId: "repo-1034",
   implementPending: false,
   canImplementCiRepair: false,
   onImplementNow: () => undefined,
   onImplementCiRepair: () => undefined,
   onImplementWith: () => undefined,
   onImplementLocally: () => undefined,
+  onImplementRemotely: null,
   onQueue: () => undefined,
 }
 
@@ -357,6 +363,7 @@ describe("IssueActionsMenu interaction", () => {
         [issue, "implementNow"],
         [issue, "implementWith"],
         [issue, "implementLocally"],
+        [issue, "implementRemotely"],
         [issue, "queueIssue"],
         [issue, "implementCiRepair"],
       ] as const) {
@@ -778,6 +785,283 @@ describe("IssueActionsMenu interaction", () => {
       },
     )
   }
+
+  describe("Implement remotely", () => {
+    const missingBootstrap = "Declare a bootstrap task in the root mise.toml."
+    const configureRemote = Effect.gen(function* () {
+      const db = yield* DbService
+      yield* db.updateConfig({
+        ...(yield* db.getConfig),
+        remoteExecution: {
+          profile: "runtime",
+          region: "ap-southeast-2",
+          architecture: "ARM_64",
+          memoryMiB: 4096,
+          lifetimeSeconds: 28_800,
+        },
+      })
+    })
+    const setTracker = (tracker: string) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* sql`UPDATE repository SET issue_tracker = ${tracker}`
+        yield* sql`UPDATE issue SET issue_tracker = ${tracker}`
+      })
+    const setBackends = (harness: string, repository: string | null) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* sql`UPDATE config SET selected_agent_backend = ${harness}`
+        yield* sql`UPDATE repository SET selected_agent_backend = ${repository}`
+      })
+    const pause = () =>
+      act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)))
+
+    /** Issue #1 on Repos, read from the real API. */
+    const openRepos = async (
+      configure: Effect.Effect<
+        unknown,
+        unknown,
+        DbService | SqlClient.SqlClient
+      >,
+    ) => {
+      const fixture = await issueCardFixture()
+      const client = new QueryClient()
+      await fixture.runtime.runPromise(configure)
+      const requests: string[] = []
+      /** Holds the next remote start until resolved. */
+      const gate: { hold: Promise<void> | null } = { hold: null }
+      const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(
+        Object.assign(
+          async (url: RequestInfo | URL, init?: RequestInit) => {
+            const body = String(init?.body)
+            for (const field of ["remoteExecutionProblem", "implementRemotely"])
+              if (body.includes(field)) requests.push(field)
+            if (body.includes("implementRemotely")) await gate.hold
+            return fixture.fetch(url, init)
+          },
+          { preconnect: fetch.preconnect },
+        ),
+      )
+      const cards = repositoryIssueCardsQuery(fixture.repositoryId)
+      const [repositories] = await Promise.all([
+        repositoriesQuery.queryFn(),
+        client.fetchQuery(configQuery),
+        client.fetchQuery(cards),
+      ])
+      const repository = repositories.find(
+        ({ id }) => id === fixture.repositoryId,
+      )
+      if (!repository) throw new Error("Missing repository")
+      const node = render(
+        <QueryClientProvider client={client}>
+          <ObservedCards repository={repository} cards={cards} />
+        </QueryClientProvider>,
+      )
+      const toggleMenu = () =>
+        act(() =>
+          fire(
+            node.querySelector("[aria-label='Actions for issue #1']"),
+            "click",
+          ),
+        )
+      const items = () => [
+        ...node.querySelectorAll<HTMLButtonElement>("[role='menuitem']"),
+      ]
+      return {
+        fixture,
+        client,
+        node,
+        requests,
+        gate,
+        toggleMenu,
+        items,
+        remoteItem: () => {
+          const item = items().find(
+            ({ textContent }) => textContent === "Implement remotely",
+          )
+          if (!item) throw new Error("Implement remotely is not offered")
+          return item
+        },
+        /** Remote flag of each unfinished Work Item of Issue #1. */
+        started: async () =>
+          (await client.fetchQuery({ ...cards, staleTime: 0 })).workItems
+            .filter(
+              ({ issueNumber, isTerminal, issueSource }) =>
+                issueNumber === 1 &&
+                !isTerminal &&
+                issueSource?.tracker === "github",
+            )
+            .map(({ remote }) => remote),
+        close: async () => {
+          act(() => root?.render(null))
+          fetchSpy.mockRestore()
+          client.clear()
+          await fixture.runtime.dispose()
+        },
+      }
+    }
+
+    for (const { name, configure, offered } of [
+      { name: "without settings", configure: Effect.void, offered: false },
+      {
+        name: "for a GitHub Repository tracked in Linear",
+        configure: Effect.andThen(configureRemote, setTracker("linear")),
+        offered: false,
+      },
+      {
+        name: "when the Repository overrides OpenCode",
+        configure: Effect.andThen(
+          configureRemote,
+          setBackends("opencode", "grok"),
+        ),
+        offered: false,
+      },
+      {
+        name: "when the Repository inherits another backend",
+        configure: Effect.andThen(configureRemote, setBackends("grok", null)),
+        offered: false,
+      },
+      {
+        name: "when the Repository overrides to OpenCode",
+        configure: Effect.andThen(
+          configureRemote,
+          setBackends("grok", "opencode"),
+        ),
+        offered: true,
+      },
+    ]) {
+      test(`is ${offered ? "offered" : "omitted"} ${name}`, async () => {
+        const repos = await openRepos(configure)
+        try {
+          repos.toggleMenu()
+          await pause()
+          const labels = repos.items().map(({ textContent }) => textContent)
+          expect(labels.slice(0, 3)).toEqual([
+            "Implement now",
+            "Implement with...",
+            "Build only",
+          ])
+          expect(labels).toHaveLength(offered ? 4 : 3)
+          if (offered) expect(labels[3]).toBe("Implement remotely")
+          else expect(repos.requests).toEqual([])
+        } finally {
+          await repos.close()
+        }
+      })
+    }
+
+    test("explains a missing prerequisite, then starts once with a Remote badge", async () => {
+      const repos = await openRepos(configureRemote)
+      const { fixture, node, requests, gate, remoteItem, toggleMenu } = repos
+      try {
+        const reason = () =>
+          node.querySelector(
+            `[id='${remoteItem().getAttribute("aria-describedby")}']`,
+          )?.textContent
+        fixture.remote.problem = missingBootstrap
+        expect(requests).toEqual([])
+        toggleMenu()
+        expect(remoteItem().disabled).toBe(true)
+        expect(reason()).toContain("Checking the repository")
+        await act(async () => {
+          while (reason()?.includes("Checking"))
+            await new Promise<void>((resolve) => setTimeout(resolve, 5))
+        })
+        expect(remoteItem().disabled).toBe(true)
+        expect(reason()).toBe(missingBootstrap)
+        expect(repos.items().filter(({ disabled }) => disabled)).toHaveLength(1)
+
+        // Reopening the menu notices the fix.
+        toggleMenu()
+        fixture.remote.problem = null
+        toggleMenu()
+        await act(async () => {
+          while (remoteItem().disabled)
+            await new Promise<void>((resolve) => setTimeout(resolve, 5))
+        })
+        expect(reason()).toBeUndefined()
+
+        const accept = Promise.withResolvers<void>()
+        gate.hold = accept.promise
+        const settled = actionsSettled(repos.client)
+        const item = remoteItem()
+        act(() => fire(item, "click"))
+        act(() => fire(item, "click"))
+        await pause()
+        expect(node.textContent).toContain("Starting...")
+        expect(node.textContent).not.toContain("Remote")
+        // No second start while the first is pending.
+        for (const label of ["Implement issue #1", "Actions for issue #1"])
+          expect(node.querySelector(`[aria-label='${label}']`)).toBeNull()
+        await act(async () => {
+          accept.resolve()
+          await settled
+        })
+        await pause()
+        expect(
+          requests.filter((request) => request === "implementRemotely"),
+        ).toHaveLength(1)
+        expect(
+          node.querySelector("[aria-label='Implement issue #1']"),
+        ).toBeNull()
+        expect(
+          [...node.querySelectorAll("span")].filter(
+            ({ textContent }) => textContent === "Remote",
+          ),
+        ).toHaveLength(1)
+        expect(await repos.started()).toEqual([true])
+      } finally {
+        await repos.close()
+      }
+    })
+
+    test("a start that loses to another window shows the error", async () => {
+      const repos = await openRepos(configureRemote)
+      const { fixture, node, gate, remoteItem, toggleMenu } = repos
+      try {
+        toggleMenu()
+        await act(async () => {
+          while (remoteItem().disabled)
+            await new Promise<void>((resolve) => setTimeout(resolve, 5))
+        })
+        const accept = Promise.withResolvers<void>()
+        gate.hold = accept.promise
+        act(() => fire(remoteItem(), "click"))
+        // Two other windows submit at the same time.
+        const start = async () => {
+          const response = await fixture.fetch("", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              query: `mutation ($r: ID!) {
+                implementRemotely(repositoryId: $r, nativeId: "1") { remote }
+              }`,
+              variables: { r: fixture.repositoryId },
+            }),
+          })
+          const payload: { data?: { implementRemotely: unknown } | null } =
+            await response.json()
+          return payload.data?.implementRemotely ?? null
+        }
+        const results = await Promise.all([start(), start()])
+        expect(results.filter((result) => result !== null)).toEqual([
+          { remote: true },
+        ])
+        await act(async () => {
+          accept.resolve()
+          while (repos.client.isMutating())
+            await new Promise<void>((resolve) => setTimeout(resolve, 5))
+        })
+        await pause()
+        expect(node.querySelector("[role='alert']")?.textContent).toMatch(
+          /unfinished Work Item/i,
+        )
+        expect(await repos.started()).toEqual([true])
+      } finally {
+        await repos.close()
+      }
+    })
+  })
 
   test("opens Implement now, Implement with..., Build only in that order", () => {
     const calls: string[] = []

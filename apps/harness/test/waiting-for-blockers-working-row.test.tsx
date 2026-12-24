@@ -34,6 +34,7 @@ const runningWorkItem = {
   issueTitle: "Pause a running Work Item",
   pullRequestNumber: null,
   agentBackend: { id: "opencode", label: "OpenCode" },
+  remote: false,
   executionProfile: null,
   mergeMode: "ORDINARY",
   mergePolicy: null,

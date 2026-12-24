@@ -30,6 +30,7 @@ import {
   ROUTE_TRANSITION_MS,
   presentLaneColumnItems,
 } from "./pipeline-route-transition.js"
+import { RemoteBadge } from "./remote-badge.js"
 import { openSessionTelemetry } from "./session-telemetry-nav.js"
 import { sessionWorktreeParts } from "./session-worktree-line.js"
 import { cx, ui } from "./ui.js"
@@ -304,6 +305,7 @@ export function PipelineTicket({
         </div>
       )}
       <div className={ui.jobTicketRuntime}>
+        <RemoteBadge workItem={workItem} />
         <p className={ui.jobTicketRuntimeLine}>{workItem.agentBackend.label}</p>
         <ExecutionProfileSummary profile={workItem.executionProfile} />
         {sessionId !== null ? (

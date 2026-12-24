@@ -9,6 +9,7 @@ import { DirectoryPicker, LocalGit } from "@ready-for-agent/local-git"
 import { SqliteQueueServiceLive } from "@ready-for-agent/sqlite-queue-service"
 import {
   LifecycleSteps,
+  RemoteExecutionUnavailableError,
   WorkItemLifecycleLive,
   stubActiveAgentBackendLayer,
   stubAzureDevOpsServiceLayer,
@@ -19,12 +20,24 @@ import {
 
 // Real migrated SQLite, lifecycle and GraphQL. No worker consumes the jobs.
 export const issueCardFixture = async () => {
+  /** Why the scripted checkout of this Repository cannot run remotely. */
+  const remote: { problem: string | null } = { problem: null }
   const runtime = ManagedRuntime.make(
     Layer.merge(WorkItemLifecycleLive, IssueReconcilerLive).pipe(
       Layer.provideMerge(
         Layer.mock(LifecycleSteps, {
           localCleanup: () => Effect.void,
           removeWorktree: () => Effect.void,
+          requireRemoteCheckout: () =>
+            Effect.suspend(() =>
+              remote.problem === null
+                ? Effect.void
+                : Effect.fail(
+                    new RemoteExecutionUnavailableError({
+                      message: remote.problem,
+                    }),
+                  ),
+            ),
         }),
       ),
       Layer.provideMerge(
@@ -116,6 +129,7 @@ export const issueCardFixture = async () => {
   )
   return {
     runtime,
+    remote,
     repositoryId,
     fetch: Object.assign(
       async (_url: RequestInfo | URL, init?: RequestInit) =>

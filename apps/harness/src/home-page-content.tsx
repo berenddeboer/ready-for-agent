@@ -106,6 +106,7 @@ import {
   emptyRelevantIssuesGuidance,
   refreshIssuesUnauthenticatedTitle,
 } from "./relevant-issues-guidance.js"
+import { RemoteBadge } from "./remote-badge.js"
 import {
   type Forge,
   type Repository,
@@ -288,6 +289,7 @@ const issueWorkItemFields = {
   },
   pullRequestNumber: true,
   agentBackend: { id: true, label: true },
+  remote: true,
   executionProfile: {
     backend: { id: true, label: true },
     buildModel: true,
@@ -3866,6 +3868,23 @@ export function RepositoryIssueRow({
     },
     onSuccess: refresh,
   })
+  const implementRemotely = useMutation({
+    mutationKey: [...actionKey, "implementRemotely"],
+    mutationFn: async () => {
+      // Unbatched: the Harness fetches the default branch before it answers.
+      const result = await graphqlUnbatched.mutation({
+        implementRemotely: {
+          __args: {
+            repositoryId: issue.repositoryId,
+            nativeId: issue.nativeId,
+          },
+          id: true,
+        },
+      })
+      return result.implementRemotely
+    },
+    onSuccess: refresh,
+  })
   const queueIssue = useMutation({
     mutationKey: [...actionKey, "queueIssue"],
     mutationFn: async () => {
@@ -3883,6 +3902,13 @@ export function RepositoryIssueRow({
     onSuccess: refresh,
   })
   const implementPending = pendingActions.length > 0
+  // The page shell loads Harness Config and keeps it current.
+  const config = useQuery({ ...configQuery, enabled: false })
+  const offersRemote =
+    config.data != null &&
+    config.data.remoteExecution !== null &&
+    repository.issueTracker === "github" &&
+    repository.effectiveAgentBackend === "opencode"
   const canImplementCiRepair =
     canImplementNow &&
     repository.ciGate.status === "CLOSED" &&
@@ -3891,6 +3917,7 @@ export function RepositoryIssueRow({
     implementCiRepair.reset()
     implementWith.reset()
     implementLocally.reset()
+    implementRemotely.reset()
     queueIssue.reset()
     implementNow.mutate()
   }
@@ -3898,6 +3925,7 @@ export function RepositoryIssueRow({
     implementNow.reset()
     implementWith.reset()
     implementLocally.reset()
+    implementRemotely.reset()
     queueIssue.reset()
     implementCiRepair.mutate()
   }
@@ -3910,14 +3938,24 @@ export function RepositoryIssueRow({
     implementNow.reset()
     implementCiRepair.reset()
     implementWith.reset()
+    implementRemotely.reset()
     queueIssue.reset()
     implementLocally.mutate()
+  }
+  const startImplementRemotely = () => {
+    implementNow.reset()
+    implementCiRepair.reset()
+    implementWith.reset()
+    implementLocally.reset()
+    queueIssue.reset()
+    implementRemotely.mutate()
   }
   const startQueue = () => {
     implementNow.reset()
     implementCiRepair.reset()
     implementWith.reset()
     implementLocally.reset()
+    implementRemotely.reset()
     queueIssue.mutate()
   }
 
@@ -4027,6 +4065,7 @@ export function RepositoryIssueRow({
           <IssueActionsMenu
             displayId={issue.displayId}
             issueId={issue.id}
+            repositoryId={repository.id}
             canImplement={canImplementNow}
             canImplementCiRepair={canImplementCiRepair}
             canQueue={canQueueNow}
@@ -4035,6 +4074,7 @@ export function RepositoryIssueRow({
             onImplementCiRepair={startImplementCiRepair}
             onImplementWith={startImplementWith}
             onImplementLocally={startImplementLocally}
+            onImplementRemotely={offersRemote ? startImplementRemotely : null}
             onQueue={startQueue}
           />
         </span>
@@ -4555,6 +4595,7 @@ export function WorkItemLifecycleStatus({
        */}
       {!compact ? (
         <div className={cx(ui.jobTicketRuntime, "mb-1")}>
+          <RemoteBadge workItem={workItem} />
           <p className={ui.jobTicketRuntimeLine}>
             {workItem.agentBackend.label}
           </p>

@@ -22,6 +22,7 @@ import {
   useNowMs,
   worktreeLeafName,
 } from "./live-duration.js"
+import { RemoteBadge } from "./remote-badge.js"
 import { sessionWorktreeParts } from "./session-worktree-line.js"
 import { cx, ui } from "./ui.js"
 import { workItemIssueUrl } from "./work-item-issue-url.js"
@@ -185,7 +186,7 @@ export function CompletedWorkItemRow({
         profile={workItem.executionProfile}
       />
       <p className={ui.archiveMeta}>
-        {workItem.agentBackend.label}
+        <RemoteBadge workItem={workItem} /> {workItem.agentBackend.label}
         {sessionId !== null ? (
           <>
             {" — "}
