@@ -124,7 +124,7 @@ const makeLayer = (script: Script) => {
           }),
         // Connected for the launch, then lost.
         run: ({ command }) =>
-          command === "git rev-parse HEAD"
+          command.endsWith("git rev-parse HEAD")
             ? Effect.succeed({
                 exitCode: 0,
                 stdout: `${startingCommitOid}\n`,
@@ -191,6 +191,8 @@ const scenario = async <A, E>(
     git(source, "add", ".")
     git(source, "commit", "--no-verify", "-m", "initial")
     git(root, "clone", "--bare", source, "widgets.git")
+    git(join(root, "widgets.git"), "config", "user.name", "Operator")
+    git(join(root, "widgets.git"), "config", "user.email", "op@example.com")
     await Effect.runPromise(
       seed(join(root, "widgets.git")).pipe(
         Effect.flatMap((fixture) => test(script, fixture)),
@@ -409,15 +411,16 @@ describe("Lifecycle Steps of a remote Work Item", () => {
     "implementFingerprint",
     "unchangedSinceImplementReply",
     "closeIssue",
-  ])
-  const inCheckout = new Set([
-    "implement",
-    "assessChanges",
-    "preCommit",
-    "review",
+    // Work on the pull request from the Harness host.
+    "watchPrStatusChecks",
+    "resolvePrMergeConflict",
+    "investigatePrStatusChecks",
+    "markPrReadyForReview",
+    "decidePrMerge",
+    "mergePr",
   ])
 
-  it("fail closed without a connected checkout or remote support", () =>
+  it("fail closed without a connected checkout", () =>
     scenario((_script, { repository }) =>
       Effect.gen(function* () {
         const context: LifecycleStepContext = {
@@ -450,13 +453,42 @@ describe("Lifecycle Steps of a remote Work Item", () => {
           const error = yield* run(context).pipe(Effect.flip)
           expect({ name, message: String(error) }).toEqual({
             name,
-            message: expect.stringContaining(
-              inCheckout.has(name)
-                ? notConnected
-                : "cannot run on a MicroVM yet",
-            ),
+            message: expect.stringContaining(notConnected),
           })
         }
+      }),
+    ))
+})
+
+describe("Publishing a remote Work Item", () => {
+  it("hands a merge conflict to a person", () =>
+    scenario(() =>
+      Effect.gen(function* () {
+        const steps = yield* LifecycleSteps
+        const outcome = yield* steps.resolvePrMergeConflict({
+          remote: true,
+        } as LifecycleStepContext)
+        expect(outcome).toEqual({
+          _tag: "needs_human",
+          reason: expect.stringContaining("merge conflict"),
+        })
+      }),
+    ))
+
+  it("needs the operator's Git identity before launching", () =>
+    scenario((script, { repository, storeIssue }) =>
+      Effect.gen(function* () {
+        const lifecycle = yield* WorkItemLifecycle
+        for (const key of ["user.name", "user.email"])
+          git(repository.localPath, "config", key, "")
+        const { nativeId } = yield* storeIssue(1)
+        const { id } = yield* lifecycle.implementRemotely(
+          repository.id,
+          nativeId,
+        )
+        yield* runNext(id)
+        expect((yield* latest(id)).reasonMessage).toContain("user.email")
+        expect(script.launches).toEqual([])
       }),
     ))
 })

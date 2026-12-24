@@ -6,6 +6,7 @@ import {
   LifecycleStepFailedError,
   RemoteExecutionUnavailableError,
 } from "./errors.js"
+import { runGit } from "./git.js"
 import type { LifecycleStepContext } from "./lifecycle-steps.js"
 import { removeRemoteArtifacts } from "./remove-worktree.js"
 import { workItemBranchName } from "./worktree-names.js"
@@ -102,10 +103,30 @@ const branchFor = (
     origin: context.origin,
   })
 
+const quote = (value: string) => `'${value.replaceAll("'", `'"'"'`)}'`
+
+/** Who the operator's own commits in this Repository are attributed to. */
+const commitIdentity = (repository: RepositoryRecord) =>
+  runGit(repository, ["var", "GIT_AUTHOR_IDENT"]).pipe(
+    Effect.map((ident) => /^(.+) <([^<>]+)> \d+ [+-]\d+$/.exec(ident.trim())),
+    Effect.orElseSucceed(() => null),
+    Effect.flatMap((match) =>
+      match?.[1] && match[2]
+        ? Effect.succeed({ name: match[1], email: match[2] })
+        : Effect.fail(
+            new LifecycleStepFailedError({
+              message:
+                "Set the Git user.name and user.email of this Repository on the Harness host. Commits made on the MicroVM use them.",
+            }),
+          ),
+    ),
+  )
+
 export const createRemoteCheckout = (context: LifecycleStepContext) =>
   Effect.gen(function* () {
     const remote = yield* RemoteCheckout
     const repository = yield* resolveRepository(context.repositoryId)
+    const identity = yield* commitIdentity(repository)
     // A stopped Harness may have left the MicroVM of an earlier attempt running.
     yield* remote.terminate(context.workItemId)
     const { directory } = yield* withCapacity(
@@ -118,15 +139,17 @@ export const createRemoteCheckout = (context: LifecycleStepContext) =>
     )
     // Assess Changes compares the finished work with this commit.
     const startingCommitOid = yield* remote
-      .run({ directory, command: "git rev-parse HEAD" })
+      .run({
+        directory,
+        command: `git config user.name ${quote(identity.name)} && git config user.email ${quote(identity.email)} && git rev-parse HEAD`,
+      })
       .pipe(
         Effect.filterOrFail(
           ({ exitCode, stdout }) =>
             exitCode === 0 && /^[0-9a-f]{40,64}$/.test(stdout.trim()),
           () =>
             new LifecycleStepFailedError({
-              message:
-                "Could not read the starting commit of the remote checkout.",
+              message: "Could not prepare Git in the remote checkout.",
             }),
         ),
         Effect.map(({ stdout }) => stdout.trim()),

@@ -15,8 +15,10 @@ import {
   decodeWorkItemAutoMergeOverride,
   resolveEffectiveMergePolicy,
 } from "./merge-policy.js"
+import { RemoteCheckout } from "./remote-checkout.js"
 import { DEFAULT_LIFECYCLE_MAX_DURATIONS } from "./types.js"
 import { unwrapSentinelArgument } from "./unwrap-sentinel-argument.js"
+import { workItemBranchName } from "./worktree-names.js"
 
 export class DecidePrMergeContextError extends Schema.TaggedError<DecidePrMergeContextError>()(
   "DecidePrMergeContextError",
@@ -172,19 +174,6 @@ export const decidePrMerge = (context: LifecycleStepContext) =>
     if (effectivePolicy === "always") {
       return { _tag: "clanker_merge" as const }
     }
-    const auth = yield* resolveAgentTurnForgeAuth(repository).pipe(
-      Effect.mapError((cause) => {
-        if (
-          cause instanceof AgentTurnForgeCredentialMissingError ||
-          cause instanceof InvalidCapturedAgentBackendError
-        ) {
-          return new DecidePrMergeContextError({ message: cause.message })
-        }
-        return new DecidePrMergeContextError({
-          message: `Failed to resolve the repository ${forgeDisplayName(repository.forge)} credential`,
-        })
-      }),
-    )
     const accessScope = ((): string => {
       switch (repository.forge) {
         case "github":
@@ -199,6 +188,39 @@ export const decidePrMerge = (context: LifecycleStepContext) =>
         }
       }
     })()
+    const auth = context.remote
+      ? null
+      : yield* resolveAgentTurnForgeAuth(repository).pipe(
+          Effect.mapError((cause) => {
+            if (
+              cause instanceof AgentTurnForgeCredentialMissingError ||
+              cause instanceof InvalidCapturedAgentBackendError
+            ) {
+              return new DecidePrMergeContextError({ message: cause.message })
+            }
+            return new DecidePrMergeContextError({
+              message: `Failed to resolve the repository ${forgeDisplayName(repository.forge)} credential`,
+            })
+          }),
+        )
+    const branch = workItemBranchName({
+      projectPath: repository.projectPath,
+      issueNumber: context.issueNumber,
+      workItemId: context.workItemId,
+      origin: context.origin,
+    })
+    if (context.remote) {
+      // A person may have pushed to the pull request since the checkout did.
+      const fetched = yield* (yield* RemoteCheckout).run({
+        directory: worktreePath,
+        command: "git fetch --quiet origin",
+      })
+      if (fetched.exitCode !== 0) {
+        return yield* new DecidePrMergeContextError({
+          message: `Could not fetch the current pull request into the remote checkout to assess it: ${fetched.stderr.trim().slice(0, 500)}`,
+        })
+      }
+    }
     const continuation =
       context.mergeAssessmentResume === undefined
         ? []
@@ -218,8 +240,15 @@ export const decidePrMerge = (context: LifecycleStepContext) =>
             `Assess ${repository.projectPath} pull/merge request #${context.pullRequestNumber}.`,
           ]),
       "Base the decision on risk: blast radius, security or auth changes, data migrations, irreversible operations, ambiguous requirements, incomplete verification, or anything that needs human judgment.",
-      "Inspect the PR and its checks if needed. Do not merge the pull request.",
-      agentTurnForgeCredentialGuidance(repository, auth, accessScope),
+      ...(auth === null
+        ? [
+            `The pull request is currently at origin/${branch}, which was just fetched. Assess that commit against its base branch on origin: the files checked out here can be older. GitHub is unavailable in this session, and the harness monitors the status checks itself.`,
+            "Do not merge the pull request.",
+          ]
+        : [
+            "Inspect the PR and its checks if needed. Do not merge the pull request.",
+            agentTurnForgeCredentialGuidance(repository, auth, accessScope),
+          ]),
       "End your final response with exactly one machine-readable result line:",
       "READY_FOR_AGENT_RESULT: CLANKER_MERGE",
       "or, only when a human must merge:",
