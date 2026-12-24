@@ -81,6 +81,8 @@ const openFixture = async () => {
     git(checkout, workerHome, "add", ".")
     git(checkout, workerHome, "commit", "-qm", "base")
   }
+  git(host, workerHome, "config", "user.name", "Operator")
+  git(host, workerHome, "config", "user.email", "operator@example.com")
   await writeFile(
     join(repo, ".git/hooks/pre-commit"),
     "#!/bin/sh\ngrep -qx right answer || { echo broken-answer >&2; exit 7; }\n",
@@ -352,6 +354,9 @@ test("a remote Work Item is implemented, repaired and reviewed on its Machine", 
           git(repo, workerHome, "rev-parse", "HEAD").trim(),
         )
         context = { ...context, ...created }
+        expect(git(repo, workerHome, "config", "--local", "user.email")).toBe(
+          "operator@example.com\n",
+        )
 
         script.push(
           shell("pwd; echo wrong > answer"),

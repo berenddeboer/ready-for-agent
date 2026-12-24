@@ -379,9 +379,11 @@ const generatePublicationCopy = (
     const timeout =
       context.maxDuration ?? DEFAULT_LIFECYCLE_MAX_DURATIONS.commit
 
-    const attachmentDirectory = workItemAttachmentDirectory({
-      workItemId: context.workItemId,
-    })
+    // Images are uploaded from the Harness host, which a remote agent cannot
+    // write to.
+    const attachmentDirectory = context.remote
+      ? null
+      : workItemAttachmentDirectory({ workItemId: context.workItemId })
     const first = yield* agentBackend
       .continueTurn({
         sessionId,
@@ -481,6 +483,8 @@ const generatePublicationCopy = (
       } as const
     }
 
+    if (attachmentDirectory === null)
+      return { copy, source: PUBLICATION_COPY_SOURCE.agent } as const
     const rewritten = yield* rewritePublicationCopyAttachments({
       copy,
       workItemId: context.workItemId,

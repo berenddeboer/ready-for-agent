@@ -69,6 +69,7 @@ import {
 import {
   type PublicationCopy,
   buildCreatePrFallbackPromptWithCopy,
+  buildRemotePushRepairPrompt,
   normalizePublicationCopy,
   publicationCopyFromCommitMessage,
 } from "./publication-copy.js"
@@ -864,6 +865,35 @@ const recheckOpenPr = (
     return pullRequestNumber
   })
 
+// Matched to Git's own lines, so that output of a pre-push hook does not count.
+const PUSH_REJECTED_BY_GITHUB =
+  /^fatal: (?:Authentication failed|could not read (?:Username|Password)|unable to access .*returned error: 40[134])|^remote: (?:Repository not found|Permission to \S+ denied)|\[remote rejected\].*refusing to allow/im
+
+/** Stop when the failure is not in the remote checkout, where the agent works. */
+const rejectUnrepairableRemotely = (
+  context: LifecycleStepContext,
+  failure: {
+    readonly during: "push" | "create"
+    readonly diagnostics: string
+  } | null,
+) => {
+  if (
+    failure?.during === "push" &&
+    !PUSH_REJECTED_BY_GITHUB.test(failure.diagnostics)
+  )
+    return Effect.void
+  return Effect.fail(
+    new CreatePrPostconditionError({
+      repositoryId: context.repositoryId,
+      message:
+        failure?.during === "push"
+          ? "GitHub rejected the push from the MicroVM. Check the repository token's expiry and its Contents and Workflows access. The commit is still in the remote checkout."
+          : `Could not open the pull request from the Harness host. ${failure?.diagnostics ?? "GitHub did not report one for the pushed branch."}`,
+      diagnostics: failure?.diagnostics,
+    }),
+  )
+}
+
 /**
  * Production Create PR Lifecycle Step.
  * Looks up an existing open PR/MR for the exact Work Item branch (reconciling
@@ -894,10 +924,40 @@ export const createPr = (context: LifecycleStepContext) =>
     // Native create claims a number on success; the independent re-check
     // trusts that claim only when its own lookup cannot yet see the PR.
     let claimedPullRequestNumber: number | null = null
+    let nativeFailure: {
+      readonly during: "push" | "create"
+      readonly diagnostics: string
+    } | null = null
+
+    const pushAndCreateDraft = Effect.gen(function* () {
+      nativeFailure = null
+      // The MicroVM holds its own Git credential, so a remote push needs none
+      // from this host.
+      const pushTokenName = context.remote
+        ? null
+        : yield* resolveNativePushTokenName(repository)
+      const push = yield* withCapacity(
+        HARNESS_WORK,
+        attemptNativePush(worktreePath, branch, repository, pushTokenName),
+      )
+      if (!push.ok) {
+        nativeFailure = { during: "push", diagnostics: push.diagnostics }
+        return { ok: false, diagnostics: push.diagnostics } as const
+      }
+
+      const created = yield* attemptNativeCreateDraft(repository, branch, copy)
+      if (!created.ok) {
+        nativeFailure = { during: "create", diagnostics: created.diagnostics }
+        return { ok: false, diagnostics: created.diagnostics } as const
+      }
+
+      claimedPullRequestNumber = created.pullRequestNumber
+      return { ok: true } as const
+    })
 
     const outcome = yield* repairFallback<
       number,
-      { readonly auth: AgentTurnForgeAuth; readonly sessionId: string },
+      { readonly auth: AgentTurnForgeAuth | null; readonly sessionId: string },
       CreatePrError | GitHubThrottledError | PlatformError,
       | AzureDevOpsService
       | GitHubService
@@ -920,28 +980,7 @@ export const createPr = (context: LifecycleStepContext) =>
         }
         return existing
       }),
-      attemptNative: Effect.gen(function* () {
-        const pushTokenName = yield* resolveNativePushTokenName(repository)
-        const push = yield* withCapacity(
-          HARNESS_WORK,
-          attemptNativePush(worktreePath, branch, repository, pushTokenName),
-        )
-        if (!push.ok) {
-          return { ok: false, diagnostics: push.diagnostics } as const
-        }
-
-        const created = yield* attemptNativeCreateDraft(
-          repository,
-          branch,
-          copy,
-        )
-        if (!created.ok) {
-          return { ok: false, diagnostics: created.diagnostics } as const
-        }
-
-        claimedPullRequestNumber = created.pullRequestNumber
-        return { ok: true } as const
-      }),
+      attemptNative: pushAndCreateDraft,
       // Soft re-lookup before agent fallback so an indeterminate create does not
       // duplicate, and so lookup transport errors still allow one repair turn.
       // Also the soft-verify for a successful create: an independent lookup,
@@ -964,6 +1003,11 @@ export const createPr = (context: LifecycleStepContext) =>
           ),
         ),
       prepareAgentFallback: Effect.gen(function* () {
+        if (context.remote) {
+          // A remote agent has no GitHub access: it can only repair the push.
+          yield* rejectUnrepairableRemotely(context, nativeFailure)
+          return { auth: null, sessionId: yield* resolveSessionId(context) }
+        }
         const auth = yield* resolveAgentTurnForgeAuth(repository).pipe(
           Effect.mapError((cause) => {
             if (
@@ -993,18 +1037,21 @@ export const createPr = (context: LifecycleStepContext) =>
           yield* agentBackend
             .continueTurn({
               sessionId: prepared.sessionId,
-              prompt: buildCreatePrFallbackPromptWithCopy({
-                issueNumber: context.issueNumber ?? 0,
-                branch,
-                title: copy.title,
-                body: copy.body,
-                credentialGuidance: agentTurnForgeCredentialGuidance(
-                  repository,
-                  prepared.auth,
-                  presentation.nativeCreateAccessScope,
-                ),
-                diagnostics,
-              }),
+              prompt:
+                prepared.auth === null
+                  ? buildRemotePushRepairPrompt({ branch, diagnostics })
+                  : buildCreatePrFallbackPromptWithCopy({
+                      issueNumber: context.issueNumber ?? 0,
+                      branch,
+                      title: copy.title,
+                      body: copy.body,
+                      credentialGuidance: agentTurnForgeCredentialGuidance(
+                        repository,
+                        prepared.auth,
+                        presentation.nativeCreateAccessScope,
+                      ),
+                      diagnostics,
+                    }),
               cwd: worktreePath,
               model: context.model,
               thinkingLevel: context.thinkingLevel,
@@ -1025,6 +1072,23 @@ export const createPr = (context: LifecycleStepContext) =>
       // After fallback, soft-lookup first so a successful create with a flaky
       // required lookup still succeeds; then require the open PR identity.
       checkAfterFallback: Effect.gen(function* () {
+        if (context.remote) {
+          // The agent only repaired the push. Create a pull request once
+          // GitHub confirms there is none yet.
+          const existing = yield* findExistingOpenPr(
+            context,
+            repository,
+            branch,
+          )
+          if (existing === null) yield* pushAndCreateDraft
+          return yield* recheckOpenPr(
+            context,
+            repository,
+            branch,
+            copy,
+            existing ?? claimedPullRequestNumber,
+          )
+        }
         const afterFallback = yield* softFindExistingOpenPr(
           context,
           repository,
@@ -1055,7 +1119,7 @@ export const createPr = (context: LifecycleStepContext) =>
         return null
       }),
       buildDiagnosticsAfterFallback: (diagnosticsAfterNative) =>
-        Effect.succeed(diagnosticsAfterNative),
+        Effect.sync(() => nativeFailure?.diagnostics ?? diagnosticsAfterNative),
       onPersistentFailure: (diagnostics) =>
         new CreatePrPostconditionError({
           repositoryId: context.repositoryId,

@@ -32,7 +32,7 @@ import { commit } from "./commit.js"
 import { createPr } from "./create-pr.js"
 import { createWorktree } from "./create-worktree.js"
 import { decidePrMerge } from "./decide-pr-merge.js"
-import { LifecycleStepFailedError } from "./errors.js"
+import type { LifecycleStepFailedError } from "./errors.js"
 import { implement } from "./implement.js"
 import {
   implementFingerprint,
@@ -216,23 +216,6 @@ export const LifecycleStepsLive = Layer.effect(
       )
     }
 
-    /**
-     * Fail closed: the step below works in a host checkout, so a remote Work
-     * Item must stop here until the step can run in its MicroVM.
-     */
-    const localOnly = <A, E>(
-      context: LifecycleStepContext,
-      effect: Effect.Effect<A, E, StepServices>,
-    ) =>
-      context.remote
-        ? Effect.fail(
-            new LifecycleStepFailedError({
-              message:
-                "This Lifecycle Step cannot run on a MicroVM yet. The work is still in the remote checkout, and nothing ran on the Harness machine.",
-            }),
-          )
-        : withServices(effect)
-
     return LifecycleSteps.of({
       requireRemoteCheckout: (repositoryId) =>
         withServices(requireRemoteCheckout(repositoryId)),
@@ -261,18 +244,26 @@ export const LifecycleStepsLive = Layer.effect(
       assessChanges: (context) => inCheckout(context, assessChanges(context)),
       preCommit: (context) => inCheckout(context, preCommit(context)),
       review: (context) => inCheckout(context, review(context)),
-      commit: (context) => localOnly(context, commit(context)),
-      createPr: (context) => localOnly(context, createPr(context)),
+      commit: (context) => inCheckout(context, commit(context)),
+      createPr: (context) => inCheckout(context, createPr(context)),
+      // These manage the pull request through the Forge API on this host, so
+      // they also work after the MicroVM is lost.
       watchPrStatusChecks: (context) =>
-        localOnly(context, watchPrStatusChecks(context)),
+        withServices(watchPrStatusChecks(context)),
       resolvePrMergeConflict: (context) =>
-        localOnly(context, resolvePrMergeConflict(context)),
+        context.remote
+          ? Effect.succeed({
+              _tag: "needs_human" as const,
+              reason:
+                "The pull request has a merge conflict, which cannot be resolved on a MicroVM yet. Resolve it on the pull request branch; the Harness then continues.",
+            })
+          : withServices(resolvePrMergeConflict(context)),
       investigatePrStatusChecks: (context) =>
-        localOnly(context, investigatePrStatusChecks(context)),
+        withServices(investigatePrStatusChecks(context)),
       markPrReadyForReview: (context) =>
-        localOnly(context, markPrReadyForReview(context)),
-      decidePrMerge: (context) => localOnly(context, decidePrMerge(context)),
-      mergePr: (context) => localOnly(context, mergePr(context)),
+        withServices(markPrReadyForReview(context)),
+      decidePrMerge: (context) => withServices(decidePrMerge(context)),
+      mergePr: (context) => withServices(mergePr(context)),
       // Works on the tracker alone; local cleanup then ends the MicroVM.
       closeIssue: (context) => withServices(closeIssue(context)),
       localCleanup: (context) =>

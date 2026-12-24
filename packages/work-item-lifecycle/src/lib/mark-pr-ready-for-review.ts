@@ -258,14 +258,23 @@ export const markPrReadyForReview = (context: LifecycleStepContext) =>
           ),
         ),
       prepareAgentFallback: resolveSessionId(context),
+      // A remote agent has no GitHub access, so it cannot mark the PR ready.
       askAgentToFinish: (diagnostics, sessionId) =>
-        askAgentToRepairMarkReady(
-          context,
-          worktreePath,
-          sessionId,
-          branch,
-          diagnostics,
-        ),
+        context.remote
+          ? Effect.fail(
+              new MarkPrReadyForReviewPostconditionError({
+                repositoryId: context.repositoryId,
+                message: `Could not mark the pull request for ${repository.projectPath}:${branch} ready for review from the Harness host. ${diagnostics}`,
+                diagnostics,
+              }),
+            )
+          : askAgentToRepairMarkReady(
+              context,
+              worktreePath,
+              sessionId,
+              branch,
+              diagnostics,
+            ),
       checkAfterFallback: checkReadyForReview(context, repository, branch),
       buildDiagnosticsAfterFallback: (diagnosticsAfterNative) =>
         Effect.succeed(diagnosticsAfterNative),

@@ -277,6 +277,30 @@ const listUnhandledChecks = (workItemId: string) =>
     return observed.filter((row) => row.handled_at === null)
   })
 
+/**
+ * Whether every unhandled red check was already handed to a person. An
+ * investigation handles all checks observed before it, and only Retry after a
+ * Needs Human handoff reopens them.
+ */
+const redChecksReturnedByRetry = (workItemId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const unseen = yield* sql.unsafe(
+      `SELECT id FROM pr_status_check
+       WHERE work_item_id = ? AND outcome = 'red' AND handled_at IS NULL
+         AND NOT EXISTS (
+           SELECT 1 FROM step_run
+           WHERE step_run.work_item_id = pr_status_check.work_item_id
+             AND step_run.step = 'investigate_pr_status_checks'
+             AND step_run.status = 'succeeded'
+             AND step_run.finished_at > pr_status_check.observed_at
+         )
+       LIMIT 1`,
+      [workItemId],
+    )
+    return unseen.length === 0
+  })
+
 const retireUnhandledRedChecks = (workItemId: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
@@ -1081,6 +1105,27 @@ export const investigatePrStatusChecks = (context: LifecycleStepContext) =>
         }
         // Positive or ambiguous evidence falls through to the Agent Turn path.
       }
+    }
+    if (context.remote) {
+      if (
+        redChecks.length > 0 &&
+        (yield* redChecksReturnedByRetry(context.workItemId))
+      ) {
+        // Watch decides from the current state of the pull request. Green
+        // checks stay unhandled, so their review feedback is still read.
+        return {
+          _tag: "processed",
+          handledCheckIds: redChecks.map((check) => check.id),
+        } satisfies PrStatusCheckInvestigationResult
+      }
+      return {
+        _tag: "needs_human",
+        reason:
+          redChecks.length > 0
+            ? `Failed checks (${redChecks.map(({ name }) => name).join(", ")}) cannot be handled on a MicroVM yet. Fix them on the pull request, then click Retry checks.`
+            : "An automated review may have run on this pull request. Its result cannot be assessed on a MicroVM yet, even when it found nothing. Read it, address any feedback and merge the pull request yourself; the Harness then completes this Work Item. Retry checks only looks for a review again.",
+        handledCheckIds: unhandled.map((check) => check.id),
+      } satisfies PrStatusCheckInvestigationResult
     }
     const auth = yield* resolveAgentTurnForgeAuth(repository).pipe(
       Effect.mapError((cause) => {

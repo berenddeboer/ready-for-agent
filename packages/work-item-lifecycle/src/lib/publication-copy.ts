@@ -513,7 +513,8 @@ export const publicationCopyFromCommitMessage = (
 
 export const buildPublicationCopyPrompt = (input: {
   readonly issueNumber: number
-  readonly attachmentDirectory: string
+  /** Null when images in the Session's checkout cannot be published. */
+  readonly attachmentDirectory: string | null
   readonly issueSource?: IssueSource
   readonly ciRepair?: boolean
 }): string =>
@@ -521,8 +522,12 @@ export const buildPublicationCopyPrompt = (input: {
     "Author shared publication copy for this Work Item's git commit and draft pull request.",
     "Use the completed implementation, Review remediation, and verification already present in this Session.",
     "Write copy only. Do not edit files, stage, commit, push, open or edit pull requests, or run mutating git commands.",
-    `Work Item attachment directory: ${input.attachmentDirectory}`,
-    "You may embed markdown images that point at files in that directory. Do not invent other local paths.",
+    ...(input.attachmentDirectory === null
+      ? ["Do not embed images or link to local paths."]
+      : [
+          `Work Item attachment directory: ${input.attachmentDirectory}`,
+          "You may embed markdown images that point at files in that directory. Do not invent other local paths.",
+        ]),
     "Produce:",
     "- title: a concise title describing the actual net change; follow this repository's conventions (for example Conventional Commits when the repo uses them).",
     "- body: useful reviewer-facing Markdown explaining why the change was needed, what changed, and meaningful verification or limitations.",
@@ -540,15 +545,20 @@ export const buildPublicationCopyPrompt = (input: {
 
 export const buildPublicationCopyFormatCorrectionPrompt = (input: {
   readonly issueNumber: number
-  readonly attachmentDirectory: string
+  /** Null when images in the Session's checkout cannot be published. */
+  readonly attachmentDirectory: string | null
   readonly issueSource?: IssueSource
   readonly ciRepair?: boolean
 }): string =>
   [
     "Your previous response did not report a unique final READY_FOR_AGENT_RESULT: PUBLICATION_COPY with valid JSON title and body.",
     "Reply with copy only — do not edit files, stage, commit, push, or create a pull request.",
-    `Work Item attachment directory: ${input.attachmentDirectory}`,
-    "You may embed markdown images that point at files in that directory.",
+    ...(input.attachmentDirectory === null
+      ? ["Do not embed images or link to local paths."]
+      : [
+          `Work Item attachment directory: ${input.attachmentDirectory}`,
+          "You may embed markdown images that point at files in that directory.",
+        ]),
     `End with exactly one final line of the form: READY_FOR_AGENT_RESULT: PUBLICATION_COPY {"title":"...","body":"..."}`,
     input.ciRepair
       ? "Include a substantive title and body for the CI repair. Do not include an Issue closing reference (no Closes #, no Fixes #) and do not write a Linear issue key."
@@ -578,6 +588,22 @@ export const buildCreatePrFallbackPromptWithCopy = (input: {
     `If a suitable open PR whose head is exactly ${input.branch} already exists, succeed without creating a duplicate; if it is still a draft, update its title and body to match the copy above.`,
     "Do not merge the pull request.",
     input.credentialGuidance,
+    "",
+    "Bounded native failure diagnostics:",
+    promptUserContentSection("diagnostics", input.diagnostics),
+  ].join("\n")
+
+/** The Harness opens the pull request itself, so the agent only fixes the push. */
+export const buildRemotePushRepairPrompt = (input: {
+  readonly branch: string
+  readonly diagnostics: string
+}): string =>
+  [
+    "The harness attempted to push the committed work in this checkout and failed.",
+    `The current Work Item branch is ${input.branch}. Keep this branch checked out. Do not create or switch to another branch.`,
+    "Repair the problem in this checkout, for example a failing pre-push hook, and commit the repair. Do not bypass hooks.",
+    "Exclude harness-owned diagnostic artifacts such as `.ready-for-agent/`.",
+    "Do not push or open a pull request. The harness does both after this turn; GitHub credentials are unavailable here.",
     "",
     "Bounded native failure diagnostics:",
     promptUserContentSection("diagnostics", input.diagnostics),
