@@ -223,10 +223,12 @@ const attempts = Effect.gen(function* () {
 const intervals = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
   const rows = yield* sql.unsafe<{
+    id: string
     state: string
     started_at: number
     ended_at: number | null
   }>("SELECT * FROM remote_checkout_interval ORDER BY started_at, rowid")
+  for (const { id } of rows) expect(id).toMatch(/^rci-[0-9A-HJKMNP-TV-Z]{26}$/)
   const at = (value: number | null) =>
     value === null ? null : (value - launchedAt) / minute
   return rows.map((row) => [row.state, at(row.started_at), at(row.ended_at)])

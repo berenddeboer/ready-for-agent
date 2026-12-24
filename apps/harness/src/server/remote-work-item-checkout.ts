@@ -1,5 +1,6 @@
 import { Clock, Effect, Layer, Schedule, Schema, Semaphore } from "effect"
 import { SqlClient } from "effect/sql"
+import { ulid } from "ulidx"
 import {
   DbService,
   RemoteExecution,
@@ -226,7 +227,7 @@ export const remoteWorkItemCheckoutLayer = (options: {
             yield* sql.unsafe(
               `INSERT INTO remote_checkout_interval (id, attempt_id, state, started_at)
                SELECT ?, id, ?, ? FROM remote_checkout_attempt WHERE id = ?`,
-              [`rci-${crypto.randomUUID()}`, state, at, attempt.id],
+              [`rci-${ulid()}`, state, at, attempt.id],
             )
         })
 
