@@ -198,6 +198,8 @@ const request = (
 
 const requireConnected = (server: RemoteCheckoutServer, machine: string) =>
   request(server, "GET", "/api/experimental/machine").pipe(
+    // One unanswered poll says nothing about the Machine.
+    Effect.retry({ schedule: Schedule.spaced("1 second"), times: 2 }),
     Effect.flatMap(({ data }) =>
       Array.isArray(data) &&
       data.some(

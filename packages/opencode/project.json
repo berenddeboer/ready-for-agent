@@ -21,6 +21,12 @@
         "cwd": "{projectRoot}",
         "command": "bun --conditions=@ready-for-agent/source ../../scripts/run-opencode-cli-contract.ts"
       },
+      "dependsOn": [
+        {
+          "projects": ["db", "github-service"],
+          "target": "generate"
+        }
+      ],
       "inputs": [
         "default",
         "{workspaceRoot}/mise.toml",
