@@ -488,6 +488,8 @@ export const createApplication = async (
       "microvm-attempts",
     ),
     cwd: toolCwd,
+    // The preflight may run next to a Harness that is using its MicroVMs.
+    reconcile: options.startWorker !== false,
   }).pipe(Layer.provide(databaseLayer), Layer.provide(keymaxxerLayer))
   const lifecycleLayer = makeWorkItemLifecycleLive({
     inspectCwd: toolCwd,

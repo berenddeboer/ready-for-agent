@@ -9,6 +9,7 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { BunServices } from "@effect/platform-bun"
 import { Effect, Layer, Schema } from "effect"
+import { SqlClient } from "effect/sql"
 import { AgentBackend } from "@ready-for-agent/agent-backend"
 import { DatabaseTest } from "@ready-for-agent/db/test"
 import { DbService, DbServiceLive } from "@ready-for-agent/db-service"
@@ -29,7 +30,9 @@ import {
   stubGitLabServiceLayer,
   stubLinearServiceLayer,
 } from "@ready-for-agent/work-item-lifecycle"
+import { reconnectRemoteCheckout } from "../src/server/remote-checkout.js"
 import { remoteWorkItemCheckoutLayer } from "../src/server/remote-work-item-checkout.js"
+import { makeMicrovmAws } from "./microvm-aws.fixture.js"
 import { expect, test } from "bun:test"
 
 // The contract runner has already checked that this is a supported version.
@@ -197,42 +200,66 @@ const openFixture = async () => {
     }),
   })
   const invite: { data: { join: string } } = await invited.json()
-  const worker = Bun.spawn(
-    [
-      process.execPath,
-      "--conditions=@ready-for-agent/source",
-      fileURLToPath(
-        import.meta.resolve("@ready-for-agent/opencode/machine-worker"),
-      ),
-    ],
-    {
-      cwd: workerHome,
-      env: { HOME: workerHome, PATH: process.env.PATH ?? "" },
-      stdin: new Blob([invite.data.join]),
-      stderr: "inherit",
-    },
-  )
-  for (let attempt = 0; ; attempt++) {
-    const listed = await (await fetch(machines, { headers })).text()
-    if (listed.includes('"online"')) break
-    if (attempt === 200) throw new Error(listed)
-    await Bun.sleep(50)
+  const startWorker = async (invitation: string) => {
+    const started = Bun.spawn(
+      [
+        process.execPath,
+        "--conditions=@ready-for-agent/source",
+        fileURLToPath(
+          import.meta.resolve("@ready-for-agent/opencode/machine-worker"),
+        ),
+      ],
+      {
+        cwd: workerHome,
+        env: { HOME: workerHome, PATH: process.env.PATH ?? "" },
+        stdin: new Blob([invitation]),
+        stderr: "inherit",
+      },
+    )
+    for (let attempt = 0; ; attempt++) {
+      const listed = await (await fetch(machines, { headers })).text()
+      if (listed.includes('"online"')) break
+      if (attempt === 200) throw new Error(listed)
+      await Bun.sleep(50)
+    }
+    return started
   }
+  let worker = await startWorker(invite.data.join)
+  const connection = () => ({
+    isAlive: async () => worker.exitCode === null && worker.signalCode === null,
+    close: () => worker.kill(),
+  })
+  const aws = await makeMicrovmAws(root, new Date())
 
   const layer = LifecycleStepsLive.pipe(
     Layer.provide(
       remoteWorkItemCheckoutLayer({
         checkouts: {
           launch: async (input) => {
-            const attempt = { id: machine, settings: input.settings }
+            const attempt = {
+              id: machine,
+              settings: input.settings,
+              vmId: "mvm-contract",
+              state: "RUNNING",
+            }
             await input.saveAttempt?.(attempt)
             return {
               ...attempt,
               directory: `${machine}:~/repo`,
+              connection: connection(),
               dispose: async () => undefined,
             }
           },
         },
+        awsBinary: aws.binary,
+        reconnect: (microvm) =>
+          reconnectRemoteCheckout({
+            ...microvm,
+            connectCheckout: async () => {
+              worker = await startWorker("")
+              return connection()
+            },
+          }),
         openCodeServer: owned,
         keymaxxerEnabled: true,
         attemptsDirectory: join(root, "attempts"),
@@ -272,7 +299,11 @@ const openFixture = async () => {
     requests,
     vaultCalls,
     owned,
-    worker,
+    aws,
+    stopWorker: async () => {
+      worker.kill()
+      await worker.exited
+    },
     layer,
     dispose: async () => {
       worker.kill()
@@ -349,6 +380,13 @@ test("a remote Work Item is implemented, repaired and reviewed on its Machine", 
           publicationBody: null,
           sessionId: null,
         }
+        const sql = yield* SqlClient.SqlClient
+        yield* sql.unsafe(
+          `INSERT INTO work_item (id, repository_id, issue_number, issue_tracker,
+             issue_native_id, state, state_ready_at, remote, created_at, updated_at)
+           VALUES (?, ?, 1, 'github', '1', 'create_worktree', 0, 1, 0, 0)`,
+          [context.workItemId, repository.id],
+        )
         const created = yield* steps.createWorktree(context)
         expect(created.startingCommitOid).toBe(
           git(repo, workerHome, "rev-parse", "HEAD").trim(),
@@ -513,13 +551,31 @@ test("a remote Work Item is implemented, repaired and reviewed on its Machine", 
             Effect.promise(async () => {
               while (!(await Bun.file(join(repo, "started")).exists()))
                 await Bun.sleep(50)
-              fixture.worker.kill()
-              await fixture.worker.exited
+              await fixture.stopWorker()
             }),
           ],
           { concurrency: 2 },
         ).pipe(Effect.timeout("20 seconds"))
         expect(lost[0].message).toContain("is not connected")
+        // The next step reconnects, also after a suspension, and continues
+        // the same Session with the unpushed files.
+        yield* Effect.promise(() => fixture.aws.become("SUSPENDED"))
+        script.length = 0
+        script.push(shell("cat note > continued"), "Continued.")
+        expect(yield* steps.implement(context)).toBe(implemented)
+        expect(script).toEqual([])
+        expect(
+          yield* Effect.promise(() =>
+            readFile(join(repo, "continued"), "utf8"),
+          ),
+        ).toBe("reviewed\n")
+        expect(yield* Effect.promise(fixture.aws.state)).toBe("RUNNING")
+
+        // Without a way back, every step fails and nothing falls back.
+        yield* Effect.promise(async () => {
+          await fixture.stopWorker()
+          await fixture.aws.offline(true)
+        })
         for (const step of [
           steps.implement(context).pipe(Effect.flip),
           steps.assessChanges(context).pipe(Effect.flip),
@@ -530,6 +586,7 @@ test("a remote Work Item is implemented, repaired and reviewed on its Machine", 
         expect(
           yield* steps.implementFingerprint!(created.worktreePath),
         ).toBeNull()
+        yield* Effect.promise(() => fixture.aws.offline(false))
       }).pipe(Effect.provide(fixture.layer)),
     )
     expect(await readFile(join(repo, "answer"), "utf8")).toBe("right\n")

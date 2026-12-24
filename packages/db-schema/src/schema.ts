@@ -613,6 +613,33 @@ export const remoteCheckoutAttempt = snakeCase.table(
 )
 
 /**
+ * One period a MicroVM was observed running or suspended. Periods of an
+ * attempt follow each other; the last one is open until the next observation.
+ * See xplain: type remote checkout interval "rci"
+ */
+export const remoteCheckoutInterval = snakeCase.table(
+  "remote_checkout_interval",
+  {
+    id: text()
+      .primaryKey()
+      .$defaultFn(() => `rci-${ulid()}`),
+    attemptId: text()
+      .notNull()
+      .references(() => remoteCheckoutAttempt.id, { onDelete: "cascade" }),
+    state: text().$type<"running" | "suspended">().notNull(),
+    startedAt: integer({ mode: "number" }).notNull(),
+    /** Null while the MicroVM is still in this state. */
+    endedAt: integer({ mode: "number" }),
+  },
+  (t) => [
+    index("remote_checkout_interval_attempt_id_idx").on(t.attemptId),
+    uniqueIndex("remote_checkout_interval_one_open_uidx")
+      .on(t.attemptId)
+      .where(sql`${t.endedAt} IS NULL`),
+  ],
+)
+
+/**
  * Model actually selected for one agent execution of a Step Run.
  * Absent for legacy runs and for steps that did not use that role.
  * See xplain: type step run agent model "sram"

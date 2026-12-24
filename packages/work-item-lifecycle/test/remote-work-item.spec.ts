@@ -123,6 +123,7 @@ const makeLayer = (script: Script) => {
                   }),
                 )
           }),
+        hold: (_directory, effect) => effect,
         // Connected for the launch, then lost.
         run: ({ command }) =>
           command.endsWith("git rev-parse HEAD")

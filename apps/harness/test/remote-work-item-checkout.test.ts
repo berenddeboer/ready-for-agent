@@ -1,8 +1,19 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { Effect, Fiber, Layer, Schema } from "effect"
+import {
+  Clock,
+  Context,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Schema,
+  Scope,
+} from "effect"
 import { SqlClient } from "effect/sql"
+import { TestClock } from "effect/testing"
 import { DatabaseLive, runConfiguredMigrations } from "@ready-for-agent/db"
 import { DatabaseTest } from "@ready-for-agent/db/test"
 import { DbService, DbServiceLive } from "@ready-for-agent/db-service"
@@ -13,11 +24,13 @@ import {
 import { RemoteCheckout } from "@ready-for-agent/work-item-lifecycle"
 import { createApplication } from "../src/server/application.server.js"
 import { environmentConfigLayer } from "../src/server/application-config.js"
-import type {
-  RemoteAttempt,
-  makeRemoteCheckoutScope,
+import {
+  type RemoteAttempt,
+  type makeRemoteCheckoutScope,
+  reconnectRemoteCheckout,
 } from "../src/server/remote-checkout.js"
 import { remoteWorkItemCheckoutLayer } from "../src/server/remote-work-item-checkout.js"
+import { makeMicrovmAws } from "./microvm-aws.fixture.js"
 import { expect, test } from "bun:test"
 
 type Launch = ReturnType<typeof makeRemoteCheckoutScope>["launch"]
@@ -32,51 +45,85 @@ const settings = {
 const workItemId = "wi-remote"
 const bootstrap = '[tasks.bootstrap]\nrun = "true"\n'
 
+const launchedAt = Date.parse("2026-12-24T00:00:00Z")
+const minute = 60_000
+const directory = "rfa-1:~/repo"
+const input = { workItemId, branch: "rfa/acme-widgets/1/x" }
+
 /** Report a running MicroVM the way the real launch does. */
 const running = async (
-  input: Parameters<Launch>[0],
+  launch: Parameters<Launch>[0],
   id: string,
 ): Promise<RemoteAttempt> => {
-  const attempt = { id, settings: input.settings }
-  await input.saveAttempt?.(attempt)
+  const attempt = { id, settings: launch.settings }
+  await launch.saveAttempt?.(attempt)
   const observed = {
     ...attempt,
     vmId: `mvm-${id}`,
     state: "RUNNING",
-    startedAt: "2026-12-23T00:00:00.000Z",
+    startedAt: "2026-12-24T00:00:00.000Z",
   }
-  await input.saveAttempt?.(observed)
+  await launch.saveAttempt?.(observed)
   return observed
 }
 
+/** The host's end of the Machine connections made so far. */
+const makeConnections = () => {
+  const opened: { alive: boolean }[] = []
+  return {
+    opened,
+    open: () => {
+      const state = { alive: true }
+      opened.push(state)
+      return {
+        isAlive: async () => state.alive,
+        close: () => {
+          state.alive = false
+        },
+      }
+    },
+  }
+}
+
+type Fixture = {
+  aws: Awaited<ReturnType<typeof makeMicrovmAws>>
+  connections: ReturnType<typeof makeConnections>
+  remote: typeof RemoteCheckout.Service
+  repository: Parameters<(typeof RemoteCheckout.Service)["requireReady"]>[0]
+  /** Stop the Harness the ordinary way. */
+  stop: Effect.Effect<void>
+  /** Start another Harness on the same database. */
+  start: Effect.Effect<typeof RemoteCheckout.Service, unknown>
+  /** Start another and stop it at once. A preflight does not reconcile. */
+  startAndStop: (reconcile: boolean) => Effect.Effect<void, unknown>
+}
+
 const scenario = async (
-  launch: Launch,
-  body: (fixture: {
-    calls: () => Promise<string>
-    remote: typeof RemoteCheckout.Service
-    repository: Parameters<(typeof RemoteCheckout.Service)["requireReady"]>[0]
-    /** The same database after a Harness restart: no live connections. */
-    restarted: typeof RemoteCheckout.Service
-  }) => Effect.Effect<void, unknown, SqlClient.SqlClient | DbService>,
-  options: { secret?: string | null } = {},
+  body: (
+    fixture: Fixture,
+  ) => Effect.Effect<void, unknown, SqlClient.SqlClient | DbService>,
+  options: { secret?: string | null; launch?: Launch } = {},
 ) => {
   const root = await mkdtemp(join(tmpdir(), "rfa-remote-layer-"))
-  const awsBinary = join(root, "aws")
-  await writeFile(
-    awsBinary,
-    `#!/bin/sh
-echo "$*" >> '${join(root, "calls")}'
-case "$2" in
-  get-microvm) echo '{"state":"TERMINATED","terminatedAt":"2026-12-23T01:00:00Z"}' ;;
-  *) echo '{}' ;;
-esac
-`,
-    { mode: 0o700 },
-  )
+  const aws = await makeMicrovmAws(root)
+  const connections = makeConnections()
   const secret = options.secret === undefined ? "REPO_TOKEN" : options.secret
-  const layer = () =>
+  const layer = (reconcile = true) =>
     remoteWorkItemCheckoutLayer({
-      checkouts: { launch },
+      reconcile,
+      checkouts: {
+        launch:
+          options.launch ??
+          (async (launch) => {
+            await running(launch, "rfa-1")
+            return {
+              id: "mvm-rfa-1",
+              directory,
+              connection: connections.open(),
+              dispose: () => Promise.reject(new Error("unexpected disposal")),
+            }
+          }),
+      },
       openCodeServer: {
         baseUrl: "http://127.0.0.1:1",
         headers: {},
@@ -85,7 +132,12 @@ esac
       keymaxxerEnabled: true,
       attemptsDirectory: join(root, "attempts"),
       cwd: root,
-      awsBinary,
+      awsBinary: aws.binary,
+      reconnect: (microvm) =>
+        reconnectRemoteCheckout({
+          ...microvm,
+          connectCheckout: async () => connections.open(),
+        }),
     }).pipe(
       Layer.provide(
         Layer.mock(KeymaxxerService, {
@@ -98,12 +150,10 @@ esac
         }),
       ),
     )
-  const connect = Effect.gen(function* () {
-    return yield* RemoteCheckout
-  }).pipe(Effect.provide(Layer.fresh(layer())))
   try {
     await Effect.runPromise(
       Effect.gen(function* () {
+        yield* TestClock.setTime(launchedAt)
         const db = yield* DbService
         const sql = yield* SqlClient.SqlClient
         yield* db.updateConfig({
@@ -123,17 +173,37 @@ esac
            VALUES (?, ?, 1, 'github', '1', 'create_worktree', 0, 1, 0, 0)`,
           [workItemId, repository.id],
         )
+        const context = yield* Effect.context<DbService | SqlClient.SqlClient>()
+        const start = (scope: Scope.Scope, reconcile?: boolean) =>
+          Layer.buildWithScope(layer(reconcile), scope).pipe(
+            Effect.map((built) => Context.get(built, RemoteCheckout)),
+            Effect.provide(context),
+          )
+        const harness = yield* Scope.make()
         yield* body({
-          calls: () =>
-            Bun.file(join(root, "calls"))
-              .text()
-              .catch(() => ""),
-          remote: yield* connect,
+          aws,
+          connections,
+          remote: yield* start(harness),
           repository,
-          restarted: yield* connect,
+          stop: Scope.close(harness, Exit.void),
+          start: start(yield* Effect.scope),
+          startAndStop: (reconcile) =>
+            Effect.gen(function* () {
+              const scope = yield* Scope.make()
+              yield* start(scope, reconcile)
+              yield* Scope.close(scope, Exit.void)
+            }),
         })
+        expect(yield* Effect.promise(aws.conflicts)).toBe("")
+        yield* Scope.close(harness, Exit.void)
       }).pipe(
-        Effect.provide(DbServiceLive.pipe(Layer.provideMerge(DatabaseTest))),
+        Effect.scoped,
+        Effect.provide(
+          DbServiceLive.pipe(
+            Layer.provideMerge(DatabaseTest),
+            Layer.provideMerge(TestClock.layer()),
+          ),
+        ),
       ),
     )
   } finally {
@@ -149,112 +219,316 @@ const attempts = Effect.gen(function* () {
   )
 })
 
-const unusedLaunch: Launch = () => Promise.reject(new Error("unexpected"))
+/** The observed intervals, in minutes since the launch. */
+const intervals = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient
+  const rows = yield* sql.unsafe<{
+    id: string
+    state: string
+    started_at: number
+    ended_at: number | null
+  }>("SELECT * FROM remote_checkout_interval ORDER BY started_at, rowid")
+  for (const { id } of rows) expect(id).toMatch(/^rci-[0-9A-HJKMNP-TV-Z]{26}$/)
+  const at = (value: number | null) =>
+    value === null ? null : (value - launchedAt) / minute
+  return rows.map((row) => [row.state, at(row.started_at), at(row.ended_at)])
+})
+
+/** Wait for work outside the controlled clock, such as the AWS CLI. */
+const eventually = <A, E, R>(effect: Effect.Effect<A, E, R>, expected: A) =>
+  Effect.gen(function* () {
+    for (let tries = 0; tries < 500; tries++) {
+      if (Bun.deepEquals(yield* effect, expected)) return
+      yield* Effect.promise(() => Bun.sleep(10))
+    }
+    expect(yield* effect).toEqual(expected)
+  })
+const state = attempts.pipe(Effect.map((rows) => rows[0]?.state))
+/** Give work that must not happen the time to happen. */
+const quiet = Effect.promise(() => Bun.sleep(150))
 
 test("records a launch against the Work Item and terminates it after a restart", () =>
-  scenario(
-    async (input) => {
-      await running(input, "rfa-1")
-      return { id: "mvm-rfa-1", directory: "rfa-1:~/repo", dispose: unused }
-    },
-    ({ calls, remote, repository, restarted }) =>
-      Effect.gen(function* () {
-        const input = { workItemId, repository, branch: "rfa/acme-widgets/1/x" }
-        expect(yield* remote.launch(input)).toEqual({
-          directory: "rfa-1:~/repo",
-        })
-        const [recorded] = yield* attempts
-        expect(recorded).toMatchObject({
-          id: "rfa-1",
-          work_item_id: workItemId,
-          vm_id: "mvm-rfa-1",
-          state: "RUNNING",
-          started_at: Date.parse("2026-12-23T00:00:00Z"),
-          terminated_at: null,
-        })
-        expect(JSON.parse(String(recorded?.settings))).toEqual(settings)
+  scenario(({ aws, remote, repository, start }) =>
+    Effect.gen(function* () {
+      expect(yield* remote.launch({ ...input, repository })).toEqual({
+        directory,
+      })
+      const [recorded] = yield* attempts
+      expect(recorded).toMatchObject({
+        id: "rfa-1",
+        work_item_id: workItemId,
+        vm_id: "mvm-rfa-1",
+        state: "RUNNING",
+        started_at: launchedAt,
+        terminated_at: null,
+      })
+      expect(JSON.parse(String(recorded?.settings))).toEqual(settings)
 
-        yield* restarted.terminate(workItemId)
-        expect(yield* attempts).toMatchObject([
-          {
-            state: "TERMINATED",
-            started_at: Date.parse("2026-12-23T00:00:00Z"),
-            terminated_at: Date.parse("2026-12-23T01:00:00Z"),
-          },
-        ])
-        const once = yield* Effect.promise(calls)
-        expect(once.match(/ terminate-microvm /g)).toHaveLength(1)
-        expect(once).toContain("--profile=runtime --region ap-southeast-2")
-        yield* restarted.terminate(workItemId)
-        expect(yield* Effect.promise(calls)).toBe(once)
-      }),
+      const restarted = yield* start
+      yield* restarted.terminate(workItemId)
+      expect(yield* attempts).toMatchObject([
+        {
+          state: "TERMINATED",
+          started_at: launchedAt,
+          terminated_at: launchedAt + 60 * minute,
+        },
+      ])
+      expect(yield* intervals).toEqual([["running", 0, 60]])
+      const once = yield* Effect.promise(aws.calls)
+      expect(once.match(/ terminate-microvm /g)).toHaveLength(1)
+      expect(once).toContain("--profile=runtime --region ap-southeast-2")
+      yield* restarted.terminate(workItemId)
+      expect(yield* Effect.promise(aws.calls)).toBe(once)
+    }),
   ))
 
-const unused = () => Promise.reject(new Error("unexpected disposal"))
-
-test("terminates the recorded MicroVM when its connection cannot be disposed", () =>
-  scenario(
-    async (input) => {
-      await running(input, "rfa-1")
-      return { id: "mvm-rfa-1", directory: "rfa-1:~/repo", dispose: unused }
-    },
-    ({ calls, remote, repository }) =>
-      Effect.gen(function* () {
-        yield* remote.launch({ workItemId, repository, branch: "rfa/a/1/x" })
-        yield* remote.terminate(workItemId)
-        expect(yield* Effect.promise(calls)).toContain("terminate-microvm")
-        expect(yield* attempts).toMatchObject([{ state: "TERMINATED" }])
-      }),
+test("closes the connection of a MicroVM it terminates", () =>
+  scenario(({ aws, connections, remote, repository }) =>
+    Effect.gen(function* () {
+      yield* remote.launch({ ...input, repository })
+      yield* remote.terminate(workItemId)
+      expect(connections.opened).toEqual([{ alive: false }])
+      expect(yield* state).toBe("TERMINATED")
+      yield* TestClock.adjust("5 minutes")
+      yield* quiet
+      expect(yield* Effect.promise(() => aws.count("suspend-microvm"))).toBe(0)
+    }),
   ))
 
-test("does not ask AWS about a MicroVM past its lifetime", () =>
-  scenario(
-    async (input) => {
-      await running(input, "rfa-old")
-      return { id: "mvm-rfa-old", directory: "rfa-old:~/repo", dispose: unused }
-    },
-    ({ calls, remote, repository, restarted }) =>
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient
-        yield* remote.launch({ workItemId, repository, branch: "rfa/a/1/x" })
-        yield* sql.unsafe("UPDATE remote_checkout_attempt SET created_at = 0")
-        yield* restarted.terminate(workItemId)
-        expect(yield* Effect.promise(calls)).toBe("")
-      }),
+test("suspends an unused checkout and resumes it once for the next uses", () =>
+  scenario(({ aws, connections, remote, repository }) =>
+    Effect.gen(function* () {
+      yield* remote.launch({ ...input, repository })
+      yield* TestClock.adjust("59 seconds")
+      yield* remote.hold(directory, remote.hold(directory, Effect.void))
+      yield* TestClock.adjust("59 seconds")
+      yield* quiet
+      expect(yield* Effect.promise(aws.state)).toBe("RUNNING")
+
+      // A long command keeps it running, and its end starts the wait.
+      const command = yield* Deferred.make<void>()
+      const busy = yield* remote
+        .hold(directory, Deferred.await(command))
+        .pipe(Effect.forkChild({ startImmediately: true }))
+      yield* quiet
+      yield* TestClock.adjust("18 minutes")
+      yield* quiet
+      expect(yield* Effect.promise(aws.state)).toBe("RUNNING")
+      yield* Deferred.succeed(command, undefined)
+      yield* Fiber.join(busy)
+      const idleSince = yield* Clock.currentTimeMillis
+      yield* TestClock.adjust("1 minute")
+      yield* eventually(state, "SUSPENDED")
+      expect(connections.opened).toEqual([{ alive: false }])
+
+      yield* TestClock.adjust("20 minutes")
+      yield* Effect.all(
+        [1, 2, 3].map(() => remote.hold(directory, Effect.void)),
+        { concurrency: "unbounded" },
+      )
+      expect(yield* Effect.promise(() => aws.count("resume-microvm"))).toBe(1)
+      expect(connections.opened).toEqual([{ alive: false }, { alive: true }])
+
+      yield* TestClock.adjust("1 minute")
+      yield* eventually(state, "SUSPENDED")
+      const first = (idleSince - launchedAt) / minute + 1
+      expect(yield* intervals).toEqual([
+        ["running", 0, first],
+        ["suspended", first, first + 20],
+        ["running", first + 20, first + 21],
+        ["suspended", first + 21, null],
+      ])
+      expect(yield* Effect.promise(() => aws.count("suspend-microvm"))).toBe(2)
+    }),
+  ))
+
+test("reconnects a lost connection for the next use, not during the current one", () =>
+  scenario(({ aws, connections, remote, repository }) =>
+    Effect.gen(function* () {
+      yield* remote.launch({ ...input, repository })
+      yield* remote.hold(
+        directory,
+        Effect.gen(function* () {
+          const [connection] = connections.opened
+          if (connection) connection.alive = false
+          yield* remote.hold(directory, Effect.void)
+          expect(connections.opened).toHaveLength(1)
+        }),
+      )
+      yield* remote.hold(directory, Effect.void)
+      expect(connections.opened).toEqual([{ alive: false }, { alive: true }])
+      expect(yield* Effect.promise(() => aws.count("resume-microvm"))).toBe(0)
+      expect(yield* intervals).toEqual([["running", 0, null]])
+    }),
+  ))
+
+test("suspends an idle MicroVM once the laptop is online again", () =>
+  scenario(({ aws, remote, repository }) =>
+    Effect.gen(function* () {
+      yield* remote.launch({ ...input, repository })
+      yield* Effect.promise(() => aws.offline(true))
+      yield* TestClock.adjust("1 minute")
+      yield* quiet
+      const failure = yield* remote
+        .hold(directory, Effect.void)
+        .pipe(Effect.flip)
+      expect(failure.message).toContain("is not connected")
+      expect(failure.message).toContain("Retry connects to it again")
+      expect(yield* state).toBe("RUNNING")
+
+      yield* Effect.promise(() => aws.offline(false))
+      yield* TestClock.adjust("1 minute")
+      yield* eventually(state, "SUSPENDED")
+    }),
+  ))
+
+test("suspends ready MicroVMs when the Harness stops, and resumes them after", () =>
+  scenario(({ aws, connections, remote, repository, start, stop }) =>
+    Effect.gen(function* () {
+      yield* remote.launch({ ...input, repository })
+      yield* stop
+      expect(yield* state).toBe("SUSPENDED")
+      expect(connections.opened).toEqual([{ alive: false }])
+      expect(yield* Effect.promise(() => aws.count("terminate-microvm"))).toBe(
+        0,
+      )
+      const restarted = yield* start
+      yield* restarted.hold(directory, Effect.void)
+      expect(yield* state).toBe("RUNNING")
+      expect(connections.opened).toHaveLength(2)
+    }),
+  ))
+
+test("reconciles a MicroVM that an abrupt stop left running", () =>
+  scenario(({ aws, connections, remote, repository, start, stop }) =>
+    Effect.gen(function* () {
+      yield* remote.launch({ ...input, repository })
+      yield* stop
+      yield* Effect.promise(() => aws.become("RUNNING"))
+      // Used first: it is running already, so it only needs a connection.
+      const restarted = yield* start
+      yield* restarted.hold(directory, Effect.void)
+      expect(connections.opened).toHaveLength(2)
+      expect(yield* Effect.promise(() => aws.count("resume-microvm"))).toBe(0)
+      expect(yield* state).toBe("RUNNING")
+      yield* TestClock.adjust("1 minute")
+      yield* eventually(state, "SUSPENDED")
+
+      // Not used: the next start suspends it without anybody asking.
+      yield* Effect.promise(() => aws.become("RUNNING"))
+      yield* start
+      yield* TestClock.adjust("1 minute")
+      yield* eventually(Effect.promise(aws.state), "SUSPENDED")
+      expect(connections.opened).toHaveLength(2)
+      expect(yield* attempts).toHaveLength(1)
+    }),
+  ))
+
+test("suspends a MicroVM left running when the restarted Harness stops at once", () =>
+  scenario(({ aws, remote, repository, startAndStop, stop }) =>
+    Effect.gen(function* () {
+      yield* remote.launch({ ...input, repository })
+      yield* stop
+      yield* Effect.promise(() => aws.become("RUNNING"))
+      yield* startAndStop(false)
+      expect(yield* Effect.promise(aws.state)).toBe("RUNNING")
+
+      yield* startAndStop(true)
+      expect(yield* Effect.promise(aws.state)).toBe("SUSPENDED")
+    }),
+  ))
+
+test("records when a MicroVM ended, not that it is about to", () =>
+  scenario(({ aws, remote, repository }) =>
+    Effect.gen(function* () {
+      yield* remote.launch({ ...input, repository })
+      yield* Effect.promise(() => aws.become("TERMINATING"))
+      yield* TestClock.adjust("1 minute")
+      yield* eventually(state, "TERMINATING")
+      yield* Effect.promise(() => aws.become("TERMINATED"))
+      // Long before its lifetime ends.
+      yield* eventually(state, "TERMINATED")
+    }),
+  ))
+
+test("detects the end of a suspended MicroVM's lifetime without waking it", () =>
+  scenario(({ aws, connections, remote, repository }) =>
+    Effect.gen(function* () {
+      yield* remote.launch({ ...input, repository })
+      yield* TestClock.adjust("1 minute")
+      yield* eventually(state, "SUSPENDED")
+      yield* TestClock.adjust("58 minutes")
+      yield* quiet
+      expect(yield* state).toBe("SUSPENDED")
+      yield* TestClock.adjust("1 minute")
+      yield* eventually(state, "TERMINATED")
+      expect(yield* intervals).toEqual([
+        ["running", 0, 1],
+        ["suspended", 1, 60],
+      ])
+      const calls = yield* Effect.promise(aws.calls)
+      const failure = yield* remote
+        .hold(directory, Effect.void)
+        .pipe(Effect.flip)
+      expect(failure.message).toContain("not pushed are lost")
+      yield* remote.terminate(workItemId)
+      expect(yield* Effect.promise(aws.calls)).toBe(calls)
+      expect(calls).not.toContain("resume-microvm")
+      expect(connections.opened).toHaveLength(1)
+    }),
+  ))
+
+test("reports a MicroVM that ended early in AWS and does not replace it", () =>
+  scenario(({ aws, remote, repository }) =>
+    Effect.gen(function* () {
+      yield* remote.launch({ ...input, repository })
+      yield* TestClock.adjust("1 minute")
+      yield* eventually(state, "SUSPENDED")
+      yield* Effect.promise(() => aws.become("TERMINATED"))
+      const failure = yield* remote
+        .hold(directory, Effect.void)
+        .pipe(Effect.flip)
+      expect(failure.message).toContain("mvm-rfa-1 has ended")
+      expect(yield* state).toBe("TERMINATED")
+      expect(yield* attempts).toHaveLength(1)
+    }),
   ))
 
 test("interrupting a launch cancels it and waits for its MicroVM to go", () => {
   let disposed = false
   const started = Promise.withResolvers<void>()
   return scenario(
-    async (input) => {
-      await running(input, "rfa-1")
-      started.resolve()
-      await new Promise((resolve) =>
-        input.signal?.addEventListener("abort", resolve),
-      )
-      return {
-        id: "mvm-rfa-1",
-        directory: "rfa-1:~/repo",
-        dispose: async () => {
-          disposed = true
-        },
-      }
-    },
     ({ remote, repository }) =>
       Effect.gen(function* () {
         const fiber = yield* remote
-          .launch({ workItemId, repository, branch: "rfa/a/1/x" })
+          .launch({ ...input, repository })
           .pipe(Effect.forkDetach)
         yield* Effect.promise(() => started.promise)
         yield* Fiber.interrupt(fiber)
         expect(disposed).toBe(true)
       }),
+    {
+      launch: async (launch) => {
+        await running(launch, "rfa-1")
+        started.resolve()
+        await new Promise((resolve) =>
+          launch.signal?.addEventListener("abort", resolve),
+        )
+        return {
+          id: "mvm-rfa-1",
+          directory,
+          connection: makeConnections().open(),
+          dispose: async () => {
+            disposed = true
+          },
+        }
+      },
+    },
   )
 })
 
 test("checks prerequisites without launching", () =>
-  scenario(unusedLaunch, ({ remote, repository }) =>
+  scenario(({ remote, repository }) =>
     Effect.gen(function* () {
       const reason = (target: typeof repository, miseConfig: string | null) =>
         remote.requireReady(target, miseConfig).pipe(
@@ -273,7 +547,6 @@ test("checks prerequisites without launching", () =>
 
 test("requires the Repository's own GitHub token", () =>
   scenario(
-    unusedLaunch,
     ({ remote, repository }) =>
       Effect.gen(function* () {
         const { message } = yield* remote

@@ -14,11 +14,11 @@ export const isRejectedByGitHub = (output: string): boolean =>
 const DIAGNOSTIC_CHAR_LIMIT = 8_000
 
 const WITHOUT_CHECKOUT =
-  "To continue without the MicroVM, fix the pull request on GitHub yourself, then Retry. To start again on a new MicroVM, Reset the Work Item."
+  "To continue without the MicroVM, fix the pull request on GitHub yourself, then Retry."
 
 const rejectedCredential = () =>
   new LifecycleStepFailedError({
-    message: `GitHub rejected the MicroVM's token. Check its expiry and its Contents and Workflows access, then Retry. Commits that were not pushed are still in the remote checkout. The MicroVM keeps the token it was launched with, so it cannot use a replacement token. ${WITHOUT_CHECKOUT}`,
+    message: `GitHub rejected the MicroVM's token. Check its expiry and its Contents and Workflows access, then Retry. Commits that were not pushed are still in the remote checkout. The MicroVM keeps the token it was launched with, so it cannot use a replacement token. ${WITHOUT_CHECKOUT} To start again on a new MicroVM, Reset the Work Item.`,
   })
 
 /**
@@ -40,7 +40,12 @@ export const withRemotePrCheckout = <A, E, R>(
       ),
     )
     return yield* requireConnected.pipe(
-      Effect.andThen(repair.pipe(Effect.tapError(() => requireConnected))),
+      Effect.andThen(
+        remote.hold(
+          directory,
+          repair.pipe(Effect.tapError(() => requireConnected)),
+        ),
+      ),
     )
   })
 

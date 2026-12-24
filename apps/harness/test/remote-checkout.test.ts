@@ -5,8 +5,12 @@ import { Effect, Schema } from "effect"
 import { SecretName } from "@ready-for-agent/keymaxxer-service"
 import { startOwnedOpenCodeServer } from "@ready-for-agent/opencode"
 import {
+  type MachineConnection,
+  connectRecordedCheckout,
   type launchRemoteCheckout,
   makeRemoteCheckoutScope,
+  reconnectRemoteCheckout,
+  suspendRecordedMicrovm,
 } from "../src/server/remote-checkout.js"
 import { sendCheckoutCredential } from "../src/server/remote-checkout-credential.js"
 import { expect, test } from "bun:test"
@@ -17,6 +21,13 @@ const arn =
   "arn:aws:lambda:ap-southeast-2:123456789012:microvm-image:ready-for-agent-arm-64-4096"
 const branch = "rfa/owner-repo/12/wi-test"
 const project = "owner/repo"
+const settings = {
+  profile: "runtime",
+  region: "ap-southeast-2",
+  architecture: "ARM_64",
+  memoryMiB: 4096,
+  lifetimeSeconds: 1234,
+} as const
 
 async function scenario(mode: string) {
   const root = await mkdtemp(join(tmpdir(), "rfa-microvm-test-"))
@@ -71,10 +82,16 @@ async function scenario(mode: string) {
         if (message === "worker") socket.sendBinary(Buffer.from("harness"))
         if (message === "paired") paired = true
       },
+      close() {
+        paired = false
+      },
     },
   })
   let worker: Bun.Subprocess<"ignore", "pipe", "pipe"> | undefined
   let owned: Awaited<ReturnType<typeof startOwnedOpenCodeServer>> | undefined
+  let startOwned:
+    | (() => ReturnType<typeof startOwnedOpenCodeServer>)
+    | undefined
   let checkout: Awaited<ReturnType<typeof launchRemoteCheckout>> | undefined
   try {
     runGit(source, "init", "-b", "integration")
@@ -144,9 +161,12 @@ case "$2" in
     if test -f '${join(host, "terminated")}'; then
       echo '{"state":"TERMINATED","terminatedAt":${JSON.stringify(timestamp("2026-12-23T00:01:00Z"))}}'
     else
-      echo '{"state":"RUNNING","startedAt":${JSON.stringify(timestamp("2026-12-23T00:00:00Z"))},"endpoint":"${id}.lambda-microvm.ap-southeast-2.on.aws"}'
+      state=$(cat '${join(host, "vm-state")}' 2>/dev/null || echo RUNNING)
+      echo '{"state":"'$state'","startedAt":${JSON.stringify(timestamp("2026-12-23T00:00:00Z"))},"endpoint":"${id}.lambda-microvm.ap-southeast-2.on.aws"}'
     fi ;;
   create-microvm-auth-token) echo '{"authToken":{"X-aws-proxy-auth":"synthetic.aws.token"}}' ;;
+  suspend-microvm) echo SUSPENDED > '${join(host, "vm-state")}' ;;
+  resume-microvm) echo RUNNING > '${join(host, "vm-state")}' ;;
   terminate-microvm) ${terminationFails ? "echo '\"synthetic_github_token\"' >&2; exit 1 ;; #" : ""} touch '${join(host, "terminated")}' ;;
   *) exit 8 ;;
 esac
@@ -195,17 +215,23 @@ fi
         OPENCODE_DISABLE_AUTOUPDATE: "1",
         OPENCODE_DISABLE_MODELS_FETCH: "1",
       }
-      owned = await startOwnedOpenCodeServer({
-        binary: process.env.RFA_REMOTE_TEST_OPENCODE,
-        keymaxxerMcpUrl: `${api.url.origin}/unused`,
-        environment,
-        cwd: host,
-      })
+      startOwned = () =>
+        startOwnedOpenCodeServer({
+          binary: process.env.RFA_REMOTE_TEST_OPENCODE,
+          keymaxxerMcpUrl: `${api.url.origin}/unused`,
+          environment,
+          cwd: host,
+        })
+      owned = await startOwned()
     } else {
       await writeFile(
         join(guest, "machine-worker.js"),
         `
-if ((await Bun.stdin.text()) !== "fixture-invitation") process.exit(1)
+// Like the real worker, it is invited once and reconnects without invitation.
+const invitation = await Bun.stdin.text()
+const paired = await Bun.file("paired").exists()
+if (invitation !== (paired ? "" : "fixture-invitation")) process.exit(1)
+await Bun.write("paired", "")
 const socket = new WebSocket("ws://127.0.0.1:8081")
 socket.binaryType = "arraybuffer"
 socket.onopen = () => socket.send(Buffer.from("worker"))
@@ -334,13 +360,7 @@ process.stdout.write(String(response.status))
 `,
     )
     const attempt = scope.launch({
-      settings: {
-        profile: "runtime",
-        region: "ap-southeast-2",
-        architecture: "ARM_64",
-        memoryMiB: 4096,
-        lifetimeSeconds: 1234,
-      },
+      settings,
       project,
       branch,
       openCode: owned ?? { baseUrl: api.url.origin, headers: {} },
@@ -427,6 +447,37 @@ process.stdout.write(String(response.status))
       expect(await Bun.file(join(host, "repo/bootstrapped")).exists()).toBe(
         false,
       )
+      await writeFile(join(repo, "unpushed"), "kept\n")
+      const microvm = {
+        attempt: { id: checkout.directory.split(":")[0], settings, vmId: id },
+        attemptsDirectory: join(host, "attempts"),
+        saveAttempt: async () => undefined,
+        awsBinary: join(host, "aws"),
+      }
+      const reconnect = () =>
+        reconnectRemoteCheckout({
+          ...microvm,
+          openCode: owned ?? { baseUrl: api.url.origin, headers: {} },
+          connectCheckout: (input) =>
+            connectRecordedCheckout({ ...input, network }),
+        })
+      expect(await checkout.connection.isAlive()).toBe(true)
+      checkout.connection.close()
+      await suspendRecordedMicrovm(microvm)
+      expect(await checkout.connection.isAlive()).toBe(false)
+      if (owned) {
+        // The pairing also outlives the Harness's OpenCode server.
+        await owned.dispose()
+        owned = await startOwned?.()
+      }
+      const resumed: MachineConnection = await reconnect()
+      expect(await resumed.isAlive()).toBe(true)
+      // The MicroVM has not noticed that this connection is gone.
+      const replacement = await reconnect()
+      expect(await replacement.isAlive()).toBe(true)
+      expect(await resumed.isAlive()).toBe(false)
+      expect(await Bun.file(join(repo, "unpushed")).text()).toBe("kept\n")
+      replacement.close()
       await checkout.dispose()
     }
     const calls = await Bun.file(join(host, "calls")).text()

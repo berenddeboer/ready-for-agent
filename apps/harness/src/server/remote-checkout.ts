@@ -22,6 +22,8 @@ const states = new Set([
 
 class AwsRequestRejected extends Error {}
 class MicrovmTerminationUnconfirmed extends Error {}
+/** AWS has ended the MicroVM, so its checkout is gone. */
+export class MicrovmEnded extends Error {}
 
 async function aws(
   binary: string,
@@ -231,23 +233,351 @@ async function terminateMicrovm(
   }
 }
 
-/** Terminate a recorded MicroVM that this process holds no connection to. */
-export async function terminateRecordedMicrovm({
-  attempt,
-  attemptsDirectory,
-  saveAttempt,
-  awsBinary = "aws",
-}: {
+type RecordedMicrovm = {
   attempt: RemoteAttempt & { vmId: string }
   attemptsDirectory: string
   saveAttempt: SaveAttempt
   awsBinary?: string
-}) {
-  await terminateMicrovm(
-    attempt.vmId,
-    (action, ...args) => aws(awsBinary, attempt.settings, action, ...args),
-    await attemptRecorder(attemptsDirectory, attempt, saveAttempt),
+}
+
+async function openRecorded({
+  attempt,
+  attemptsDirectory,
+  saveAttempt,
+  awsBinary = "aws",
+}: RecordedMicrovm) {
+  const recorder = await attemptRecorder(
+    attemptsDirectory,
+    { id: attempt.id, settings: attempt.settings },
+    saveAttempt,
   )
+  const call = (action: string, ...args: string[]) =>
+    aws(awsBinary, attempt.settings, action, ...args)
+  const get = async () => {
+    const vm = await call("get-microvm", "--microvm-identifier", attempt.vmId)
+    return { vm, state: await recorder.observe(attempt.vmId, vm) }
+  }
+  return { call, get, recorder }
+}
+
+const hasEnded = (state: string) =>
+  state === "TERMINATING" || state === "TERMINATED"
+
+/** Terminate a recorded MicroVM and wait until AWS confirms it. */
+export async function terminateRecordedMicrovm(microvm: RecordedMicrovm) {
+  const { call, recorder } = await openRecorded(microvm)
+  await terminateMicrovm(microvm.attempt.vmId, call, recorder)
+}
+
+/** Suspend a recorded MicroVM, unless AWS has suspended or ended it already. */
+export async function suspendRecordedMicrovm(microvm: RecordedMicrovm) {
+  const id = microvm.attempt.vmId
+  const { call, get, recorder } = await openRecorded(microvm)
+  let requested = false
+  await waitFor("MicroVM suspension", Date.now() + 60_000, async () => {
+    const { state } = await get()
+    // Not at TERMINATING: only TERMINATED tells when it ended.
+    if (state === "SUSPENDED" || state === "TERMINATED") return true
+    if (state === "RUNNING" && !requested) {
+      await call("suspend-microvm", "--microvm-identifier", id)
+      requested = true
+      await recorder.record({ id, event: "suspension-requested" })
+    }
+    return undefined
+  })
+}
+
+type Network = {
+  fetch: (url: string, init: RequestInit) => Promise<Response>
+  connect: typeof connect
+}
+type OpenCodeApi = {
+  baseUrl: string
+  headers: Readonly<Record<string, string>>
+}
+
+const machineClient = (openCode: OpenCodeApi) => {
+  const api = `${openCode.baseUrl}${machineApi}`
+  const fetchLocal = (init: RequestInit = {}) =>
+    fetch(api, {
+      ...init,
+      headers: { ...openCode.headers, ...init.headers },
+      redirect: "error",
+      signal: AbortSignal.timeout(5_000),
+    }).catch(() => {
+      throw new Error("Could not contact the Harness OpenCode Machine API.")
+    })
+  const listMachines = async () => {
+    const response = await fetchLocal()
+    if (!response.ok)
+      throw new Error("Enable Machine support on the Harness OpenCode server.")
+    const { data } = object(await response.json().catch(() => null))
+    if (!Array.isArray(data))
+      throw new Error("Unexpected OpenCode Machine API response.")
+    return data.map(object)
+  }
+  return { api, fetchLocal, listMachines }
+}
+
+/** Authenticated access to a running MicroVM's checkout service. */
+async function openIngress(
+  id: string,
+  vm: Fields,
+  region: string,
+  call: (action: string, ...args: string[]) => Promise<Fields>,
+  network: Network,
+) {
+  if (typeof vm.endpoint !== "string")
+    throw new Error("AWS did not return a MicroVM endpoint.")
+  const endpoint = new URL(
+    vm.endpoint.startsWith("https://") ? vm.endpoint : `https://${vm.endpoint}`,
+  )
+  if (
+    endpoint.protocol !== "https:" ||
+    endpoint.username ||
+    endpoint.password ||
+    endpoint.port ||
+    endpoint.hostname !== `${id}.lambda-microvm.${region}.on.aws`
+  )
+    throw new Error("AWS did not return a trusted HTTPS MicroVM endpoint.")
+  const auth = await call(
+    "create-microvm-auth-token",
+    "--microvm-identifier",
+    id,
+    "--expiration-in-minutes",
+    // Covers checkout readiness, Keymaxxer approval, bootstrap and pairing.
+    "20",
+    "--allowed-ports",
+    `[{"port":${port}}]`,
+  )
+  const token = object(auth.authToken)["X-aws-proxy-auth"]
+  if (typeof token !== "string" || !/^[a-z0-9_.-]+$/i.test(token))
+    throw new Error("AWS did not return a valid MicroVM ingress token.")
+  const headers = { "X-aws-proxy-auth": token, "X-aws-proxy-port": port }
+  const checkoutUrl = new URL("/checkout", endpoint).href
+  /** The checkout service's status, or undefined while it is not up. */
+  const status = async () => {
+    const response = await network
+      .fetch(checkoutUrl, {
+        headers,
+        redirect: "error",
+        signal: AbortSignal.timeout(5_000),
+      })
+      .catch(() => {
+        throw new Error("Could not reach the MicroVM checkout service.")
+      })
+    if (response.status === 403)
+      throw new Error("AWS rejected MicroVM ingress authentication.")
+    if (response.status === 502 || response.status === 503) return
+    if (!response.ok)
+      throw new Error(
+        "MicroVM checkout service is unavailable. Deploy the current worker image.",
+      )
+    return await response.text()
+  }
+  const openMachine = () =>
+    network.connect(
+      new URL("/machine", endpoint).href.replace(/^https:/, "wss:"),
+      [
+        "lambda-microvms",
+        `lambda-microvms.authentication.${token}`,
+        `lambda-microvms.port.${port}`,
+      ],
+    )
+  return { headers, checkoutUrl, status, openMachine }
+}
+
+const isOpen = (socket: WebSocket) => socket.readyState === WebSocket.OPEN
+
+/**
+ * Notice a peer that vanished without closing, for example while the laptop
+ * slept or lost its network. Until then OpenCode reports its commands as
+ * running. A path that never answered a ping is judged by its state alone.
+ */
+function watchPeer(socket: WebSocket, lost: () => void) {
+  let answered = false
+  socket.addEventListener("pong", () => {
+    answered = true
+  })
+  const isAlive = (patience: number) =>
+    new Promise<boolean>((resolve) => {
+      if (!isOpen(socket)) return resolve(false)
+      const timer = setTimeout(() => done(!answered), patience)
+      const pong = () => done(true)
+      const done = (alive: boolean) => {
+        clearTimeout(timer)
+        socket.removeEventListener("pong", pong)
+        resolve(alive)
+      }
+      socket.addEventListener("pong", pong)
+      // Bun's client has this; the DOM type does not.
+      if ("ping" in socket && typeof socket.ping === "function") socket.ping()
+    })
+  const heartbeat = setInterval(() => {
+    void isAlive(20_000).then((alive) => {
+      if (!alive) lost()
+    })
+  }, 30_000)
+  heartbeat.unref()
+  socket.addEventListener("close", () => clearInterval(heartbeat))
+  void isAlive(20_000)
+  return () => isAlive(5_000)
+}
+
+/** The bridge between a MicroVM's worker and the Harness OpenCode server. */
+export type MachineConnection = {
+  /** Whether both ends still answer. */
+  readonly isAlive: () => Promise<boolean>
+  /** Closing it also stops every command the worker is running. */
+  readonly close: () => void
+}
+
+/**
+ * Bridge a MicroVM's worker to OpenCode until its Machine is online. The
+ * invitation pairs a new worker; an empty one reconnects a paired worker.
+ */
+async function connectMachine({
+  name,
+  invitation,
+  openCode,
+  openMachine,
+  signal,
+}: {
+  name: string
+  invitation: string
+  openCode: OpenCodeApi
+  openMachine: () => Promise<WebSocket>
+  signal?: AbortSignal
+}): Promise<MachineConnection> {
+  const { api, listMachines } = machineClient(openCode)
+  const sockets: WebSocket[] = []
+  const close = () => {
+    for (const socket of sockets) socket.close()
+  }
+  const statusType = async () =>
+    object((await listMachines()).find((entry) => entry.id === name)?.status)
+      .type
+  try {
+    const remote = await openMachine()
+    sockets.push(remote)
+    signal?.throwIfAborted()
+    const local = await connect(`${api.replace(/^http:/, "ws:")}/link`)
+    sockets.push(local)
+    signal?.throwIfAborted()
+    const bridge = (from: WebSocket, to: WebSocket) => {
+      from.addEventListener("message", ({ data }) => {
+        if (data instanceof ArrayBuffer && isOpen(to)) to.send(data)
+        else from.close()
+      })
+      from.addEventListener("error", () => to.close())
+      from.addEventListener("close", () => to.close())
+    }
+    bridge(remote, local)
+    bridge(local, remote)
+    remote.send(invitation)
+    await waitFor(
+      "Authenticated Machine pairing",
+      Date.now() + 15_000,
+      async () => {
+        signal?.throwIfAborted()
+        if (!isOpen(remote) || !isOpen(local))
+          throw new Error("Machine connection closed before pairing.")
+        const type = await statusType()
+        if (type === "incompatible")
+          throw new Error(
+            "The MicroVM Machine worker is incompatible with OpenCode.",
+          )
+        return type === "online" ? true : undefined
+      },
+    )
+    signal?.throwIfAborted()
+    const answers = watchPeer(remote, close)
+    return {
+      close,
+      isAlive: async () => isOpen(local) && (await answers()),
+    }
+  } catch (error) {
+    close()
+    throw error
+  }
+}
+
+/** Connect to the prepared checkout of a running MicroVM. */
+export async function connectRecordedCheckout({
+  attempt: { id: name, vmId: id, settings },
+  vm,
+  call,
+  openCode,
+  network = { fetch, connect },
+  signal,
+}: {
+  attempt: RecordedMicrovm["attempt"]
+  vm: Fields
+  call: (action: string, ...args: string[]) => Promise<Fields>
+  openCode: OpenCodeApi
+  network?: Network
+  signal?: AbortSignal
+}) {
+  const ingress = await openIngress(id, vm, settings.region, call, network)
+  await waitFor("MicroVM checkout service", Date.now() + 30_000, async () => {
+    signal?.throwIfAborted()
+    const value = await ingress.status()
+    if (value === undefined) return undefined
+    if (value !== "ready")
+      throw new Error("The MicroVM has no prepared checkout.")
+    return true
+  })
+  return connectMachine({
+    name,
+    invitation: "",
+    openCode,
+    openMachine: ingress.openMachine,
+    signal,
+  })
+}
+
+/**
+ * Connect to a recorded MicroVM again, resuming it when it is suspended. The
+ * checkout, its files and the Machine identity stay as they were.
+ */
+export async function reconnectRemoteCheckout({
+  connectCheckout = connectRecordedCheckout,
+  openCode,
+  signal,
+  ...microvm
+}: RecordedMicrovm & {
+  openCode: OpenCodeApi
+  signal?: AbortSignal
+  connectCheckout?: typeof connectRecordedCheckout
+}) {
+  const id = microvm.attempt.vmId
+  const { call, get, recorder } = await openRecorded(microvm)
+  let requested = false
+  const running = await waitFor(
+    "MicroVM resume",
+    Date.now() + 60_000,
+    async () => {
+      signal?.throwIfAborted()
+      const { vm, state } = await get()
+      if (hasEnded(state)) throw new MicrovmEnded(`MicroVM ${id} has ended.`)
+      if (state === "RUNNING") return vm
+      if (state === "SUSPENDED" && !requested) {
+        await call("resume-microvm", "--microvm-identifier", id)
+        requested = true
+        await recorder.record({ id, event: "resume-requested" })
+      }
+      return undefined
+    },
+  )
+  const connection = await connectCheckout({
+    attempt: microvm.attempt,
+    vm: running,
+    call,
+    openCode,
+    signal,
+  })
+  await recorder.record({ id, event: "checkout-reconnected" })
+  return connection
 }
 
 export async function launchRemoteCheckout({
@@ -264,14 +594,11 @@ export async function launchRemoteCheckout({
 }: {
   awsBinary?: string
   signal?: AbortSignal
-  network?: {
-    fetch: (url: string, init: RequestInit) => Promise<Response>
-    connect: typeof connect
-  }
+  network?: Network
   settings: RemoteExecution
   project: string
   branch: string
-  openCode: { baseUrl: string; headers: Readonly<Record<string, string>> }
+  openCode: OpenCodeApi
   attemptsDirectory: string
   saveAttempt?: SaveAttempt
   sendCredential: (request: {
@@ -290,27 +617,8 @@ export async function launchRemoteCheckout({
   signal?.throwIfAborted()
   const name = `rfa-${crypto.randomUUID()}`
   let id: string | undefined
-  let local: WebSocket | undefined
-  let remote: WebSocket | undefined
-  const api = `${openCode.baseUrl}${machineApi}`
-  const fetchLocal = (url: string, init: RequestInit = {}) =>
-    fetch(url, {
-      ...init,
-      headers: { ...openCode.headers, ...init.headers },
-      redirect: "error",
-      signal: AbortSignal.timeout(5_000),
-    }).catch(() => {
-      throw new Error("Could not contact the Harness OpenCode Machine API.")
-    })
-  const listMachines = async () => {
-    const response = await fetchLocal(api)
-    if (!response.ok)
-      throw new Error("Enable Machine support on the Harness OpenCode server.")
-    const { data } = object(await response.json().catch(() => null))
-    if (!Array.isArray(data))
-      throw new Error("Unexpected OpenCode Machine API response.")
-    return data.map(object)
-  }
+  let connection: MachineConnection | undefined
+  const { fetchLocal, listMachines } = machineClient(openCode)
   await listMachines()
 
   const imageName = `ready-for-agent-${settings.architecture.toLowerCase().replace("_", "-")}-${settings.memoryMiB}`
@@ -369,8 +677,7 @@ export async function launchRemoteCheckout({
   const get = () => call("get-microvm", "--microvm-identifier", id ?? "")
   let termination: Promise<void> | undefined
   const dispose = () => {
-    local?.close()
-    remote?.close()
+    connection?.close()
     if (!id) return Promise.resolve()
     termination ??= terminateMicrovm(id, call, recorder)
     return termination
@@ -430,55 +737,13 @@ export async function launchRemoteCheckout({
         return current
       },
     )
-    if (typeof running.endpoint !== "string")
-      throw new Error("AWS did not return a MicroVM endpoint.")
-    const endpoint = new URL(
-      running.endpoint.startsWith("https://")
-        ? running.endpoint
-        : `https://${running.endpoint}`,
-    )
-    if (
-      endpoint.protocol !== "https:" ||
-      endpoint.username ||
-      endpoint.password ||
-      endpoint.port ||
-      endpoint.hostname !== `${id}.lambda-microvm.${settings.region}.on.aws`
-    )
-      throw new Error("AWS did not return a trusted HTTPS MicroVM endpoint.")
-    const auth = await call(
-      "create-microvm-auth-token",
-      "--microvm-identifier",
+    const { headers, checkoutUrl, status, openMachine } = await openIngress(
       id,
-      "--expiration-in-minutes",
-      // Covers checkout readiness, Keymaxxer approval, bootstrap and pairing.
-      "20",
-      "--allowed-ports",
-      `[{"port":${port}}]`,
+      running,
+      settings.region,
+      call,
+      network,
     )
-    const token = object(auth.authToken)["X-aws-proxy-auth"]
-    if (typeof token !== "string" || !/^[a-z0-9_.-]+$/i.test(token))
-      throw new Error("AWS did not return a valid MicroVM ingress token.")
-    const headers = { "X-aws-proxy-auth": token, "X-aws-proxy-port": port }
-    const checkoutUrl = new URL("/checkout", endpoint).href
-    const status = async () => {
-      const response = await network
-        .fetch(checkoutUrl, {
-          headers,
-          redirect: "error",
-          signal: AbortSignal.timeout(5_000),
-        })
-        .catch(() => {
-          throw new Error("Could not reach the MicroVM checkout service.")
-        })
-      if (response.status === 403)
-        throw new Error("AWS rejected MicroVM ingress authentication.")
-      if (response.status === 502 || response.status === 503) return
-      if (!response.ok)
-        throw new Error(
-          "MicroVM checkout service is unavailable. Deploy the current worker image.",
-        )
-      return await response.text()
-    }
     await waitForStartup(
       "MicroVM checkout service",
       Date.now() + 30_000,
@@ -512,7 +777,7 @@ export async function launchRemoteCheckout({
       },
     )
 
-    const invitation = await fetchLocal(api, {
+    const invitation = await fetchLocal({
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
@@ -525,52 +790,16 @@ export async function launchRemoteCheckout({
     ).join
     if (!invitation.ok || typeof joinCode !== "string")
       throw new Error("OpenCode rejected the Machine invitation request.")
-    remote = await network.connect(
-      new URL("/machine", endpoint).href.replace(/^https:/, "wss:"),
-      [
-        "lambda-microvms",
-        `lambda-microvms.authentication.${token}`,
-        `lambda-microvms.port.${port}`,
-      ],
-    )
-    signal?.throwIfAborted()
-    local = await connect(`${api.replace(/^http:/, "ws:")}/link`)
-    signal?.throwIfAborted()
-    const bridge = (from: WebSocket, to: WebSocket) => {
-      from.addEventListener("message", ({ data }) => {
-        if (data instanceof ArrayBuffer && to.readyState === WebSocket.OPEN)
-          to.send(data)
-        else from.close()
-      })
-      from.addEventListener("error", () => to.close())
-      from.addEventListener("close", () => to.close())
-    }
-    bridge(remote, local)
-    bridge(local, remote)
-    remote.send(joinCode)
-    await waitForStartup(
-      "Authenticated Machine pairing",
-      Date.now() + 15_000,
-      async () => {
-        if (
-          remote?.readyState !== WebSocket.OPEN ||
-          local?.readyState !== WebSocket.OPEN
-        )
-          throw new Error("Machine connection closed before pairing.")
-        const machine = (await listMachines()).find(
-          (entry) => entry.id === name,
-        )
-        const type = object(machine?.status).type
-        if (type === "incompatible")
-          throw new Error(
-            "The MicroVM Machine worker is incompatible with OpenCode.",
-          )
-        return type === "online" ? true : undefined
-      },
-    )
+    connection = await connectMachine({
+      name,
+      invitation: joinCode,
+      openCode,
+      openMachine,
+      signal,
+    })
     await record({ id, event: "checkout-ready" })
     signal?.throwIfAborted()
-    return { id, directory: `${name}:~/repo`, dispose }
+    return { id, directory: `${name}:~/repo`, connection, dispose }
   } catch (error) {
     const cause =
       error instanceof Error ? error.message : "Remote checkout failed."
@@ -597,22 +826,10 @@ export async function launchRemoteCheckout({
   }
 }
 
-/** Own both starting and ready checkouts until the Harness has finished cleanup. */
+/** Own checkouts while they start. Shutdown ends those; ready ones survive. */
 export function makeRemoteCheckoutScope() {
   const stop = new AbortController()
-  const attempts = new Set<ReturnType<typeof launchRemoteCheckout>>()
-  const release = async (attempt: ReturnType<typeof launchRemoteCheckout>) => {
-    try {
-      // Startup handles its own cleanup; surface any failure to confirm it.
-      const checkout = await attempt.catch((error: unknown) => {
-        if (error instanceof MicrovmTerminationUnconfirmed) throw error
-        return undefined
-      })
-      await checkout?.dispose()
-    } finally {
-      attempts.delete(attempt)
-    }
-  }
+  const starting = new Set<ReturnType<typeof launchRemoteCheckout>>()
   return {
     launch(input: Parameters<typeof launchRemoteCheckout>[0]) {
       stop.signal.throwIfAborted()
@@ -622,20 +839,18 @@ export function makeRemoteCheckoutScope() {
           ? AbortSignal.any([stop.signal, input.signal])
           : stop.signal,
       })
-      attempts.add(attempt)
-      return attempt.then(
-        (checkout) => ({ ...checkout, dispose: () => release(attempt) }),
-        (error: unknown) => {
-          attempts.delete(attempt)
-          throw error
-        },
-      )
+      starting.add(attempt)
+      return attempt.finally(() => starting.delete(attempt))
     },
     async dispose() {
       stop.abort(new Error("The Harness stopped during MicroVM startup."))
-      const outcomes = await Promise.allSettled([...attempts].map(release))
-      const failure = outcomes.find((outcome) => outcome.status === "rejected")
-      if (failure) throw failure.reason
+      // Startup handles its own cleanup; surface any failure to confirm it.
+      for (const outcome of await Promise.allSettled(starting))
+        if (
+          outcome.status === "rejected" &&
+          outcome.reason instanceof MicrovmTerminationUnconfirmed
+        )
+          throw outcome.reason
     },
   }
 }
