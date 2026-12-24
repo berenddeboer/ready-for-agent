@@ -92,18 +92,36 @@ review, address any feedback and merge the pull request yourself, whatever the
 Merge Policy; the Harness then completes the Work Item. Retry does not get past
 the review.
 
-**A MicroVM keeps running and accruing charges** while the Work Item waits for
-checks or a person, or after a failed step. Reset, stopping the Harness
-normally or the end of its lifetime also ends it. Abandon only does so for a
-Work Item that needs a person.
+**The Harness suspends a MicroVM that nothing has used for a minute.** That
+covers waiting for checks, Pause, a handoff to a person, Provider Recovery and a
+failed step, once the active command has finished. The Harness watches GitHub
+from the host, so polling does not wake the MicroVM. The next step that needs
+the checkout resumes the same MicroVM, with its files and Session. Suspension
+stops baseline compute charges; snapshot charges can still apply.
+
+A MicroVM still runs during an active step, including while its Agent Turn waits
+for capacity or for an answer to a question the agent asked in the Session.
+
+Suspension does not extend the maximum lifetime. When it ends, the next step
+that needs the checkout fails and says that unpushed work is lost. Nothing
+starts a replacement by itself. Reset also ends the MicroVM. Abandon only does
+so for a Work Item that needs a person.
 
 The Session can only use tools that work in its checkout. Keymaxxer, browser
 and other MCP tools run on the Harness host, so they are refused. The agent
 receives the stored Issue title and body, but not its comments.
 
-If the MicroVM disconnects, the running step fails with "is not connected" and
-nothing falls back to the host. The Harness cannot reconnect yet, including
-after a restart. A Work Item that already has a pull request can still finish,
+If the MicroVM disconnects, for example because the laptop slept or lost its
+network, the running step fails with "is not connected" and its commands are
+stopped. Nothing falls back to the host. Retry checks the MicroVM's state in
+AWS, resumes it if needed and reconnects to the same checkout.
+
+Stopping the Harness normally suspends its MicroVMs; one that is still being
+prepared is terminated. After a crash, the next start reconnects to a MicroVM
+that has work and suspends the others. Until the Harness runs again and reaches
+AWS, a MicroVM it left running keeps accruing charges, up to its lifetime.
+
+A Work Item that already has a pull request can finish without its MicroVM,
 unless it needs a repair that you do not make yourself or the Merge Policy asks
 the agent to assess the risk. Otherwise Reset it to start again on a new
 MicroVM.
@@ -112,8 +130,8 @@ If GitHub rejects the MicroVM's token, the step fails and says so. The MicroVM
 keeps the token it was launched with, so a replacement token needs a Reset.
 
 Redeploy the worker image after upgrading. Older images predate checkout
-startup, or do not give agent commands and hooks the tools installed by
-`mise install`. The Harness uses the active version of the image matching its saved
+startup, do not give agent commands and hooks the tools installed by
+`mise install`, or refuse to reconnect after a suspension. The Harness uses the active version of the image matching its saved
 region, architecture and memory. Runtime uses the saved profile and maximum
 lifetime. A launch opens AWS HTTP ingress and internet
 egress; the Machine connection reaches the authenticated AWS endpoint from
@@ -126,7 +144,8 @@ checkout, creates the ordinary implementation branch, and runs `mise install`
 then `mise run bootstrap`. The token retains its GitHub expiry.
 
 Each launch is recorded against its Work Item in the Harness database with
-the VM identity, settings and last observed state. A journal of the launch
+the VM identity, settings, last observed state and the periods it was observed
+running and suspended. A journal of the launch
 request and AWS observations, without credentials, is saved under
 `${XDG_STATE_HOME:-$HOME/.local/state}/ready-for-agent/microvm-attempts/`.
 Failed or interrupted startup terminates the VM if one was identified. Reset
@@ -458,11 +477,10 @@ without an execution role, so `iam:PassRole` is not needed either.
   and AWS HTTP ingress.
 - **Connection:** `CreateMicrovmAuthToken` issues the token for the MicroVM's
   HTTPS endpoint.
-- **Monitoring:** `GetMicrovm` reads its state, at launch and to confirm
-  termination.
+- **Monitoring:** `GetMicrovm` reads its state, at launch, before reconnecting
+  and to confirm suspension and termination.
 - **Pause and cleanup:** `TerminateMicrovm` ends the MicroVM.
-  `SuspendMicrovm` and `ResumeMicrovm` pause and continue it. The Harness does
-  not call those two yet.
+  `SuspendMicrovm` and `ResumeMicrovm` pause and continue it.
 
 AWS authorizes actions on a running MicroVM against its **image** ARN. This
 profile can therefore connect to or terminate any MicroVM launched from that

@@ -1,4 +1,4 @@
-import { Effect, Layer, Schema } from "effect"
+import { Clock, Effect, Layer, Schedule, Schema, Semaphore } from "effect"
 import { SqlClient } from "effect/sql"
 import {
   DbService,
@@ -9,6 +9,7 @@ import { KeymaxxerService } from "@ready-for-agent/keymaxxer-service"
 import {
   OWNED_OPENCODE_SERVER_MISSING_MESSAGE,
   type OwnedOpenCodeServer,
+  machineOfDirectory,
   runRemoteCommand,
 } from "@ready-for-agent/opencode"
 import {
@@ -17,8 +18,12 @@ import {
   RemoteExecutionUnavailableError,
 } from "@ready-for-agent/work-item-lifecycle"
 import {
+  type MachineConnection,
+  MicrovmEnded,
   type RemoteAttempt,
   type makeRemoteCheckoutScope,
+  reconnectRemoteCheckout,
+  suspendRecordedMicrovm,
   terminateRecordedMicrovm,
 } from "./remote-checkout.js"
 import { sendCheckoutCredential } from "./remote-checkout-credential.js"
@@ -43,7 +48,55 @@ const stepFailure = (error: unknown) =>
     message: error instanceof Error ? error.message : "Remote checkout failed.",
   })
 
-/** Launch and terminate the MicroVMs of remote Work Items. */
+/**
+ * How long an unused checkout keeps running. It spans the gaps between steps,
+ * so only a real wait suspends the MicroVM.
+ */
+const IDLE_BEFORE_SUSPENSION = "1 minute"
+const SUSPENSION_RETRY = Schedule.spaced("1 minute")
+
+/** Run a promise that must have settled before interruption completes. */
+const settled = <A>(run: (signal: AbortSignal) => Promise<A>) =>
+  Effect.callback<A, unknown>((resume) => {
+    const interrupted = new AbortController()
+    const running = run(interrupted.signal)
+    running.then(
+      (value) => resume(Effect.succeed(value)),
+      (error: unknown) => resume(Effect.fail(error)),
+    )
+    return Effect.promise(() => {
+      interrupted.abort(new Error("The remote checkout was interrupted."))
+      return running.then(
+        () => undefined,
+        () => undefined,
+      )
+    })
+  })
+
+type AttemptRow = {
+  readonly id: string
+  readonly settings: string
+  readonly vm_id: string
+  readonly state: string | null
+  readonly started_at: number | null
+  readonly created_at: number
+}
+
+/** What this process does with one MicroVM. */
+type Checkout = {
+  /** Serializes connecting, suspending and terminating. */
+  readonly lock: Semaphore.Semaphore
+  connection: MachineConnection | undefined
+  /** Uses in progress, and all uses so far. */
+  holds: number
+  uses: number
+  /** The current uses found the checkout connected. */
+  ready: boolean
+  /** It may be running, so stopping the Harness suspends it. */
+  awake: boolean
+}
+
+/** Launch, suspend, resume and terminate the MicroVMs of remote Work Items. */
 export const remoteWorkItemCheckoutLayer = (options: {
   readonly checkouts: Pick<ReturnType<typeof makeRemoteCheckoutScope>, "launch">
   readonly openCodeServer:
@@ -56,6 +109,9 @@ export const remoteWorkItemCheckoutLayer = (options: {
   readonly attemptsDirectory: string
   readonly cwd: string
   readonly awsBinary?: string
+  readonly reconnect?: typeof reconnectRemoteCheckout
+  /** False when another Harness may be using the recorded MicroVMs. */
+  readonly reconcile?: boolean
 }) =>
   Layer.effect(
     RemoteCheckout,
@@ -64,8 +120,24 @@ export const remoteWorkItemCheckoutLayer = (options: {
       const sql = yield* SqlClient.SqlClient
       const keymaxxer = yield* KeymaxxerService
       const { attemptsDirectory, awsBinary, cwd } = options
-      /** Ready checkouts this process is still connected to. */
-      const connected = new Map<string, () => Promise<void>>()
+      const reconnect = options.reconnect ?? reconnectRemoteCheckout
+      const scope = yield* Effect.scope
+      const runPromise = Effect.runPromiseWith(yield* Effect.context<never>())
+      const checkouts = new Map<string, Checkout>()
+      const checkoutOf = (attemptId: string) => {
+        const known = checkouts.get(attemptId)
+        if (known) return known
+        const checkout: Checkout = {
+          lock: Semaphore.makeUnsafe(1),
+          connection: undefined,
+          holds: 0,
+          uses: 0,
+          ready: false,
+          awake: false,
+        }
+        checkouts.set(attemptId, checkout)
+        return checkout
+      }
 
       const prerequisites = (repository: RepositoryRecord) =>
         Effect.gen(function* () {
@@ -111,40 +183,313 @@ export const remoteWorkItemCheckoutLayer = (options: {
           return { settings, openCode, secret }
         })
 
+      /**
+       * Close the open interval and start the next when the MicroVM changed
+       * between running and suspended. Seeing the same state again adds none.
+       */
+      const saveInterval = (attempt: RemoteAttempt, now: number) =>
+        Effect.gen(function* () {
+          const state =
+            attempt.state === "RUNNING"
+              ? "running"
+              : attempt.state === "SUSPENDED"
+                ? "suspended"
+                : null
+          // A transition still counts as the state it leaves.
+          if (state === null && attempt.state !== "TERMINATED") return
+          const [last] = yield* sql.unsafe<{
+            id: string
+            state: string
+            ended_at: number | null
+          }>(
+            `SELECT id, state, ended_at FROM remote_checkout_interval
+             WHERE attempt_id = ? ORDER BY started_at DESC, ended_at IS NULL DESC
+             LIMIT 1`,
+            [attempt.id],
+          )
+          const open = last?.ended_at === null ? last : undefined
+          if (state !== null && open?.state === state) return
+          const reported =
+            state === null
+              ? attempt.terminatedAt
+              : last === undefined && state === "running"
+                ? attempt.startedAt
+                : undefined
+          const at = reported === undefined ? now : Date.parse(reported)
+          if (open)
+            yield* sql.unsafe(
+              `UPDATE remote_checkout_interval
+               SET ended_at = MAX(started_at, ?) WHERE id = ?`,
+              [at, open.id],
+            )
+          if (state !== null)
+            yield* sql.unsafe(
+              `INSERT INTO remote_checkout_interval (id, attempt_id, state, started_at)
+               SELECT ?, id, ?, ? FROM remote_checkout_attempt WHERE id = ?`,
+              [`rci-${crypto.randomUUID()}`, state, at, attempt.id],
+            )
+        })
+
       // The Work Item may be gone when its Repository was removed.
-      const saveAttempt = (workItemId: string) => (attempt: RemoteAttempt) => {
-        const now = Date.now()
-        const instant = (value: string | undefined) =>
-          value === undefined ? null : Date.parse(value)
-        return Effect.runPromise(
-          sql
-            .unsafe(
-              `INSERT INTO remote_checkout_attempt (
-                 id, work_item_id, settings, vm_id, state, started_at,
-                 terminated_at, created_at, updated_at
-               )
-               SELECT ?, id, ?, ?, ?, ?, ?, ?, ? FROM work_item WHERE id = ?
-               ON CONFLICT (id) DO UPDATE SET
-                 vm_id = COALESCE(excluded.vm_id, vm_id),
-                 state = COALESCE(excluded.state, state),
-                 started_at = COALESCE(excluded.started_at, started_at),
-                 terminated_at = COALESCE(excluded.terminated_at, terminated_at),
-                 updated_at = excluded.updated_at`,
+      const recordAttempt = (attempt: RemoteAttempt, workItemId?: string) =>
+        sql.withTransaction(
+          Effect.gen(function* () {
+            const now = yield* Clock.currentTimeMillis
+            const instant = (value: string | undefined) =>
+              value === undefined ? null : Date.parse(value)
+            const [known] = yield* sql.unsafe<{ state: string | null }>(
+              "SELECT state FROM remote_checkout_attempt WHERE id = ?",
+              [attempt.id],
+            )
+            // AWS state is eventually consistent, but nothing leaves this one.
+            if (known?.state === "TERMINATED") return
+            if (known === undefined)
+              yield* sql.unsafe(
+                `INSERT INTO remote_checkout_attempt
+                   (id, work_item_id, settings, created_at, updated_at)
+                 SELECT ?, id, ?, ?, ? FROM work_item WHERE id = ?`,
+                [
+                  attempt.id,
+                  JSON.stringify(attempt.settings),
+                  now,
+                  now,
+                  workItemId ?? null,
+                ],
+              )
+            yield* sql.unsafe(
+              `UPDATE remote_checkout_attempt SET
+                 vm_id = COALESCE(?, vm_id),
+                 state = COALESCE(?, state),
+                 started_at = COALESCE(?, started_at),
+                 terminated_at = COALESCE(?, terminated_at),
+                 updated_at = ?
+               WHERE id = ?`,
               [
-                attempt.id,
-                JSON.stringify(attempt.settings),
                 attempt.vmId ?? null,
                 attempt.state ?? null,
                 instant(attempt.startedAt),
                 instant(attempt.terminatedAt),
                 now,
-                now,
-                workItemId,
+                attempt.id,
               ],
             )
-            .pipe(Effect.asVoid),
+            yield* saveInterval(attempt, now)
+          }),
+        )
+      const saveAttempt = (workItemId?: string) => (attempt: RemoteAttempt) =>
+        runPromise(recordAttempt(attempt, workItemId))
+
+      const ATTEMPT = `SELECT id, settings, vm_id, state, started_at, created_at
+                       FROM remote_checkout_attempt WHERE vm_id IS NOT NULL`
+      const surviving = `${ATTEMPT} AND state IS NOT 'TERMINATED'`
+
+      const microvmOf = (row: AttemptRow) =>
+        Effect.gen(function* () {
+          const settings = yield* Schema.decodeUnknownEffect(Settings)(
+            row.settings,
+          )
+          return {
+            // Suspension does not extend it.
+            endsAt:
+              (row.started_at ?? row.created_at) +
+              settings.lifetimeSeconds * 1000,
+            microvm: {
+              attempt: { id: row.id, settings, vmId: row.vm_id },
+              attemptsDirectory,
+              awsBinary,
+              saveAttempt: saveAttempt(),
+            },
+          }
+        })
+
+      /** AWS ends a MicroVM at its maximum lifetime; no need to ask. */
+      const recordExpiry = (row: AttemptRow) =>
+        Effect.gen(function* () {
+          if (row.state === "TERMINATED") return true
+          const { endsAt, microvm } = yield* microvmOf(row)
+          if ((yield* Clock.currentTimeMillis) < endsAt) return false
+          yield* recordAttempt({
+            ...microvm.attempt,
+            state: "TERMINATED",
+            terminatedAt: new Date(endsAt).toISOString(),
+          })
+          return true
+        })
+
+      const disconnect = (checkout: Checkout) => {
+        checkout.connection?.close()
+        checkout.connection = undefined
+        checkout.ready = false
+      }
+
+      /** Returns when the MicroVM will end, or undefined when it has. */
+      const suspend = (attemptId: string, checkout: Checkout) =>
+        Effect.gen(function* () {
+          disconnect(checkout)
+          const [row] = yield* sql.unsafe<AttemptRow>(
+            `${surviving} AND id = ?`,
+            [attemptId],
+          )
+          if (row === undefined || (yield* recordExpiry(row))) {
+            checkout.awake = false
+            return undefined
+          }
+          const { endsAt, microvm } = yield* microvmOf(row)
+          yield* settled(() => suspendRecordedMicrovm(microvm))
+          checkout.awake = false
+          return endsAt
+        })
+
+      /** Suspend a checkout once nothing has used it for a while. */
+      const suspendWhenIdle = (attemptId: string) =>
+        Effect.gen(function* () {
+          const checkout = checkoutOf(attemptId)
+          const { uses } = checkout
+          const whileIdle = <A, E>(effect: Effect.Effect<A, E>) =>
+            checkout.lock.withPermit(
+              Effect.suspend(() =>
+                checkout.uses === uses
+                  ? effect
+                  : Effect.succeed<A | undefined>(undefined),
+              ),
+            )
+          yield* Effect.gen(function* () {
+            yield* Effect.sleep(IDLE_BEFORE_SUSPENSION)
+            const endsAt = yield* whileIdle(suspend(attemptId, checkout)).pipe(
+              // Without a network it keeps running, and costing money.
+              Effect.tapError((error) =>
+                Effect.logWarning("Could not suspend an idle MicroVM", {
+                  attemptId,
+                  error,
+                }),
+              ),
+              Effect.retry(SUSPENSION_RETRY),
+            )
+            if (endsAt === undefined) return
+            yield* Effect.sleep(endsAt - (yield* Clock.currentTimeMillis))
+            yield* whileIdle(suspend(attemptId, checkout))
+          }).pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("Could not record the end of a MicroVM", {
+                attemptId,
+                error,
+              }),
+            ),
+            Effect.forkIn(scope),
+          )
+        })
+
+      const connect = (attemptId: string, checkout: Checkout) =>
+        Effect.gen(function* () {
+          const { connection } = checkout
+          if (connection && (yield* settled(() => connection.isAlive()))) return
+          disconnect(checkout)
+          const [row] = yield* sql.unsafe<AttemptRow>(`${ATTEMPT} AND id = ?`, [
+            attemptId,
+          ])
+          if (row === undefined)
+            return yield* Effect.fail(
+              new Error("This remote checkout has no recorded MicroVM."),
+            )
+          const ended = new Error(
+            `MicroVM ${row.vm_id} has ended, so files and commits that were not pushed are lost. The Session history and pushed commits are kept. Reset the Work Item to start again on a new MicroVM.`,
+          )
+          if (yield* recordExpiry(row)) return yield* Effect.fail(ended)
+          const server = options.openCodeServer
+          if (server === undefined || server.assertAvailable())
+            return yield* Effect.fail(
+              new Error(OWNED_OPENCODE_SERVER_MISSING_MESSAGE),
+            )
+          const { microvm } = yield* microvmOf(row)
+          checkout.awake = true
+          checkout.connection = yield* settled((signal) =>
+            reconnect({ ...microvm, openCode: server, signal }),
+          ).pipe(
+            Effect.mapError((error) =>
+              error instanceof MicrovmEnded
+                ? ended
+                : new Error(
+                    `The remote checkout is not connected: ${error instanceof Error ? error.message : "unknown failure."} Retry connects to it again.`,
+                  ),
+            ),
+          )
+        }).pipe(Effect.mapError(stepFailure))
+
+      const hold = <A, E, R>(
+        directory: string,
+        effect: Effect.Effect<A, E, R>,
+      ): Effect.Effect<A, E | LifecycleStepFailedError, R> => {
+        const attemptId = machineOfDirectory(directory)
+        if (attemptId === undefined)
+          return Effect.fail(
+            new LifecycleStepFailedError({
+              message: "This Work Item has no remote checkout.",
+            }),
+          )
+        return Effect.acquireUseRelease(
+          Effect.sync(() => {
+            const checkout = checkoutOf(attemptId)
+            checkout.holds += 1
+            checkout.uses += 1
+            return checkout
+          }),
+          (checkout) =>
+            checkout.lock
+              .withPermit(
+                Effect.suspend(() =>
+                  checkout.ready
+                    ? Effect.void
+                    : connect(attemptId, checkout).pipe(
+                        Effect.tap(() =>
+                          Effect.sync(() => {
+                            checkout.ready = true
+                          }),
+                        ),
+                      ),
+                ),
+              )
+              .pipe(Effect.andThen(effect)),
+          (checkout) =>
+            Effect.suspend(() => {
+              checkout.holds -= 1
+              if (checkout.holds > 0) return Effect.void
+              checkout.ready = false
+              return suspendWhenIdle(attemptId)
+            }),
         )
       }
+
+      // Steps have stopped by now, so nothing uses these checkouts any more.
+      yield* Effect.addFinalizer(() =>
+        Effect.forEach(
+          [...checkouts].filter(([, { awake }]) => awake),
+          ([attemptId, checkout]) =>
+            checkout.lock
+              .withPermit(suspend(attemptId, checkout))
+              .pipe(
+                Effect.catch((error) =>
+                  Effect.logWarning(
+                    "Could not suspend a MicroVM; it keeps running until the Harness starts again or its lifetime ends",
+                    { attemptId, error },
+                  ),
+                ),
+              ),
+          { concurrency: "unbounded", discard: true },
+        ),
+      )
+
+      // A Harness that stopped abruptly may have left MicroVMs running. Work
+      // that needs one connects to it; the others are suspended.
+      if (options.reconcile !== false)
+        yield* Effect.forEach(
+          yield* sql.unsafe<AttemptRow>(surviving),
+          ({ id }) => {
+            // The recorded state may be out of date.
+            checkoutOf(id).awake = true
+            return suspendWhenIdle(id)
+          },
+          { discard: true },
+        )
 
       return {
         requireReady: (repository, miseConfig) =>
@@ -182,9 +527,16 @@ export const remoteWorkItemCheckoutLayer = (options: {
                         }),
                     }))()
                   starting.then(
-                    ({ directory, dispose }) => {
-                      connected.set(workItemId, dispose)
-                      resume(Effect.succeed({ directory }))
+                    ({ directory, connection }) => {
+                      const attemptId = machineOfDirectory(directory) ?? ""
+                      const checkout = checkoutOf(attemptId)
+                      checkout.connection = connection
+                      checkout.awake = true
+                      resume(
+                        suspendWhenIdle(attemptId).pipe(
+                          Effect.as({ directory }),
+                        ),
+                      )
                     },
                     (error: unknown) => resume(Effect.fail(stepFailure(error))),
                   )
@@ -195,7 +547,6 @@ export const remoteWorkItemCheckoutLayer = (options: {
                       new Error("The remote checkout was interrupted."),
                     )
                     const checkout = await starting.catch(() => undefined)
-                    connected.delete(workItemId)
                     await checkout?.dispose()
                   }).pipe(
                     Effect.catch((error) =>
@@ -209,6 +560,7 @@ export const remoteWorkItemCheckoutLayer = (options: {
               ),
             ),
           ),
+        hold,
         run: (input) => {
           const server = options.openCodeServer
           return server === undefined || server.assertAvailable()
@@ -217,53 +569,32 @@ export const remoteWorkItemCheckoutLayer = (options: {
                   message: OWNED_OPENCODE_SERVER_MISSING_MESSAGE,
                 }),
               )
-            : runRemoteCommand(server, input).pipe(Effect.mapError(stepFailure))
+            : hold(
+                input.directory,
+                runRemoteCommand(server, input).pipe(
+                  Effect.mapError(stepFailure),
+                ),
+              )
         },
         terminate: (workItemId) =>
           Effect.gen(function* () {
-            const dispose = connected.get(workItemId)
-            connected.delete(workItemId)
-            // The recorded attempt below still has to be confirmed terminated.
-            if (dispose)
-              yield* Effect.tryPromise(dispose).pipe(
-                Effect.catch((error) =>
-                  Effect.logWarning(
-                    "Could not dispose a connected remote checkout",
-                    { workItemId, error },
-                  ),
-                ),
-              )
-            const attempts = yield* sql.unsafe<{
-              id: string
-              settings: string
-              vm_id: string
-              created_at: number
-            }>(
-              `SELECT id, settings, vm_id, created_at
-               FROM remote_checkout_attempt
-               WHERE work_item_id = ? AND vm_id IS NOT NULL
-                 AND state IS NOT 'TERMINATED'`,
+            const attempts = yield* sql.unsafe<AttemptRow>(
+              `${surviving} AND work_item_id = ?`,
               [workItemId],
             )
-            for (const { id, settings: json, vm_id, created_at } of attempts) {
-              const settings = yield* Schema.decodeUnknownEffect(Settings)(json)
-              // AWS has already ended a MicroVM that outlived its lifetime.
-              if (created_at + settings.lifetimeSeconds * 1000 <= Date.now())
-                continue
-              yield* Effect.tryPromise(() =>
-                terminateRecordedMicrovm({
-                  attempt: { id, settings, vmId: vm_id },
-                  attemptsDirectory,
-                  awsBinary,
-                  saveAttempt: saveAttempt(workItemId),
+            for (const row of attempts) {
+              const checkout = checkoutOf(row.id)
+              yield* checkout.lock.withPermit(
+                Effect.gen(function* () {
+                  disconnect(checkout)
+                  if (yield* recordExpiry(row)) return
+                  const { microvm } = yield* microvmOf(row)
+                  yield* settled(() => terminateRecordedMicrovm(microvm))
                 }),
               )
+              checkout.awake = false
             }
-          }).pipe(
-            Effect.mapError((error) =>
-              stepFailure("cause" in error ? error.cause : error),
-            ),
-          ),
+          }).pipe(Effect.mapError(stepFailure)),
       }
     }),
   )

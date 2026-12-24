@@ -418,6 +418,7 @@ describe("runMigrations", () => {
           { name: "20261223090000_repository_pull_request_count" },
           { name: "20261223120000_repository_credential" },
           { name: "20261223150000_remote_work_item" },
+          { name: "20261224120000_remote_checkout_interval" },
         ])
       }).pipe(Effect.provide(SqliteTest)),
     )

@@ -3,6 +3,7 @@ import {
   AGENT_BACKEND_IDS,
   ActiveAgentBackend,
   type AgentBackendBlockedError,
+  type AgentBackendError,
   type AgentBackendId,
   type AgentBackendRegistration,
   type AgentBackendRuntimeStatus,
@@ -82,11 +83,11 @@ export const stubActiveAgentBackendLayer = (
     readonly startTurn: (
       backendId: AgentBackendId,
       input: StartTurnInput,
-    ) => Effect.Effect<AgentTurnResult, never>
+    ) => Effect.Effect<AgentTurnResult, AgentBackendError>
     readonly continueTurn: (
       backendId: AgentBackendId,
       input: ContinueTurnInput,
-    ) => Effect.Effect<AgentTurnResult, never>
+    ) => Effect.Effect<AgentTurnResult, AgentBackendError>
     readonly getSessionTelemetry: ActiveAgentBackend["Service"]["getSessionTelemetry"]
     readonly verifyImplementStopped: NonNullable<
       ActiveAgentBackend["Service"]["verifyImplementStopped"]

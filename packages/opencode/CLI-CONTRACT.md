@@ -283,6 +283,11 @@ Harness commands use `POST /api/shell` with `cwd` set to the checkout, then
 `GET /api/shell/{id}`, `GET /api/shell/{id}/output` and
 `DELETE /api/shell/{id}`.
 
+The Harness disconnects the worker before it suspends a MicroVM. To reconnect,
+also after a Harness restart, the checkout service starts the paired worker
+with no invitation. OpenCode keeps the pairing in its data directory, so the
+Machine and its Sessions stay the same.
+
 `apps/harness/test/remote-lifecycle-contract.test.ts` covers this with the real
 Lifecycle Steps, a Machine worker and a scripted model.
 

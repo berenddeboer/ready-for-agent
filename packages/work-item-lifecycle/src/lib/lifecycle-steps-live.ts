@@ -32,7 +32,7 @@ import { commit } from "./commit.js"
 import { createPr } from "./create-pr.js"
 import { createWorktree } from "./create-worktree.js"
 import { decidePrMerge } from "./decide-pr-merge.js"
-import type { LifecycleStepFailedError } from "./errors.js"
+import { LifecycleStepFailedError } from "./errors.js"
 import { implement } from "./implement.js"
 import {
   implementFingerprint,
@@ -135,6 +135,22 @@ export const LifecycleStepsLive = Layer.effect(
             : { ...input, trackTurnStop: tracker },
         ),
       )
+    /** A turn in a remote checkout needs its MicroVM until it ends. */
+    const holdingCheckout = <A, E, R>(
+      input: StartTurnInput,
+      turn: Effect.Effect<A, E, R>,
+    ) =>
+      isRemoteDirectory(input.cwd)
+        ? remoteCheckout
+            .hold(input.cwd, turn)
+            .pipe(
+              Effect.mapError((error) =>
+                error instanceof LifecycleStepFailedError
+                  ? new AgentBackendConfigError({ message: error.message })
+                  : error,
+              ),
+            )
+        : turn
     const routedAgentBackend = AgentBackend.of({
       startTurn: (input) =>
         Effect.gen(function* () {
@@ -142,9 +158,12 @@ export const LifecycleStepsLive = Layer.effect(
           if (captured === null) {
             return yield* fallbackAgentBackend.startTurn(input)
           }
-          return yield* activeAgentBackend.startTurn(
-            captured,
-            yield* withStopTracker(input),
+          return yield* holdingCheckout(
+            input,
+            activeAgentBackend.startTurn(
+              captured,
+              yield* withStopTracker(input),
+            ),
           )
         }),
       continueTurn: (input) =>
@@ -153,9 +172,12 @@ export const LifecycleStepsLive = Layer.effect(
           if (captured === null) {
             return yield* fallbackAgentBackend.continueTurn(input)
           }
-          return yield* activeAgentBackend.continueTurn(
-            captured,
-            yield* withStopTracker(input),
+          return yield* holdingCheckout(
+            input,
+            activeAgentBackend.continueTurn(
+              captured,
+              yield* withStopTracker(input),
+            ),
           )
         }),
       inspect: (input) =>
@@ -207,11 +229,14 @@ export const LifecycleStepsLive = Layer.effect(
       })
       return requireConnected.pipe(
         Effect.andThen(
-          withServices(
-            effect.pipe(
-              Effect.provide(remoteCheckoutAccess(remoteCheckout, directory)),
-            ),
-          ).pipe(Effect.tapError(() => requireConnected)),
+          remoteCheckout.hold(
+            directory,
+            withServices(
+              effect.pipe(
+                Effect.provide(remoteCheckoutAccess(remoteCheckout, directory)),
+              ),
+            ).pipe(Effect.tapError(() => requireConnected)),
+          ),
         ),
       )
     }
@@ -235,8 +260,8 @@ export const LifecycleStepsLive = Layer.effect(
         isRemoteDirectory(cwd)
           ? remoteImplementFingerprint(remoteCheckout, cwd)
           : withServices(implementFingerprint(cwd)),
-      // Only asked after a Harness crash, which also ends the connection to
-      // the MicroVM. Null makes Implement continue rather than reuse a reply.
+      // Only asked when a Harness crash prevented a fingerprint. Null makes
+      // Implement continue rather than reuse a reply.
       unchangedSinceImplementReply: (cwd, completedAt) =>
         isRemoteDirectory(cwd)
           ? Effect.succeed(null)

@@ -125,6 +125,22 @@ let status = "unprepared"
 let harness: Bun.ServerWebSocket<undefined> | undefined
 let worker: Bun.ServerWebSocket<undefined> | undefined
 let child: Bun.Subprocess | undefined
+/** Resolves once the worker of every earlier connection has exited. */
+let stopped: Promise<unknown> = Promise.resolve()
+
+// Stopping the worker also ends the commands it was running.
+function stopWorker() {
+  // Bun runs close handlers synchronously, so forget the worker first.
+  const link = worker
+  worker = undefined
+  link?.close()
+  if (!child) return
+  const stopping = child
+  child = undefined
+  stopping.kill()
+  const force = setTimeout(() => stopping.kill("SIGKILL"), 5_000)
+  stopped = stopping.exited.then(() => clearTimeout(force))
+}
 
 // Bun returns -1 for a queued send and 0 for a dropped frame.
 Bun.serve<undefined>({
@@ -138,15 +154,17 @@ Bun.serve<undefined>({
     open(socket) {
       worker = socket
     },
-    message(_socket, bytes) {
+    message(socket, bytes) {
       if (
+        socket !== worker ||
         typeof bytes === "string" ||
         !harness ||
         harness.sendBinary(bytes) === 0
       )
-        worker?.close()
+        socket.close()
     },
-    close() {
+    close(socket) {
+      if (socket !== worker) return
       worker = undefined
       harness?.close()
     },
@@ -161,13 +179,7 @@ Bun.serve<undefined>({
     const path = new URL(request.url).pathname
     if (path === "/checkout" && request.method === "GET")
       return new Response(status)
-    if (
-      path === "/machine" &&
-      status === "ready" &&
-      !harness &&
-      !child &&
-      server.upgrade(request)
-    )
+    if (path === "/machine" && status === "ready" && server.upgrade(request))
       return
     if (path !== "/checkout" || request.method !== "POST")
       return new Response(null, { status: 404 })
@@ -197,33 +209,42 @@ Bun.serve<undefined>({
   },
   websocket: {
     open(socket) {
+      // After a suspension or a lost network the old connection may never
+      // close here, so an authenticated new one replaces it.
+      const replaced = harness
       harness = socket
+      replaced?.close()
+      stopWorker()
     },
-    message(socket, bytes) {
-      if (!child && typeof bytes === "string") {
-        child = Bun.spawn(
-          [process.execPath, join(import.meta.dir, "machine-worker.js")],
-          {
-            cwd: home,
-            env,
-            stdin: new Blob([bytes]),
-            stdout: "ignore",
-            stderr: "ignore",
-          },
-        )
-        void child.exited.then(() => socket.close())
-      } else if (
-        typeof bytes === "string" ||
-        !worker ||
-        worker.sendBinary(bytes) === 0
-      ) {
-        socket.close()
+    async message(socket, bytes) {
+      if (socket !== harness) return
+      if (typeof bytes !== "string") {
+        if (!worker || worker.sendBinary(bytes) === 0) socket.close()
+        return
       }
+      // The invitation of a new worker, or nothing to reconnect a paired one.
+      if (child) return socket.close()
+      await stopped
+      if (socket !== harness || child) return
+      const started = Bun.spawn(
+        [process.execPath, join(import.meta.dir, "machine-worker.js")],
+        {
+          cwd: home,
+          env,
+          stdin: new Blob([bytes]),
+          stdout: "ignore",
+          stderr: "ignore",
+        },
+      )
+      child = started
+      void started.exited.then(() => {
+        if (child === started) socket.close()
+      })
     },
-    close() {
+    close(socket) {
+      if (socket !== harness) return
       harness = undefined
-      worker?.close()
-      child?.kill()
+      stopWorker()
     },
   },
 })

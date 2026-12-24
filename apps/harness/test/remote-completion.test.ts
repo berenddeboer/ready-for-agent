@@ -2,7 +2,8 @@
  * Drives remote Work Items to completion. The lifecycle, its steps and the
  * MicroVM bookkeeping are real. A local shell behind OpenCode's shell API
  * stands in for the MicroVM, a bare repository for GitHub's Git remote, and
- * scripts for the agent, the GitHub API and the AWS CLI.
+ * scripts for the agent, the GitHub API and the AWS CLI. The clock only moves
+ * when a test moves it.
  */
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -10,7 +11,11 @@ import { join } from "node:path"
 import { BunServices } from "@effect/platform-bun"
 import { Effect, Layer, Schema } from "effect"
 import { SqlClient } from "effect/sql"
-import { AgentBackend } from "@ready-for-agent/agent-backend"
+import { TestClock } from "effect/testing"
+import {
+  AgentBackend,
+  AgentBackendExitError,
+} from "@ready-for-agent/agent-backend"
 import { DatabaseTest } from "@ready-for-agent/db/test"
 import { DbService, DbServiceLive } from "@ready-for-agent/db-service"
 import { GitHubRequestError } from "@ready-for-agent/github-service"
@@ -22,6 +27,7 @@ import { SqliteQueueServiceLive } from "@ready-for-agent/sqlite-queue-service"
 import {
   LifecycleStepsLive,
   SharedCapacityGateLive,
+  WorkItemId,
   WorkItemLifecycle,
   WorkItemLifecycleLive,
   stubActiveAgentBackendLayer,
@@ -30,13 +36,16 @@ import {
   stubGitLabServiceLayer,
   stubLinearServiceLayer,
 } from "@ready-for-agent/work-item-lifecycle"
+import { reconnectRemoteCheckout } from "../src/server/remote-checkout.js"
 import { remoteWorkItemCheckoutLayer } from "../src/server/remote-work-item-checkout.js"
+import { makeMicrovmAws } from "./microvm-aws.fixture.js"
 import { expect, setDefaultTimeout, test } from "bun:test"
 
 setDefaultTimeout(30_000)
 
 const machine = "rfa-completion"
 const vmId = "mvm-completion"
+const startedAt = Date.parse("2026-12-24T00:00:00Z")
 
 const git = (cwd: string, ...args: string[]) => {
   const result = Bun.spawnSync(["git", ...args], { cwd })
@@ -56,15 +65,17 @@ type World = {
   readonly prompts: { readonly prompt: string; readonly cwd: string }[]
   /** What the agent does and answers, by the first matching prompt text. */
   readonly agent: [text: string, act: () => Promise<string> | string][]
+  /** Fails each turn after the agent has acted. */
+  agentFailure: AgentBackendExitError | null
   checks: { externalId: string; name: string; outcome: "green" | "red" }[]
   createFailure: string | null
-  /** The MicroVM's Machine is still connected. */
+  /** The MicroVM's Machine is connected. */
   online: boolean
+  /** GitHub is still running checks. */
+  pending: boolean
   /** Automated review feedback on the pull request. */
   feedback: boolean
-  /** AWS refuses to terminate and keeps reporting the MicroVM as running. */
-  stuck: (stuck: boolean) => Promise<void>
-  readonly awsCalls: () => Promise<string>
+  readonly aws: Awaited<ReturnType<typeof makeMicrovmAws>>
 }
 
 const withWorld = async (test: (world: World) => Promise<void>) => {
@@ -84,19 +95,7 @@ const withWorld = async (test: (world: World) => Promise<void>) => {
     git(host, "add", ".")
     git(host, "commit", "-qm", "base")
     git(host, "push", "-q", "-u", "origin", "main")
-    await writeFile(
-      path("aws"),
-      `#!/bin/sh
-echo "$2" >> '${path("aws-calls")}'
-if [ -e '${path("stuck")}' ]; then
-  [ "$2" = get-microvm ] || exit 1
-  echo '{"state":"RUNNING"}'
-elif [ "$2" = get-microvm ]; then
-  echo '{"state":"TERMINATED","terminatedAt":"2026-12-24T01:00:00Z"}'
-fi
-`,
-      { mode: 0o700 },
-    )
+    const aws = await makeMicrovmAws(root)
     await test({
       host,
       remote,
@@ -121,17 +120,15 @@ fi
           },
         ],
       ],
+      agentFailure: null,
       checks: [],
       createFailure: null,
       online: true,
       feedback: false,
-      stuck: (stuck) =>
-        stuck ? writeFile(path("stuck"), "") : rm(path("stuck")),
-      awsCalls: () =>
-        Bun.file(path("aws-calls"))
-          .text()
-          .catch(() => ""),
+      pending: false,
+      aws,
     })
+    expect(await aws.conflicts()).toBe("")
   } finally {
     await rm(root, { recursive: true, force: true })
   }
@@ -223,13 +220,24 @@ const pushAsPerson = async (
 }
 
 const makeLayer = (world: World, baseUrl: string) => {
+  const connect = () => {
+    world.online = true
+    return {
+      isAlive: async () => world.online,
+      close: () => {
+        world.online = false
+      },
+    }
+  }
   let pullRequest: "none" | "draft" | "ready" | "merged" = "none"
   const act = (input: { prompt: string; cwd: string }) =>
-    Effect.promise(async () => {
+    Effect.gen(function* () {
       world.prompts.push(input)
       const scripted = world.agent.find(([text]) => input.prompt.includes(text))
       if (!scripted) throw new Error(`Unscripted prompt: ${input.prompt}`)
-      return { sessionId: "ses_remote", assistantText: await scripted[1]() }
+      const assistantText = yield* Effect.promise(async () => scripted[1]())
+      if (world.agentFailure) return yield* world.agentFailure
+      return { sessionId: "ses_remote", assistantText }
     })
   const steps = LifecycleStepsLive.pipe(
     Layer.provide(
@@ -247,6 +255,7 @@ const makeLayer = (world: World, baseUrl: string) => {
             return {
               id: vmId,
               directory: `${machine}:~/repo`,
+              connection: connect(),
               dispose: async () => undefined,
             }
           },
@@ -260,7 +269,12 @@ const makeLayer = (world: World, baseUrl: string) => {
         keymaxxerEnabled: true,
         attemptsDirectory: world.attempts,
         cwd: world.host,
-        awsBinary: join(world.attempts, "../aws"),
+        awsBinary: world.aws.binary,
+        reconnect: (microvm) =>
+          reconnectRemoteCheckout({
+            ...microvm,
+            connectCheckout: async () => connect(),
+          }),
       }),
     ),
     Layer.provide(
@@ -305,9 +319,11 @@ const makeLayer = (world: World, baseUrl: string) => {
           }),
         getPullRequestCheckStatus: () =>
           Effect.sync(() => ({
-            _tag: world.checks.some(({ outcome }) => outcome === "red")
-              ? ("failed" as const)
-              : ("succeeded" as const),
+            _tag: world.pending
+              ? ("pending" as const)
+              : world.checks.some(({ outcome }) => outcome === "red")
+                ? ("failed" as const)
+                : ("succeeded" as const),
             terminalChecks: world.checks,
             mergeability: conflicts(world)
               ? ("conflicting" as const)
@@ -366,6 +382,12 @@ const makeLayer = (world: World, baseUrl: string) => {
     Layer.provideMerge(DbServiceLive),
     Layer.provideMerge(SqliteQueueServiceLive),
     Layer.provideMerge(DatabaseTest),
+    // Set before anything sleeps, or every sleep since 1970 would run.
+    Layer.provideMerge(
+      Layer.effectDiscard(TestClock.setTime(startedAt)).pipe(
+        Layer.provideMerge(TestClock.layer()),
+      ),
+    ),
   )
 }
 
@@ -456,6 +478,50 @@ const vmState = Effect.gen(function* () {
   return rows.map(({ state }) => state)
 })
 
+const awsCount = (world: World, action: string) =>
+  Effect.promise(() => world.aws.count(action))
+
+const minute = 60_000
+/** The observed intervals, in whole minutes since the start. */
+const intervals = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient
+  const rows = yield* sql.unsafe<{
+    state: string
+    started_at: number
+    ended_at: number | null
+  }>("SELECT * FROM remote_checkout_interval ORDER BY started_at, rowid")
+  return rows.map((row) => [
+    row.state,
+    ...[row.started_at, row.ended_at].map((at) =>
+      at === null ? null : (at - startedAt) / minute,
+    ),
+  ])
+})
+
+/** Let time pass while the Work Item waits, until the MicroVM is suspended. */
+const waitUntilSuspended = Effect.gen(function* () {
+  yield* TestClock.adjust("1 minute")
+  for (let tries = 0; tries < 500; tries++) {
+    if ((yield* vmState)[0] === "SUSPENDED") return
+    yield* Effect.promise(() => Bun.sleep(10))
+  }
+  throw new Error("The MicroVM is still running.")
+})
+
+/** Run queued Step Runs until one that watches the checks is queued. */
+const drainToWatch = (workItemId: string) =>
+  Effect.gen(function* () {
+    const lifecycle = yield* WorkItemLifecycle
+    for (let steps = 0; steps < 30; steps++) {
+      const { stepRuns } = yield* lifecycle.getWorkItem(workItemId)
+      const queued = stepRuns.find(({ status }) => status === "queued")
+      if (!queued) throw new Error("Nothing is queued.")
+      if (queued.step === "watch_pr_status_checks") return queued.id
+      yield* lifecycle.runStep(queued.id)
+    }
+    throw new Error("The checks are not watched.")
+  })
+
 const count = (calls: readonly string[], call: string) =>
   calls.filter((entry) => entry === call).length
 
@@ -465,7 +531,7 @@ test("commits, publishes and merges a remote change, then ends its MicroVM", () 
     return runWorkItem(world, "always", (id) =>
       Effect.gen(function* () {
         const lifecycle = yield* WorkItemLifecycle
-        yield* Effect.promise(() => world.stuck(true))
+        yield* Effect.promise(() => world.aws.stuck(true))
         const uncleaned = yield* drain(id)
         expect(uncleaned.state).toBe("local_cleanup")
         expect(uncleaned.stepRuns.at(-1)).toMatchObject({
@@ -479,7 +545,7 @@ test("commits, publishes and merges a remote change, then ends its MicroVM", () 
         const published = ["create draft", "mark ready", "merge"]
         expect(world.github).toEqual(published)
 
-        yield* Effect.promise(() => world.stuck(false))
+        yield* Effect.promise(() => world.aws.stuck(false))
         yield* lifecycle.retry(id)
         const completed = yield* drain(id)
         expect(completed).toMatchObject({
@@ -623,10 +689,11 @@ test("leaves the merge to a person when the Merge Policy says so", () =>
         const lifecycle = yield* WorkItemLifecycle
         expect((yield* drain(id)).state).toBe("needs_human")
         expect(world.github).toEqual(["create draft", "mark ready"])
-        expect(yield* vmState).toEqual(["RUNNING"])
+        yield* waitUntilSuspended
 
         yield* lifecycle.continueAfterHumanPrOutcome(id, "merged")
         expect((yield* drain(id)).state).toBe("complete")
+        expect(yield* awsCount(world, "resume-microvm")).toBe(0)
         expect(yield* vmState).toEqual(["TERMINATED"])
       }),
     ),
@@ -923,24 +990,29 @@ for (const problem of ["check", "conflict"] as const) {
       start(world)
       world.agent.unshift([
         act,
-        () => {
+        async () => {
           world.online = false
+          await world.aws.become("TERMINATED")
           return reply("PROCESSED")
         },
       ])
       return runWorkItem(world, "always", (id) =>
         Effect.gen(function* () {
           const lifecycle = yield* WorkItemLifecycle
-          const lost = {
+          const lost = (reason: string) => ({
             status: "failed",
             reasonMessage: expect.stringMatching(
-              /is not connected.*fix the pull request on GitHub yourself/,
+              `${reason}.*fix the pull request on GitHub yourself`,
             ),
-          }
-          expect((yield* drain(id)).stepRuns.at(-1)).toMatchObject(lost)
+          })
+          expect((yield* drain(id)).stepRuns.at(-1)).toMatchObject(
+            lost("is not connected"),
+          )
           const turns = world.prompts.length
           yield* lifecycle.retry(id)
-          expect((yield* drain(id)).stepRuns.at(-1)).toMatchObject(lost)
+          expect((yield* drain(id)).stepRuns.at(-1)).toMatchObject(
+            lost("has ended.*not pushed are lost"),
+          )
           expect(world.prompts).toHaveLength(turns)
 
           // A person's repair needs no MicroVM to continue.
@@ -1053,9 +1125,172 @@ test("closes the Issue without a pull request when nothing changed", () =>
           "main",
         )
         expect(yield* vmState).toEqual(["TERMINATED"])
-        expect(yield* Effect.promise(world.awsCalls)).toContain(
-          "terminate-microvm",
+        expect(yield* awsCount(world, "terminate-microvm")).toBe(1)
+      }),
+    )
+  }))
+
+test("waits for checks with a suspended MicroVM and wakes it only to repair", () =>
+  withWorld((world) => {
+    world.pending = true
+    let unpushed = ""
+    world.agent.unshift([
+      "failing checks",
+      async () => {
+        unpushed = await Bun.file(join(world.repo, "../notes")).text()
+        await commitInCheckout(world, "repaired\n")
+        world.pending = true
+        return reply("PROCESSED")
+      },
+    ])
+    return runWorkItem(world, "always", (id) =>
+      Effect.gen(function* () {
+        const lifecycle = yield* WorkItemLifecycle
+        const poll = Effect.gen(function* () {
+          yield* lifecycle.runStep(yield* drainToWatch(id))
+        })
+        yield* poll
+        yield* Effect.promise(() =>
+          writeFile(join(world.repo, "../notes"), "kept"),
+        )
+        yield* waitUntilSuspended
+        const calls = yield* Effect.promise(world.aws.calls)
+        for (let polls = 0; polls < 4; polls++) {
+          yield* TestClock.adjust("1 minute")
+          yield* poll
+        }
+        yield* Effect.promise(() => Bun.sleep(100))
+        expect(yield* Effect.promise(world.aws.calls)).toBe(calls)
+        expect(yield* intervals).toEqual([
+          ["running", 0, 1],
+          ["suspended", 1, null],
+        ])
+
+        // The failure is seen without the MicroVM; repairing it needs one.
+        world.pending = false
+        world.checks = [red]
+        yield* poll
+        expect(yield* Effect.promise(world.aws.calls)).toBe(calls)
+        yield* drainToWatch(id)
+        expect(unpushed).toBe("kept")
+        expect(yield* awsCount(world, "resume-microvm")).toBe(1)
+        yield* waitUntilSuspended
+
+        // A repeated delivery of a finished step does nothing.
+        const { stepRuns } = yield* lifecycle.getWorkItem(id)
+        const turns = world.prompts.length
+        for (const { id: stepRunId, status } of stepRuns)
+          if (status === "succeeded") yield* lifecycle.runStep(stepRunId)
+        expect(world.prompts).toHaveLength(turns)
+        expect(yield* awsCount(world, "resume-microvm")).toBe(1)
+
+        world.pending = false
+        world.checks = [green]
+        expect((yield* drain(id)).state).toBe("complete")
+        expect(world.github).toEqual(["create draft", "mark ready", "merge"])
+        expect(yield* awsCount(world, "resume-microvm")).toBe(1)
+        expect(yield* awsCount(world, "terminate-microvm")).toBe(1)
+        expect(yield* intervals).toEqual([
+          ["running", 0, 1],
+          ["suspended", 1, 5],
+          ["running", 5, 6],
+          ["suspended", 6, 60],
+        ])
+        expect(new Set(world.prompts.map(({ cwd }) => cwd))).toEqual(
+          new Set([`${machine}:~/repo`]),
         )
       }),
     )
   }))
+
+const agentFailure = (classification?: "retryable_provider_error") =>
+  AgentBackendExitError.new({
+    exitCode: 1,
+    cwd: `${machine}:~/repo`,
+    sessionId: "ses_remote",
+    message: "The agent stopped",
+    ...(classification === undefined ? {} : { classification }),
+  })
+
+type Wait = {
+  readonly begin: (world: World) => void
+  /** Bring the Work Item to its wait, and leave it again. */
+  readonly enter?: (id: string) => Effect.Effect<unknown, unknown, Services>
+  readonly leave: (id: string) => Effect.Effect<unknown, unknown, Services>
+}
+const retry: Wait["leave"] = (id) =>
+  Effect.gen(function* () {
+    yield* (yield* WorkItemLifecycle).retry(id)
+  })
+const waits: Record<string, Wait> = {
+  "a failed implementation": {
+    begin: (world) => {
+      world.agentFailure = agentFailure()
+    },
+    leave: retry,
+  },
+  "Provider Recovery": {
+    begin: (world) => {
+      world.agentFailure = agentFailure("retryable_provider_error")
+    },
+    leave: (id) =>
+      Effect.gen(function* () {
+        yield* TestClock.adjust("30 minutes")
+        const [episode] = yield* (yield* SqlClient.SqlClient).unsafe<{
+          generation: number
+          next_attempt_at: number
+        }>("SELECT generation, next_attempt_at FROM provider_recovery_episode")
+        if (!episode) throw new Error("Provider Recovery is not scheduled.")
+        yield* (yield* WorkItemLifecycle).wakeProviderRecovery({
+          workItemId: Schema.decodeUnknownSync(WorkItemId)(id),
+          generation: episode.generation,
+          nextAttemptAt: episode.next_attempt_at,
+        })
+      }),
+  },
+  Pause: {
+    begin: () => undefined,
+    enter: (id) =>
+      Effect.gen(function* () {
+        yield* (yield* WorkItemLifecycle).pause(id)
+      }),
+    leave: (id) =>
+      Effect.gen(function* () {
+        yield* (yield* WorkItemLifecycle).start(id)
+      }),
+  },
+}
+
+for (const [name, { begin, enter, leave }] of Object.entries(waits))
+  test(`suspends the MicroVM during ${name} and continues in it`, () =>
+    withWorld((world) => {
+      world.checks = [green]
+      begin(world)
+      return runWorkItem(world, "always", (id) =>
+        Effect.gen(function* () {
+          const lifecycle = yield* WorkItemLifecycle
+          for (;;) {
+            const { stepRuns } = yield* lifecycle.getWorkItem(id)
+            const last = stepRuns.at(-1)
+            if (last?.status !== "queued") break
+            if (stepRuns.some(({ step }) => step === "assess_changes")) break
+            if (stepRuns.filter(({ step }) => step === "implement").length > 1)
+              break
+            yield* lifecycle.runStep(last.id)
+          }
+          if (enter) yield* enter(id)
+          yield* waitUntilSuspended
+          const answer = () => Bun.file(join(world.repo, "answer")).text()
+          expect(yield* Effect.promise(answer)).toBe("right\n")
+
+          world.agentFailure = null
+          yield* leave(id)
+          const { state, stepRuns } = yield* drain(id)
+          expect(stepRuns.at(-1)?.reasonMessage).toBeNull()
+          expect(state).toBe("complete")
+          expect(yield* awsCount(world, "resume-microvm")).toBe(1)
+          expect(yield* vmState).toEqual(["TERMINATED"])
+          expect(count(world.github, "create draft")).toBe(1)
+        }),
+      )
+    }))

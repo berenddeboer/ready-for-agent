@@ -31,7 +31,19 @@ export interface RemoteCheckoutShape {
     readonly branch: string
   }) => Effect.Effect<{ readonly directory: string }, LifecycleStepFailedError>
   /**
-   * Run a shell command in a connected checkout. A missing or disconnected
+   * Keep a checkout running and connected for as long as `effect` runs. A
+   * suspended MicroVM is resumed and a lost connection made again first. Once
+   * lost during `effect`, it is only made again for the next one.
+   *
+   * A checkout that nothing holds is suspended after a short while. Anything
+   * that waits therefore must not hold it.
+   */
+  readonly hold: <A, E, R>(
+    directory: string,
+    effect: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E | LifecycleStepFailedError, R>
+  /**
+   * Run a shell command in a checkout, holding it meanwhile. A disconnected
    * MicroVM fails; interruption stops the command.
    */
   readonly run: (input: {
@@ -62,6 +74,8 @@ export const RemoteCheckout = Context.Reference<RemoteCheckoutShape>(
           new RemoteExecutionUnavailableError({ message: unavailable }),
         ),
       launch: () =>
+        Effect.fail(new LifecycleStepFailedError({ message: unavailable })),
+      hold: () =>
         Effect.fail(new LifecycleStepFailedError({ message: unavailable })),
       run: () =>
         Effect.fail(new LifecycleStepFailedError({ message: unavailable })),
