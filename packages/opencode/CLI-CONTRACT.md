@@ -262,6 +262,30 @@ exchanges protocol 3 frames with OpenCode over that bridge. The GitHub token
 is delivered to the VM checkout service separately and does not enter the
 OpenCode API or Machine link.
 
+### Remote checkouts
+
+The Harness-owned server also loads a plugin the Harness writes to a temporary
+directory and names in `plugins` of `OPENCODE_CONFIG_CONTENT`. A turn whose
+directory is `machine:~/path` uses the HTTP API before `run --session`:
+
+- `POST /api/session` creates the Session in a neutral host directory, with the
+  checkout in its metadata.
+- `POST /api/rpc/{pluginID}/enter` makes the plugin call
+  the built-in `cd` tool, which is the only way to set a Machine directory. The
+  turn starts only when that succeeds.
+- `GET /api/experimental/machine` is polled during the turn. A lost Machine
+  ends the turn.
+
+The plugin's `execute.before` hook refuses tools that act on the host, and
+paths naming another environment, for that Session and its subagents.
+
+Harness commands use `POST /api/shell` with `cwd` set to the checkout, then
+`GET /api/shell/{id}`, `GET /api/shell/{id}/output` and
+`DELETE /api/shell/{id}`.
+
+`apps/harness/test/remote-lifecycle-contract.test.ts` covers this with the real
+Lifecycle Steps, a Machine worker and a scripted model.
+
 The local fixture pairs through authenticated `POST /api/experimental/machine` with a name
 and a URL reach pointing to the same loopback server's
 `ws://127.0.0.1:<port>/api/experimental/machine/link`. Only the one-use

@@ -6,7 +6,8 @@ const repo = join(home, "repo")
 const credentials = dirname(home)
 const env = {
   HOME: home,
-  PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+  // Agent commands and hooks need the tools `mise install` adds.
+  PATH: `${home}/.local/share/mise/shims:${process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin"}`,
   MISE_YES: "1",
   GIT_TERMINAL_PROMPT: "0",
 }

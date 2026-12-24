@@ -1,3 +1,4 @@
+import { homedir } from "node:os"
 import { Deferred, Duration, Effect, Layer, Ref, Stream } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import {
@@ -82,6 +83,12 @@ import {
   runQueuedPrompt,
   verifyQueuedPromptStopped,
 } from "./queued-prompt.js"
+import {
+  createRemoteSession,
+  enterRemoteCheckout,
+  machineOfDirectory,
+  whileConnected,
+} from "./remote-checkout.js"
 import { openCodeBasicAuthFromPassword } from "./session-handoff.js"
 import { observeOpencodeSessionModel } from "./session-model.js"
 import {
@@ -673,8 +680,63 @@ export const Opencode = {
             }
           })
 
+        /** CLI and API calls about a remote session run from its host directory. */
+        const withHostCwd = <I extends { readonly cwd: string }>(
+          input: I,
+        ): I =>
+          machineOfDirectory(input.cwd) === undefined
+            ? input
+            : { ...input, cwd: dedicated?.remoteSessionDirectory ?? homedir() }
+
+        /**
+         * Run a turn in the checkout its directory names. A remote session is
+         * placed before the turn and the turn ends if its Machine disconnects.
+         */
+        const inCheckout = <I extends StartTurnInput>(
+          input: I & Partial<ContinueTurnInput>,
+          run: (
+            input: I & { readonly reservedSessionId?: string },
+          ) => Effect.Effect<AgentTurnResult, AgentBackendError>,
+        ): Effect.Effect<AgentTurnResult, AgentBackendError> => {
+          const machine = machineOfDirectory(input.cwd)
+          if (machine === undefined) return run(input)
+          return Effect.gen(function* () {
+            yield* requireOwnedServer()
+            if (dedicated?.remoteSessionDirectory === undefined)
+              return yield* new AgentBackendConfigError({
+                message:
+                  "A remote checkout requires the harness-owned OpenCode server.",
+              })
+            const place = Effect.gen(function* () {
+              const sessionId =
+                input.sessionId ??
+                (yield* createRemoteSession(dedicated, input.cwd))
+              yield* enterRemoteCheckout(dedicated, machine, sessionId)
+              return sessionId
+            })
+            return yield* whileConnected(
+              dedicated,
+              machine,
+              place.pipe(
+                Effect.flatMap((sessionId) =>
+                  run({
+                    ...withHostCwd(input),
+                    ...(input.sessionId === undefined
+                      ? { reservedSessionId: sessionId }
+                      : {}),
+                  }),
+                ),
+              ),
+            )
+          })
+        }
+
         const runTurn = (
-          input: StartTurnInput & Partial<ContinueTurnInput>,
+          input: StartTurnInput &
+            Partial<ContinueTurnInput> & {
+              /** An unprompted session this turn must use. */
+              readonly reservedSessionId?: string
+            },
         ): Effect.Effect<AgentTurnResult, AgentBackendError> => {
           const unavailable =
             blockedReason !== undefined && blockedReason.length > 0
@@ -788,9 +850,10 @@ export const Opencode = {
           const ensureCommandSession = (
             capture: StopCapture,
           ): Effect.Effect<string, AgentBackendError> => {
-            if (knownSessionId !== undefined) {
+            const existingSessionId = knownSessionId ?? input.reservedSessionId
+            if (existingSessionId !== undefined) {
               const switchArgs = buildSwitchModelApiArgs({
-                sessionId: knownSessionId,
+                sessionId: existingSessionId,
                 model: input.model,
                 thinkingLevel: input.thinkingLevel,
                 directory: input.cwd,
@@ -798,7 +861,7 @@ export const Opencode = {
               if (switchArgs === undefined) {
                 return Effect.fail(invalidModel())
               }
-              return capture(switchArgs).pipe(Effect.as(knownSessionId))
+              return capture(switchArgs).pipe(Effect.as(existingSessionId))
             }
             const createArgs = buildCreateSessionApiArgs({
               model: input.model,
@@ -876,6 +939,7 @@ export const Opencode = {
               // ID here rather than trying to find it in a shared server.
               let turnSessionId =
                 knownSessionId ??
+                input.reservedSessionId ??
                 (track === undefined || command !== undefined
                   ? undefined
                   : `ses_${crypto.randomUUID()}`)
@@ -1204,22 +1268,27 @@ export const Opencode = {
 
         return AgentBackend.of({
           inspect,
-          verifyImplementStopped,
-          recoverImplementTurn,
-          reconcileQueuedImplementStop,
+          verifyImplementStopped: (input) =>
+            verifyImplementStopped(withHostCwd(input)),
+          recoverImplementTurn: (input) =>
+            recoverImplementTurn(withHostCwd(input)),
+          reconcileQueuedImplementStop: (input) =>
+            reconcileQueuedImplementStop(withHostCwd(input)),
           startTurn: Effect.fn("Opencode.startTurn")((input: StartTurnInput) =>
-            runTurn(input),
+            inCheckout(input, runTurn),
           ),
           continueTurn: Effect.fn("Opencode.continueTurn")(
             (input: ContinueTurnInput) =>
-              input.trackImplementStop !== undefined ||
-              (dedicated !== undefined && input.command !== undefined)
-                ? runTurn(input)
-                : retrySilentKnownSessionStartup(() => runTurn(input), {
-                    sessionId: input.sessionId,
-                    model: input.model,
-                    observerLabel: "OpenCode",
-                  }),
+              inCheckout(input, (placed) =>
+                placed.trackImplementStop !== undefined ||
+                (dedicated !== undefined && placed.command !== undefined)
+                  ? runTurn(placed)
+                  : retrySilentKnownSessionStartup(() => runTurn(placed), {
+                      sessionId: placed.sessionId,
+                      model: placed.model,
+                      observerLabel: "OpenCode",
+                    }),
+              ),
           ),
         })
       }),

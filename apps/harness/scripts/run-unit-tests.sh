@@ -32,6 +32,8 @@ effect_ignore=(
 bun_ignore=(
   "**/production-sse-idle-timeout.test.ts"
   "**/keymaxxer-uninitialized-e2e.test.ts"
+  # Needs the pinned OpenCode; runs in opencode:cli-contract.
+  "**/remote-lifecycle-contract.test.ts"
   "${effect_ignore[@]}"
 )
 

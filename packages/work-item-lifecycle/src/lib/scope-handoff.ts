@@ -4,9 +4,19 @@ import { workItemOriginPolicy } from "@ready-for-agent/lifecycle-model"
 import type { LifecycleStepContext } from "./lifecycle-steps.js"
 import { promptUserContentSection } from "./sanitize-prompt-user-content.js"
 
+const MACHINE_PREFIX = /^[a-z0-9][a-z0-9_-]+:(?=~?\/)/i
+
+/** Whether a checkout is on a MicroVM, addressed as `machine:~/path`. */
+export const isRemoteDirectory = (directory: string): boolean =>
+  MACHINE_PREFIX.test(directory)
+
+/** A path as both the shell and the file tools of its MicroVM accept it. */
+export const remotePath = (path: string): string =>
+  path.replace(MACHINE_PREFIX, "")
+
 /** Kept with the worktree across Retry and compaction; excluded from publication. */
 export const scopeHandoffPath = (worktreePath: string): string =>
-  join(worktreePath, ".ready-for-agent", "scope.md")
+  join(remotePath(worktreePath), ".ready-for-agent", "scope.md")
 
 /** Continuations can point the agent at the current file without copying it. */
 export const ensureScopeHandoff = (

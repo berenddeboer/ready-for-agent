@@ -14,8 +14,8 @@ import {
   workspaceRoot,
 } from "./opencode-contract-gate.ts"
 
-/** Passing cases in the two real-server contract files. Not a skip allowance. */
-export const EXPECTED_OPENCODE_CLI_CONTRACT_CASES = 23
+/** Passing cases in the three real-server contract files. Not a skip allowance. */
+export const EXPECTED_OPENCODE_CLI_CONTRACT_CASES = 24
 
 const SECRET_NAME = /(TOKEN|SECRET|PASSWORD|API_KEY|CREDENTIAL)/i
 
@@ -208,6 +208,18 @@ export const runOpenCodeCliContract = async (options?: {
         "--cwd",
         "../../apps/ready-for-agent",
         "src/interactive-resume-v2-contract.test.ts",
+        "--timeout",
+        "60000",
+      ],
+    },
+    {
+      cwd: opencodeRoot,
+      args: [
+        "--conditions=@ready-for-agent/source",
+        "test",
+        "--cwd",
+        "../../apps/harness",
+        "test/remote-lifecycle-contract.test.ts",
         "--timeout",
         "60000",
       ],

@@ -55,14 +55,26 @@ MicroVM, unless remote execution is configured, GitHub is the Issue Tracker,
 OpenCode is the effective Agent Backend and the default branch has a root
 `mise.toml` with a `bootstrap` task. The usual start rules also apply.
 
-A remote Work Item takes no local machine capacity. For now it launches and
-bootstraps its MicroVM, then stops at Implement with a failed Step Run because
-agent work cannot run there yet. **The MicroVM keeps running and accruing
-charges** until you Reset the Work Item, stop the Harness normally or its
-lifetime ends. Abandon does not terminate it yet.
+A remote Work Item takes no local machine capacity. It launches and bootstraps
+its MicroVM, then implements, runs the pre-commit hook and reviews there with
+the usual models and limits. The OpenCode server and the Session history stay
+on the Harness host. For now it stops at Commit with a failed Step Run because
+publishing from a MicroVM is not supported yet. **The MicroVM keeps running
+and accruing charges** until you Reset the Work Item, stop the Harness normally
+or its lifetime ends. Abandon does not terminate it yet. An Issue that needs no
+repository change is closed as usual, which also ends its MicroVM.
 
-Redeploy the worker image after upgrading from an image that predates checkout
-startup. The Harness uses the active version of the image matching its saved
+The Session can only use tools that work in its checkout. Keymaxxer, browser
+and other MCP tools run on the Harness host, so they are refused. The agent
+receives the stored Issue title and body, but not its comments.
+
+If the MicroVM disconnects, the running step fails with "is not connected" and
+nothing falls back to the host. The Harness cannot reconnect yet, including
+after a restart; Reset the Work Item to start again on a new MicroVM.
+
+Redeploy the worker image after upgrading. Older images predate checkout
+startup, or do not give agent commands and hooks the tools installed by
+`mise install`. The Harness uses the active version of the image matching its saved
 region, architecture and memory. Runtime uses the saved profile and maximum
 lifetime. A launch opens AWS HTTP ingress and internet
 egress; the Machine connection reaches the authenticated AWS endpoint from

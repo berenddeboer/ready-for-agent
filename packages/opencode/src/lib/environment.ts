@@ -73,3 +73,21 @@ export const makeOpencodeEnvironment = Effect.fn("makeOpencodeEnvironment")(
     return inherited
   },
 )
+
+/** Load one more plugin, keeping those the configuration already names. */
+export const withOpencodePlugin = (
+  environment: Readonly<Record<string, string>>,
+  directory: string,
+): Record<string, string> => {
+  const config: Record<string, unknown> = JSON.parse(
+    environment.OPENCODE_CONFIG_CONTENT ?? "{}",
+  )
+  const plugins = Array.isArray(config.plugins) ? config.plugins : []
+  return {
+    ...environment,
+    OPENCODE_CONFIG_CONTENT: JSON.stringify({
+      ...config,
+      plugins: [...plugins, directory],
+    }),
+  }
+}

@@ -11,9 +11,13 @@ import { randomBytes } from "node:crypto"
 import { createServer } from "node:net"
 import { Effect } from "effect"
 import { directCommand } from "@ready-for-agent/agent-backend"
-import { makeOpencodeEnvironment } from "./environment.js"
+import { makeOpencodeEnvironment, withOpencodePlugin } from "./environment.js"
 import type { ConnectOpencodeV2Result } from "./opencode-v2-client.js"
 import { persistentFailure } from "./opencode-v2-compatibility.js"
+import {
+  prepareRemoteSessionDirectory,
+  writeRemoteCheckoutPlugin,
+} from "./remote-checkout.js"
 
 const LOOPBACK_HOST = "127.0.0.1"
 const DEFAULT_READY_TIMEOUT_MS = 15_000
@@ -119,6 +123,8 @@ export type OwnedOpenCodeServer = {
   readonly password: string
   readonly headers: Readonly<Record<string, string>>
   readonly pid: number
+  /** Host directory of sessions whose checkout is on a Machine. */
+  readonly remoteSessionDirectory?: string
   /** Undefined when the process is still the one this handle started. */
   readonly assertAvailable: () => string | undefined
   readonly dispose: () => Promise<void>
@@ -130,6 +136,11 @@ export type StartOwnedOpenCodeServerOptions = {
   readonly environment?: Readonly<Record<string, string | undefined>>
   /** Isolated project directory. Omitted, the server inherits the process cwd. */
   readonly cwd?: string
+  /**
+   * Enables remote checkouts. Their sessions use this empty host directory,
+   * which must be outside any repository.
+   */
+  readonly remoteSessionDirectory?: string
   readonly readyTimeoutMs?: number
   readonly spawn?: (
     args: ReadonlyArray<string>,
@@ -336,13 +347,25 @@ export const startOwnedOpenCodeServer = async (
       error instanceof Error ? error.message : "invalid OpenCode configuration"
     return fail(message)
   })
-  const serverEnv = privateServerEnvironment(environment, password)
-  const binary = options.binary ?? "opencode"
+  const { remoteSessionDirectory } = options
   const port = await reserveLoopbackPort().catch((error: unknown) => {
     const message =
       error instanceof Error ? error.message : "could not reserve a port"
     return fail(message)
   })
+  const remotePlugin =
+    remoteSessionDirectory === undefined
+      ? undefined
+      : await prepareRemoteSessionDirectory(remoteSessionDirectory)
+          .then(writeRemoteCheckoutPlugin)
+          .catch(() => fail("Could not prepare remote checkout support."))
+  const serverEnv = privateServerEnvironment(
+    remotePlugin === undefined
+      ? environment
+      : withOpencodePlugin(environment, remotePlugin.directory),
+    password,
+  )
+  const binary = options.binary ?? "opencode"
   const baseUrl = `http://${LOOPBACK_HOST}:${String(port)}`
   const args = ownedOpenCodeServeArgs(port)
   let proc: Bun.Subprocess
@@ -359,6 +382,7 @@ export const startOwnedOpenCodeServer = async (
         stderr: "pipe",
       })
   } catch (error) {
+    await remotePlugin?.dispose()
     const message = error instanceof Error ? error.message : "failed to spawn"
     return fail(`Could not run '${binary} serve'. ${message}`)
   }
@@ -380,6 +404,7 @@ export const startOwnedOpenCodeServer = async (
     settled = true
     disposePromise = stopProcess(proc).finally(() => {
       void stderrTail.then(() => undefined)
+      return remotePlugin?.dispose()
     })
     return disposePromise
   }
@@ -442,6 +467,7 @@ export const startOwnedOpenCodeServer = async (
     password,
     headers,
     pid: proc.pid,
+    ...(remoteSessionDirectory === undefined ? {} : { remoteSessionDirectory }),
     assertAvailable: () => {
       if (settled || exitCode !== null) {
         return OWNED_OPENCODE_SERVER_UNAVAILABLE_MESSAGE

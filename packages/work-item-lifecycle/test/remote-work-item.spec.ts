@@ -38,6 +38,9 @@ import { describe, expect, it, setDefaultTimeout } from "bun:test"
 
 setDefaultTimeout(30_000)
 
+const startingCommitOid = "a".repeat(40)
+const notConnected = "The remote checkout is not connected."
+
 const git = (cwd: string, ...args: string[]) => {
   const result = Bun.spawnSync(
     [
@@ -62,7 +65,7 @@ type Script = {
   readonly launches: string[]
   readonly terminated: string[]
   launchFailure: string | null
-  /** Stands in for the remote agent work of BER-117. */
+  /** Skips the agent turn, to test only its capacity. */
   remoteImplement: boolean
 }
 
@@ -119,6 +122,17 @@ const makeLayer = (script: Script) => {
                   }),
                 )
           }),
+        // Connected for the launch, then lost.
+        run: ({ command }) =>
+          command === "git rev-parse HEAD"
+            ? Effect.succeed({
+                exitCode: 0,
+                stdout: `${startingCommitOid}\n`,
+                stderr: "",
+              })
+            : Effect.fail(
+                new LifecycleStepFailedError({ message: notConnected }),
+              ),
         terminate: (workItemId) =>
           Effect.sync(() => {
             script.terminated.push(workItemId)
@@ -328,7 +342,7 @@ describe("Implement Remotely with local capacity full", () => {
           yield* runNext(created.id)
           const blocked = yield* latest(created.id)
           expect(blocked.status).toBe("failed")
-          expect(blocked.reasonMessage).toContain("cannot run on a MicroVM yet")
+          expect(blocked.reasonMessage).toContain(notConnected)
         }
         const placement = yield* sql.unsafe(
           "SELECT remote FROM work_item WHERE id = ?",
@@ -394,9 +408,16 @@ describe("Lifecycle Steps of a remote Work Item", () => {
     "validateSpec",
     "implementFingerprint",
     "unchangedSinceImplementReply",
+    "closeIssue",
+  ])
+  const inCheckout = new Set([
+    "implement",
+    "assessChanges",
+    "preCommit",
+    "review",
   ])
 
-  it("fail closed unless they are remote-aware", () =>
+  it("fail closed without a connected checkout or remote support", () =>
     scenario((_script, { repository }) =>
       Effect.gen(function* () {
         const context: LifecycleStepContext = {
@@ -429,7 +450,11 @@ describe("Lifecycle Steps of a remote Work Item", () => {
           const error = yield* run(context).pipe(Effect.flip)
           expect({ name, message: String(error) }).toEqual({
             name,
-            message: expect.stringContaining("cannot run on a MicroVM yet"),
+            message: expect.stringContaining(
+              inCheckout.has(name)
+                ? notConnected
+                : "cannot run on a MicroVM yet",
+            ),
           })
         }
       }),

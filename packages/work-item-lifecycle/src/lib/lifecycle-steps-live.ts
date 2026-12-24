@@ -54,9 +54,14 @@ import {
   requireRemoteCheckout,
   terminateRemoteCheckout,
 } from "./remote-checkout.js"
+import {
+  remoteCheckoutAccess,
+  remoteImplementFingerprint,
+} from "./remote-checkout-access.js"
 import { localCleanup, removeWorktree } from "./remove-worktree.js"
 import { resolvePrMergeConflict } from "./resolve-pr-merge-conflict.js"
 import { review } from "./review.js"
+import { isRemoteDirectory } from "./scope-handoff.js"
 import { validateSpec } from "./validate-spec.js"
 
 type StepServices =
@@ -187,6 +192,31 @@ export const LifecycleStepsLive = Layer.effect(
       effect.pipe(Effect.provide(services))
 
     /**
+     * Run a checkout step where the Work Item's checkout is. Losing a remote
+     * checkout is the reason reported, whichever operation noticed it.
+     */
+    const inCheckout = <A, E>(
+      context: LifecycleStepContext,
+      effect: Effect.Effect<A, E, StepServices>,
+    ): Effect.Effect<A, E | LifecycleStepFailedError> => {
+      if (!context.remote) return withServices(effect)
+      const directory = context.worktreePath ?? ""
+      const requireConnected = remoteCheckout.run({
+        directory,
+        command: "true",
+      })
+      return requireConnected.pipe(
+        Effect.andThen(
+          withServices(
+            effect.pipe(
+              Effect.provide(remoteCheckoutAccess(remoteCheckout, directory)),
+            ),
+          ).pipe(Effect.tapError(() => requireConnected)),
+        ),
+      )
+    }
+
+    /**
      * Fail closed: the step below works in a host checkout, so a remote Work
      * Item must stop here until the step can run in its MicroVM.
      */
@@ -198,7 +228,7 @@ export const LifecycleStepsLive = Layer.effect(
         ? Effect.fail(
             new LifecycleStepFailedError({
               message:
-                "This Lifecycle Step cannot run on a MicroVM yet. The remote checkout is ready, and nothing ran on the Harness machine.",
+                "This Lifecycle Step cannot run on a MicroVM yet. The work is still in the remote checkout, and nothing ran on the Harness machine.",
             }),
           )
         : withServices(effect)
@@ -217,13 +247,20 @@ export const LifecycleStepsLive = Layer.effect(
         context.remote
           ? Effect.void
           : withServices(installDependencies(context)),
-      implement: (context) => localOnly(context, implement(context)),
-      implementFingerprint: (cwd) => withServices(implementFingerprint(cwd)),
+      implement: (context) => inCheckout(context, implement(context)),
+      implementFingerprint: (cwd) =>
+        isRemoteDirectory(cwd)
+          ? remoteImplementFingerprint(remoteCheckout, cwd)
+          : withServices(implementFingerprint(cwd)),
+      // Only asked after a Harness crash, which also ends the connection to
+      // the MicroVM. Null makes Implement continue rather than reuse a reply.
       unchangedSinceImplementReply: (cwd, completedAt) =>
-        withServices(unchangedSinceImplementReply(cwd, completedAt)),
-      assessChanges: (context) => localOnly(context, assessChanges(context)),
-      preCommit: (context) => localOnly(context, preCommit(context)),
-      review: (context) => localOnly(context, review(context)),
+        isRemoteDirectory(cwd)
+          ? Effect.succeed(null)
+          : withServices(unchangedSinceImplementReply(cwd, completedAt)),
+      assessChanges: (context) => inCheckout(context, assessChanges(context)),
+      preCommit: (context) => inCheckout(context, preCommit(context)),
+      review: (context) => inCheckout(context, review(context)),
       commit: (context) => localOnly(context, commit(context)),
       createPr: (context) => localOnly(context, createPr(context)),
       watchPrStatusChecks: (context) =>
@@ -236,7 +273,8 @@ export const LifecycleStepsLive = Layer.effect(
         localOnly(context, markPrReadyForReview(context)),
       decidePrMerge: (context) => localOnly(context, decidePrMerge(context)),
       mergePr: (context) => localOnly(context, mergePr(context)),
-      closeIssue: (context) => localOnly(context, closeIssue(context)),
+      // Works on the tracker alone; local cleanup then ends the MicroVM.
+      closeIssue: (context) => withServices(closeIssue(context)),
       localCleanup: (context) =>
         context.remote
           ? withServices(terminateRemoteCheckout(context))
