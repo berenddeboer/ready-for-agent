@@ -645,7 +645,8 @@ database is book-keeping. The backend serves a GraphQL API at
 driven by a machine-readable ontology rather than ad-hoc enums.
 Details in [GLOSSARY.md](GLOSSARY.md),
 [ontology/README.md](ontology/README.md),
-[AWS MicroVM setup](docs/aws-microvm.md),
+[AWS Lambda MicroVM setup](docs/aws-microvm.md) and its
+[IAM permissions for deploying and running jobs](docs/aws-microvm.md#access),
 [Forge token scopes](docs/forge-token-scopes.md), and
 [docs/why-agentic-systems-need-ontologies.md](docs/why-agentic-systems-need-ontologies.md).
 

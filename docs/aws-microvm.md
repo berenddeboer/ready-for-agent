@@ -2,7 +2,8 @@
 
 Use a trusted [prepared checkout](../CONTRIBUTING.md#install-with-mise), the
 pinned Bun version and AWS CLI v2 with `lambda-microvms` and JSON error support
-(tested with 2.44.5). Authenticate an administrative profile. This proof of
+(tested with 2.44.5). Authenticate a
+[deployment profile](#access). This proof of
 concept assumes one operator running setup sequentially. Manage the images
 through their CloudFormation stacks; concurrent runs and manual image changes
 in AWS are unsupported.
@@ -84,45 +85,399 @@ cannot be confirmed, check the reported VM in AWS.
 
 ## Access
 
-Use separate AWS profiles for setup and routine operation.
+Use two AWS profiles, so that operators who run jobs never hold deploy access:
 
-- **Administrator:** allow `cloudformation:DescribeStacks`,
-  `cloudformation:GetTemplateSummary`, `cloudformation:CreateChangeSet`,
-  `cloudformation:ListChangeSets`, `cloudformation:DescribeChangeSet` and
-  `cloudformation:ExecuteChangeSet` for the stacks and their change sets.
-  Both deployments pass the `ManagedBy` tag to
-  [CreateChangeSet](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awscloudformation.html#list_cloudformation-operation-CreateChangeSet).
-  Grant `cloudformation:TagResource` and `cloudformation:UntagResource`
-  on the stacks and their change sets.
-  For troubleshooting, allow `cloudformation:DescribeEvents` on change sets
-  and `cloudformation:DescribeStackEvents` on stacks. The CLI uses
-  `CAPABILITY_IAM` for the support stack. Allow creation,
-  inspection, tagging, updates and rollback of its bucket and public access
-  block, log group, IAM role and inline policy. Allow `s3:PutObject` under
-  the bucket's `worker/` prefix and `iam:PassRole` for the build role to
-  `lambda.amazonaws.com`. Grant `logs:FilterLogEvents` on the build log group.
-- **Image deployment:** the administrative profile needs
-  `lambda:ListManagedMicrovmImageVersions` for the managed base. Grant
-  [`lambda:CreateMicrovmImage`](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awslambda.html#list_lambda-action-CreateMicrovmImage)
-  in a separate administrator-only statement with `"Resource": "*"` because
-  AWS does not support scoping this action to an image ARN.
-  For the target image, allow `lambda:UpdateMicrovmImage`,
-  `lambda:GetMicrovmImage`, `lambda:GetMicrovmImageVersion`,
-  `lambda:DeleteMicrovmImageVersion`, `lambda:DeleteMicrovmImage`,
-  `lambda:TagResource`, `lambda:UntagResource` and `lambda:ListTags`.
-  CloudFormation needs deletion permissions for rollback as well as cleanup.
-- **Build role:** Lambda assumes this role to read the worker ZIP and write
-  build logs. The support template limits access to those resources.
-- **Routine operator:** grant `lambda:GetMicrovmImage`,
-  `lambda:GetMicrovmImageVersion`, `lambda:RunMicrovm`, `lambda:GetMicrovm`,
-  `lambda:CreateMicrovmAuthToken`, `lambda:SuspendMicrovm`,
-  `lambda:ResumeMicrovm` and `lambda:TerminateMicrovm` for the selected
-  image. No CloudFormation, S3, IAM, image write or role passing access is
-  needed. Omit the execution role when launching.
+- **Deployment profile** (`build-admin` in the examples): for the few
+  administrators who run setup, repair stacks or remove them. Attach the
+  deployment policy, plus the diagnosis, recovery and teardown policy when
+  needed.
+- **Runtime profile** (`rfa-operator` in the examples): for the Harness host.
+  Attach only the runtime policy and select this profile in the Harness's
+  remote execution settings.
 
-Both profiles need `lambda:PassNetworkConnector` for managed internet
-egress. The routine profile also uses it for AWS HTTP ingress. [AWS lists no resource type for this action](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awslambda.html#list_lambda-action-PassNetworkConnector),
-so grant it in a separate statement with `"Resource": "*"`.
+Back each profile with a different IAM role or IAM Identity Center permission
+set. Two profiles that resolve to the same identity give no separation.
+
+### Whose permissions are used
+
+- **CloudFormation uses the deploying caller's permissions.** Setup supplies
+  no [CloudFormation service role](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-iam-servicerole.html),
+  so submitting a change set is not enough. The caller also needs permission
+  to create every resource in the templates, and to delete them because a
+  failed creation rolls back with the same permissions. For example, without
+  `logs:CreateLogGroup` the support stack fails, and without
+  `logs:DeleteLogGroup` its rollback can fail too.
+- **Lambda uses the build role** created by the support stack, only to read
+  the worker ZIP and write build logs. The deploying caller passes this role
+  to Lambda but does not assume it.
+- **Setup does not use AWS CDK.** No CDK bootstrap stack or roles are needed.
+
+### Example values
+
+All identifiers in the policies are synthetic. Replace them consistently:
+
+| Example value | Replace with |
+| --- | --- |
+| `123456789012` | Your account ID |
+| `ap-southeast-2` | Your region, in ARNs and conditions |
+| `ready-for-agent-arm-64-4096` | Your image: `ready-for-agent-<arm-64 or x86-64>-<memory MiB>` |
+
+The image and its stack share a name. To allow more image sizes, add the ARNs
+of each one. Keep the other names: setup fixes the support stack and log group
+names, and CloudFormation adds a random suffix to the bucket and role names,
+hence their trailing `*`.
+
+### Deployment policy
+
+This covers a normal deployment, updates and automatic rollback.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DeployStacks",
+      "Effect": "Allow",
+      "Action": [
+        "cloudformation:DescribeStacks",
+        "cloudformation:GetTemplateSummary",
+        "cloudformation:CreateChangeSet",
+        "cloudformation:ListChangeSets",
+        "cloudformation:DescribeChangeSet",
+        "cloudformation:ExecuteChangeSet"
+      ],
+      "Resource": [
+        "arn:aws:cloudformation:ap-southeast-2:123456789012:stack/ready-for-agent-microvm-build/*",
+        "arn:aws:cloudformation:ap-southeast-2:123456789012:stack/ready-for-agent-arm-64-4096/*"
+      ]
+    },
+    {
+      "Sid": "TagStacksAndChangeSets",
+      "Effect": "Allow",
+      "Action": ["cloudformation:TagResource", "cloudformation:UntagResource"],
+      "Resource": [
+        "arn:aws:cloudformation:ap-southeast-2:123456789012:stack/ready-for-agent-microvm-build/*",
+        "arn:aws:cloudformation:ap-southeast-2:123456789012:stack/ready-for-agent-arm-64-4096/*",
+        "arn:aws:cloudformation:ap-southeast-2:123456789012:changeSet/awscli-cloudformation-package-deploy-*/*"
+      ]
+    },
+    {
+      "Sid": "ManageArtifactBucket",
+      "Effect": "Allow",
+      "Action": [
+        "s3:CreateBucket",
+        "s3:DeleteBucket",
+        "s3:ListBucket",
+        "s3:GetBucketPublicAccessBlock",
+        "s3:PutBucketPublicAccessBlock",
+        "s3:GetBucketTagging",
+        "s3:PutBucketTagging",
+        "s3:ListTagsForResource",
+        "s3:TagResource",
+        "s3:UntagResource"
+      ],
+      "Resource": "arn:aws:s3:::ready-for-agent-microvm-build-artifacts-*"
+    },
+    {
+      "Sid": "UploadWorkerPackage",
+      "Effect": "Allow",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::ready-for-agent-microvm-build-artifacts-*/worker/*"
+    },
+    {
+      "Sid": "ManageBuildLogGroup",
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogGroup",
+        "logs:DeleteLogGroup",
+        "logs:ListTagsForResource",
+        "logs:TagResource",
+        "logs:UntagResource"
+      ],
+      "Resource": [
+        "arn:aws:logs:ap-southeast-2:123456789012:log-group:/ready-for-agent/microvm-build",
+        "arn:aws:logs:ap-southeast-2:123456789012:log-group:/ready-for-agent/microvm-build:*"
+      ]
+    },
+    {
+      "Sid": "ManageBuildRole",
+      "Effect": "Allow",
+      "Action": [
+        "iam:CreateRole",
+        "iam:GetRole",
+        "iam:UpdateRole",
+        "iam:UpdateAssumeRolePolicy",
+        "iam:DeleteRole",
+        "iam:PutRolePolicy",
+        "iam:GetRolePolicy",
+        "iam:DeleteRolePolicy",
+        "iam:ListRolePolicies",
+        "iam:ListAttachedRolePolicies",
+        "iam:TagRole",
+        "iam:UntagRole"
+      ],
+      "Resource": "arn:aws:iam::123456789012:role/ready-for-agent-microvm-build-BuildRole-*"
+    },
+    {
+      "Sid": "PassBuildRoleToLambda",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": "arn:aws:iam::123456789012:role/ready-for-agent-microvm-build-BuildRole-*",
+      "Condition": {
+        "StringEquals": { "iam:PassedToService": "lambda.amazonaws.com" }
+      }
+    },
+    {
+      "Sid": "SelectManagedBaseImage",
+      "Effect": "Allow",
+      "Action": "lambda:ListManagedMicrovmImageVersions",
+      "Resource": "arn:aws:lambda:ap-southeast-2:aws:microvm-image:al2023-1"
+    },
+    {
+      "Sid": "ManageWorkerImage",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:GetMicrovmImage",
+        "lambda:GetMicrovmImageVersion",
+        "lambda:UpdateMicrovmImage",
+        "lambda:DeleteMicrovmImageVersion",
+        "lambda:DeleteMicrovmImage",
+        "lambda:ListTags",
+        "lambda:TagResource",
+        "lambda:UntagResource"
+      ],
+      "Resource": "arn:aws:lambda:ap-southeast-2:123456789012:microvm-image:ready-for-agent-arm-64-4096"
+    },
+    {
+      "Sid": "CreateWorkerImage",
+      "Effect": "Allow",
+      "Action": "lambda:CreateMicrovmImage",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": { "aws:RequestedRegion": "ap-southeast-2" }
+      }
+    },
+    {
+      "Sid": "UseInternetEgressForBuild",
+      "Effect": "Allow",
+      "Action": "lambda:PassNetworkConnector",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": { "aws:RequestedRegion": "ap-southeast-2" }
+      }
+    },
+    {
+      "Sid": "FindLogGroups",
+      "Effect": "Allow",
+      "Action": "logs:DescribeLogGroups",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": { "aws:RequestedRegion": "ap-southeast-2" }
+      }
+    }
+  ]
+}
+```
+
+Treat this policy as administrative. It can write any inline policy to the
+build role and pass that role to Lambda, so its holder could give the role
+more access than they have themselves.
+
+The resource actions cover the properties the current templates set. They come
+from the AWS authorization reference and CloudFormation resource schemas, and
+have not been tested as a complete policy in a live account. If you change a
+template, or stack events name another action, add that action for the same
+resource. For log retention, see [Manage storage costs](#manage-storage-costs).
+
+### Diagnosis, recovery and teardown policy
+
+Attach this to the deployment profile **as well as** the deployment policy,
+permanently or only while needed. Deleting a stack also needs the resource
+deletion actions in the deployment policy.
+
+| Statement | Used for |
+| --- | --- |
+| `DiagnoseStacks`, `DiagnoseChangeSets`, `ReadBuildLogs` | Finding why a deployment failed |
+| `ContinueFailedRollback` | Recovering a stack in `UPDATE_ROLLBACK_FAILED` |
+| `DeleteStacks` | Clearing a failed first deployment, or teardown |
+| `DeleteWorkerPackages` | Pruning old ZIPs, or emptying the bucket before teardown |
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DiagnoseStacks",
+      "Effect": "Allow",
+      "Action": "cloudformation:DescribeStackEvents",
+      "Resource": [
+        "arn:aws:cloudformation:ap-southeast-2:123456789012:stack/ready-for-agent-microvm-build/*",
+        "arn:aws:cloudformation:ap-southeast-2:123456789012:stack/ready-for-agent-arm-64-4096/*"
+      ]
+    },
+    {
+      "Sid": "DiagnoseChangeSets",
+      "Effect": "Allow",
+      "Action": "cloudformation:DescribeEvents",
+      "Resource": "arn:aws:cloudformation:ap-southeast-2:123456789012:changeSet/awscli-cloudformation-package-deploy-*/*"
+    },
+    {
+      "Sid": "ReadBuildLogs",
+      "Effect": "Allow",
+      "Action": "logs:FilterLogEvents",
+      "Resource": [
+        "arn:aws:logs:ap-southeast-2:123456789012:log-group:/ready-for-agent/microvm-build",
+        "arn:aws:logs:ap-southeast-2:123456789012:log-group:/ready-for-agent/microvm-build:*"
+      ]
+    },
+    {
+      "Sid": "ContinueFailedRollback",
+      "Effect": "Allow",
+      "Action": "cloudformation:ContinueUpdateRollback",
+      "Resource": [
+        "arn:aws:cloudformation:ap-southeast-2:123456789012:stack/ready-for-agent-microvm-build/*",
+        "arn:aws:cloudformation:ap-southeast-2:123456789012:stack/ready-for-agent-arm-64-4096/*"
+      ]
+    },
+    {
+      "Sid": "DeleteStacks",
+      "Effect": "Allow",
+      "Action": "cloudformation:DeleteStack",
+      "Resource": [
+        "arn:aws:cloudformation:ap-southeast-2:123456789012:stack/ready-for-agent-microvm-build/*",
+        "arn:aws:cloudformation:ap-southeast-2:123456789012:stack/ready-for-agent-arm-64-4096/*"
+      ]
+    },
+    {
+      "Sid": "DeleteWorkerPackages",
+      "Effect": "Allow",
+      "Action": "s3:DeleteObject",
+      "Resource": "arn:aws:s3:::ready-for-agent-microvm-build-artifacts-*/worker/*"
+    }
+  ]
+}
+```
+
+### Runtime policy
+
+This is the complete policy for the runtime profile. Jobs need no
+CloudFormation, S3, CloudWatch Logs, IAM or image write access. MicroVMs launch
+without an execution role, so `iam:PassRole` is not needed either.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "LaunchFromWorkerImage",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:GetMicrovmImage",
+        "lambda:GetMicrovmImageVersion",
+        "lambda:RunMicrovm"
+      ],
+      "Resource": "arn:aws:lambda:ap-southeast-2:123456789012:microvm-image:ready-for-agent-arm-64-4096"
+    },
+    {
+      "Sid": "ConnectMonitorAndCleanUp",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:CreateMicrovmAuthToken",
+        "lambda:GetMicrovm",
+        "lambda:SuspendMicrovm",
+        "lambda:ResumeMicrovm",
+        "lambda:TerminateMicrovm"
+      ],
+      "Resource": "arn:aws:lambda:ap-southeast-2:123456789012:microvm-image:ready-for-agent-arm-64-4096"
+    },
+    {
+      "Sid": "UseManagedNetworkConnectors",
+      "Effect": "Allow",
+      "Action": "lambda:PassNetworkConnector",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": { "aws:RequestedRegion": "ap-southeast-2" }
+      }
+    }
+  ]
+}
+```
+
+- **Launch:** `GetMicrovmImage` and `GetMicrovmImageVersion` check the image,
+  `RunMicrovm` starts it and `PassNetworkConnector` attaches internet egress
+  and AWS HTTP ingress.
+- **Connection:** `CreateMicrovmAuthToken` issues the token for the MicroVM's
+  HTTPS endpoint.
+- **Monitoring:** `GetMicrovm` reads its state, at launch and to confirm
+  termination.
+- **Pause and cleanup:** `TerminateMicrovm` ends the MicroVM.
+  `SuspendMicrovm` and `ResumeMicrovm` pause and continue it. The Harness does
+  not call those two yet.
+
+AWS authorizes actions on a running MicroVM against its **image** ARN. This
+profile can therefore connect to or terminate any MicroVM launched from that
+image, including those of other operators.
+
+### Where AWS requires a wildcard
+
+The [Lambda authorization reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awslambda.html)
+lists no resource type for `lambda:PassNetworkConnector` or
+`lambda:CreateMicrovmImage`, and the
+[CloudWatch Logs reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazoncloudwatchlogs.html)
+lists none for `logs:DescribeLogGroups`. Naming an ARN for these would deny
+the request, so each has its own statement with `"Resource": "*"`:
+
+- `lambda:PassNetworkConnector` is needed by both profiles.
+- `lambda:CreateMicrovmImage` and `logs:DescribeLogGroups` are only for
+  deployment. Never add them to the runtime policy.
+
+The `aws:RequestedRegion` condition limits these statements to one region. It
+does not limit which image or connector they apply to.
+Other statements are limited by the region in their ARNs, except for S3 and
+IAM, whose ARNs have none. Do not add the condition to the IAM statements: IAM
+is a global service whose requests go to `us-east-1`, so they would be denied.
+
+### Verify the active identity
+
+Check which identity each profile uses before deploying or starting jobs:
+
+```sh
+aws --profile build-admin sts get-caller-identity
+aws --profile rfa-operator sts get-caller-identity
+```
+
+`Account` must be the target account, and `Arn` must name a different role for
+each profile. For example, the runtime profile might return
+`arn:aws:sts::123456789012:assumed-role/ExampleRfaOperator/example-session`.
+
+### Find a denied action
+
+List the failed resources in the stack events, newest first:
+
+```sh
+aws --profile build-admin --region ap-southeast-2 cloudformation \
+  describe-stack-events --stack-name ready-for-agent-microvm-build \
+  --query "StackEvents[?ends_with(ResourceStatus, '_FAILED')].[Timestamp,LogicalResourceId,ResourceStatus,ResourceStatusReason]"
+```
+
+Start with the **earliest** failure of the latest attempt; later ones are often
+cancellations. A denial in `ResourceStatusReason` names the identity, action
+and resource, for example:
+
+```text
+User: arn:aws:sts::123456789012:assumed-role/ExampleDeployer/example-session
+is not authorized to perform: logs:CreateLogGroup on resource:
+arn:aws:logs:ap-southeast-2:123456789012:log-group:/ready-for-agent/microvm-build
+```
+
+Check that the identity is the deployment profile's, then allow the action on
+that resource. `CREATE_FAILED` points to a missing creation permission and
+`DELETE_FAILED` to one needed for rollback or teardown. If the message mentions
+an explicit deny, a permissions boundary or a service control policy, adding
+an allow here will not help; ask whoever manages that policy.
+
+If a stack was deleted, use its ARN instead of its name. If there are no
+events, see [Diagnose a failed deployment](#diagnose-a-failed-deployment).
 
 ## Verify, retry or clean up
 
@@ -137,10 +492,11 @@ bun scripts/provision-aws.ts --verify-local --architecture X86_64
 
 ### Diagnose a failed deployment
 
-For an access denial, check the administrative profile's session and any IAM
+For an access denial, check the deployment profile's session and any IAM
 action named in the error. If AWS rejects `CreateChangeSet` before creating
 a change set, there are no CloudFormation events for that attempt. Check the
-change-set and tagging permissions above, then retry setup.
+change-set and tagging permissions in the
+[deployment policy](#deployment-policy), then retry setup.
 
 After account verification, `Failed step:` identifies where setup stopped.
 For a failed upload, check `s3:PutObject` on the reported key and the bucket
@@ -197,8 +553,9 @@ support resources and artifacts when retrying an image build.
 - `ROLLBACK_COMPLETE`: initial creation failed. Delete only the failed setup
   stack and wait for deletion before retrying.
 - `UPDATE_ROLLBACK_FAILED`: keep the stack. Check the stack events and fix
-  the resource or permission that blocked rollback. An administrator with
-  `cloudformation:ContinueUpdateRollback` on the affected stack can then
+  the resource or permission that blocked rollback. With the
+  [recovery policy](#diagnosis-recovery-and-teardown-policy) attached, the
+  deployment profile can then
   [continue the rollback](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-continueupdaterollback.html).
   Use the verified stack ARN and repeat the status check until it reaches
   `UPDATE_ROLLBACK_COMPLETE`. If rollback fails again, check the new events.
@@ -223,9 +580,11 @@ The regional support stack shares one log group across image sizes and
 architectures. Reruns reuse it. Build logs do not expire automatically.
 If you need a retention limit, set `RetentionInDays` on `BuildLogs` in the
 support template according to your log policy before deploying. Shortening
-retention also affects existing logs. The administrator needs
-`logs:PutRetentionPolicy` to set the limit and `logs:DeleteRetentionPolicy`
-to remove it.
+retention also affects existing logs. The example policies
+omit these permissions because the template sets no limit. Before deploying the
+change, add `logs:PutRetentionPolicy` (to set a limit) and
+`logs:DeleteRetentionPolicy` (to remove it) to the `ManageBuildLogGroup`
+statement of the [deployment policy](#deployment-policy).
 
 Each distinct worker ZIP adds one S3 object. To prune old ZIPs, check the
 `ArtifactUri` parameter of **every** image stack in the region and keep
@@ -237,9 +596,11 @@ identify unused packages.
 ### Remove resources
 
 Stored artifacts, snapshots and logs can incur charges. For removal, use
-an administrator with `cloudformation:DeleteStack` and permission to remove
-the managed resources. Confirm no jobs depend on the selected image. Delete
-its **image stack** by ARN and wait for deletion:
+the deployment profile with both the
+[deployment](#deployment-policy) and
+[teardown](#diagnosis-recovery-and-teardown-policy) policies.
+Confirm no jobs depend on the selected image. Delete its **image stack** by ARN
+and wait for deletion:
 
 ```sh
 stack_id='REPLACE_WITH_VERIFIED_STACK_ARN'
