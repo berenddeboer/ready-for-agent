@@ -9,6 +9,7 @@ import { KeymaxxerService } from "@ready-for-agent/keymaxxer-service"
 import {
   OWNED_OPENCODE_SERVER_MISSING_MESSAGE,
   type OwnedOpenCodeServer,
+  runRemoteCommand,
 } from "@ready-for-agent/opencode"
 import {
   LifecycleStepFailedError,
@@ -46,7 +47,10 @@ const stepFailure = (error: unknown) =>
 export const remoteWorkItemCheckoutLayer = (options: {
   readonly checkouts: Pick<ReturnType<typeof makeRemoteCheckoutScope>, "launch">
   readonly openCodeServer:
-    | Pick<OwnedOpenCodeServer, "baseUrl" | "headers" | "assertAvailable">
+    | Pick<
+        OwnedOpenCodeServer,
+        "baseUrl" | "headers" | "assertAvailable" | "remoteSessionDirectory"
+      >
     | undefined
   readonly keymaxxerEnabled: boolean
   readonly attemptsDirectory: string
@@ -205,6 +209,16 @@ export const remoteWorkItemCheckoutLayer = (options: {
               ),
             ),
           ),
+        run: (input) => {
+          const server = options.openCodeServer
+          return server === undefined || server.assertAvailable()
+            ? Effect.fail(
+                new LifecycleStepFailedError({
+                  message: OWNED_OPENCODE_SERVER_MISSING_MESSAGE,
+                }),
+              )
+            : runRemoteCommand(server, input).pipe(Effect.mapError(stepFailure))
+        },
         terminate: (workItemId) =>
           Effect.gen(function* () {
             const dispose = connected.get(workItemId)

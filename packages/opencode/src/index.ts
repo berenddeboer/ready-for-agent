@@ -11,6 +11,12 @@ export * from "./lib/parse-command-transcript.js"
 export * from "./lib/parse-error-classification.js"
 export * from "./lib/parse-model-catalog.js"
 export * from "./lib/parse-session-id.js"
+export {
+  type RemoteCheckoutServer,
+  type RemoteCommandResult,
+  machineOfDirectory,
+  runRemoteCommand,
+} from "./lib/remote-checkout.js"
 export * from "./lib/resolve-server-base.js"
 export * from "./lib/session-handoff.js"
 export * from "./lib/session-model.js"

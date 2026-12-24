@@ -89,7 +89,8 @@ describe("OpenCode contract CI wiring", () => {
       contractCases("packages/opencode/test/v2-cli-contract.spec.ts") +
       contractCases(
         "apps/ready-for-agent/src/interactive-resume-v2-contract.test.ts",
-      )
+      ) +
+      contractCases("apps/harness/test/remote-lifecycle-contract.test.ts")
     expect(cases).toBe(EXPECTED_OPENCODE_CLI_CONTRACT_CASES)
   })
 

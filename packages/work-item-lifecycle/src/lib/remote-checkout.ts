@@ -29,6 +29,21 @@ export interface RemoteCheckoutShape {
     readonly repository: RepositoryRecord
     readonly branch: string
   }) => Effect.Effect<{ readonly directory: string }, LifecycleStepFailedError>
+  /**
+   * Run a shell command in a connected checkout. A missing or disconnected
+   * MicroVM fails; interruption stops the command.
+   */
+  readonly run: (input: {
+    readonly directory: string
+    readonly command: string
+  }) => Effect.Effect<
+    {
+      readonly exitCode: number
+      readonly stdout: string
+      readonly stderr: string
+    },
+    LifecycleStepFailedError
+  >
   /** Terminate every MicroVM of the Work Item that may still be running. */
   readonly terminate: (
     workItemId: string,
@@ -46,6 +61,8 @@ export const RemoteCheckout = Context.Reference<RemoteCheckoutShape>(
           new RemoteExecutionUnavailableError({ message: unavailable }),
         ),
       launch: () =>
+        Effect.fail(new LifecycleStepFailedError({ message: unavailable })),
+      run: () =>
         Effect.fail(new LifecycleStepFailedError({ message: unavailable })),
       terminate: () =>
         Effect.fail(new LifecycleStepFailedError({ message: unavailable })),
@@ -99,7 +116,26 @@ export const createRemoteCheckout = (context: LifecycleStepContext) =>
         branch: branchFor(repository, context),
       }),
     )
-    return { worktreePath: directory, startingCommitOid: null }
+    // Assess Changes compares the finished work with this commit.
+    const startingCommitOid = yield* remote
+      .run({ directory, command: "git rev-parse HEAD" })
+      .pipe(
+        Effect.filterOrFail(
+          ({ exitCode, stdout }) =>
+            exitCode === 0 && /^[0-9a-f]{40,64}$/.test(stdout.trim()),
+          () =>
+            new LifecycleStepFailedError({
+              message:
+                "Could not read the starting commit of the remote checkout.",
+            }),
+        ),
+        Effect.map(({ stdout }) => stdout.trim()),
+        // Without it the step fails, so do not leave the MicroVM running.
+        Effect.onError(() =>
+          remote.terminate(context.workItemId).pipe(Effect.ignore),
+        ),
+      )
+    return { worktreePath: directory, startingCommitOid }
   })
 
 export const terminateRemoteCheckout = (context: LifecycleStepContext) =>

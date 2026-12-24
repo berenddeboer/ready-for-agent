@@ -178,6 +178,7 @@ const buildImplementPrompt = (
   issueUrl: string | undefined,
   issueSource: LifecycleStepContext["issueSource"],
   liveIssue: { readonly title: string; readonly body: string } | null,
+  remote: boolean,
 ) => {
   if (isLinearIssueSource(issueSource)) {
     const display = formatIssueDisplayId(issueSource.displayId)
@@ -232,15 +233,29 @@ const buildImplementPrompt = (
     mode === "start"
       ? `Inspect the current ${presentation.issueNoun} and this Repository's agent/project instructions.`
       : `Inspect the current ${presentation.issueNoun}, this Repository's agent/project instructions, and any partial work already present.`
-  const credentialLine = presentation.includeCredentialGuidance
+  // Host credentials and `gh` stay on the Harness machine, so a remote agent
+  // works from the stored Issue.
+  const remoteLines = remote
     ? [
-        agentTurnForgeCredentialGuidance(
-          gitRepository,
-          forgeAuth,
-          presentation.implementAccessScope,
-        ),
+        "This session works in a dedicated remote checkout. Use the shell and file tools for all work; Keymaxxer, forge credentials and other tools of the Harness machine are unavailable. The current Issue is below.",
+        ...(liveIssue === null
+          ? []
+          : [
+              promptUserContentSection("issue_title", liveIssue.title),
+              promptUserContentSection("issue_body", liveIssue.body),
+            ]),
       ]
     : []
+  const credentialLine =
+    !remote && presentation.includeCredentialGuidance
+      ? [
+          agentTurnForgeCredentialGuidance(
+            gitRepository,
+            forgeAuth,
+            presentation.implementAccessScope,
+          ),
+        ]
+      : []
   const urlLine =
     issueUrl !== undefined && issueUrl.trim() !== "" ? [issueUrl] : []
   return [
@@ -253,6 +268,7 @@ const buildImplementPrompt = (
       : []),
     inspectLine,
     ...credentialLine,
+    ...remoteLines,
     presentation.stayOpenGuidance,
     mode === "start"
       ? "Make the implementation in this worktree and run appropriate verification."
@@ -261,7 +277,7 @@ const buildImplementPrompt = (
     "Deliver the smallest change satisfying the agreed scope. Existing upstream limitations and speculative hardening are follow-up observations, not new requirements. If a requirement genuinely needs broader work, request a scope decision before expanding it.",
     decisionNeededPromptSection(),
     "Run appropriate verification; the harness owns the full review cycle. Do not launch your own full-worktree reviews.",
-    ...visualEvidencePromptLines(workItemId),
+    ...(remote ? [] : visualEvidencePromptLines(workItemId)),
   ].join("\n")
 }
 
@@ -1004,7 +1020,10 @@ const runIssueImplementTurn = (
       priorSessionId(context) === null ? "start" : "continue",
       context.issueSource?.url,
       context.issueSource,
-      isLinearIssueSource(context.issueSource) ? liveIssue : null,
+      isLinearIssueSource(context.issueSource) || context.remote
+        ? liveIssue
+        : null,
+      context.remote ?? false,
     )
     const github = issueForge === "github" ? yield* GitHubService : null
     const updateIssueStatus = github?.advanceTodoIssueToInProgress?.(

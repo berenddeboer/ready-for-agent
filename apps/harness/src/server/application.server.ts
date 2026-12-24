@@ -349,6 +349,11 @@ export const createApplication = async (
         options.startOwnedOpenCodeServer ?? startOwnedOpenCodeServer
       )({
         keymaxxerMcpUrl: sidecarUrl,
+        remoteSessionDirectory: join(
+          environment.XDG_STATE_HOME || join(toolCwd, ".local", "state"),
+          "ready-for-agent",
+          "remote-sessions",
+        ),
         environment: {
           ...environment,
           OPENCODE_FLAGS: [environment.OPENCODE_FLAGS, "machines"]

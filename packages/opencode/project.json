@@ -21,6 +21,12 @@
         "cwd": "{projectRoot}",
         "command": "bun --conditions=@ready-for-agent/source ../../scripts/run-opencode-cli-contract.ts"
       },
+      "dependsOn": [
+        {
+          "projects": ["db", "github-service"],
+          "target": "generate"
+        }
+      ],
       "inputs": [
         "default",
         "{workspaceRoot}/mise.toml",
@@ -28,6 +34,9 @@
         "{workspaceRoot}/scripts/opencode-contract-gate.ts",
         "{workspaceRoot}/scripts/run-opencode-cli-contract.ts",
         "{workspaceRoot}/apps/ready-for-agent/src/**/*.ts",
+        "{workspaceRoot}/apps/harness/src/server/remote-work-item-checkout.ts",
+        "{workspaceRoot}/apps/harness/test/remote-lifecycle-contract.test.ts",
+        "{workspaceRoot}/packages/work-item-lifecycle/src/**/*.ts",
         "{workspaceRoot}/.github/workflows/pr.yml",
         "{workspaceRoot}/.github/workflows/ci-cd.yml",
         "{workspaceRoot}/.github/workflows/opencode-cli-contract-drift.yml"
