@@ -12,9 +12,18 @@ import {
   resolveAgentTurnForgeAuth,
 } from "./agent-turn-forge-auth.js"
 import { asAgentDecision } from "./capacity-gate.js"
+import { forgeObservation } from "./forge-observation.js"
 import type { LifecycleStepContext } from "./lifecycle-steps.js"
+import {
+  buildRemotePrRecoveryPrompt,
+  fetchRemotePr,
+  pushRemotePrRepair,
+  remotePrRepairGuidance,
+  withRemotePrCheckout,
+} from "./remote-pr-repair.js"
 import { DEFAULT_LIFECYCLE_MAX_DURATIONS } from "./types.js"
 import { unwrapSentinelArgument } from "./unwrap-sentinel-argument.js"
+import { workItemBranchName } from "./worktree-names.js"
 
 export class ResolvePrMergeConflictContextError extends Schema.TaggedError<ResolvePrMergeConflictContextError>()(
   "ResolvePrMergeConflictContextError",
@@ -77,6 +86,14 @@ const mergeConflictOutcomeContractLines = (): readonly string[] => [
   "READY_FOR_AGENT_RESULT: NEEDS_HUMAN: <concise reason>",
 ]
 
+const REMOTE_OUTCOME_CONTRACT: readonly string[] = [
+  "You may include a concise work and verification summary before the result line.",
+  "End your final response with exactly one machine-readable result line:",
+  "READY_FOR_AGENT_RESULT: PROCESSED",
+  "or, only when the conflict could not be resolved autonomously or requires a human decision:",
+  "READY_FOR_AGENT_RESULT: NEEDS_HUMAN: <concise reason>",
+]
+
 const forgeFetchPushAccessScope = (forge: Forge): string => {
   switch (forge) {
     case "github":
@@ -112,11 +129,20 @@ const workPrompt = (
     ...mergeConflictOutcomeContractLines(),
   ].join("\n")
 
-const outcomeFallbackPrompt = (): string =>
+const remoteWorkPrompt = (branch: string, base: string): string =>
+  [
+    `Resolve the merge conflict on the existing pull request for this checkout by rebasing its branch onto origin/${base}.`,
+    ...remotePrRepairGuidance(branch),
+    "Resolve the rebase conflicts, then run the appropriate verification for the repository.",
+    "Do not do unrelated work.",
+    ...REMOTE_OUTCOME_CONTRACT,
+  ].join("\n")
+
+const outcomeFallbackPrompt = (outcomeContract: readonly string[]): string =>
   [
     "Based only on the PR merge-conflict resolution work you just did in this session, report the outcome.",
     "Do not change files or run builds, tests or other project checks.",
-    ...mergeConflictOutcomeContractLines(),
+    ...outcomeContract,
   ].join("\n")
 
 export const resolvePrMergeConflict = (context: LifecycleStepContext) =>
@@ -142,6 +168,115 @@ export const resolvePrMergeConflict = (context: LifecycleStepContext) =>
         message: `Repository ${context.repositoryId} was not found`,
       })
     }
+    const { sessionId, worktreePath } = context
+    const agentBackend = yield* AgentBackend
+    const timeout =
+      context.maxDuration ??
+      DEFAULT_LIFECYCLE_MAX_DURATIONS.resolve_pr_merge_conflict
+
+    const continueTurn = (prompt: string, phase: string) =>
+      agentBackend
+        .continueTurn({
+          sessionId,
+          prompt,
+          cwd: worktreePath,
+          model: context.model,
+          thinkingLevel: context.thinkingLevel,
+          timeout,
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new ResolvePrMergeConflictOpenCodeError({
+                message: `${agentBackendLabel(context.agentBackend)} failed while resolving PR merge conflict (${phase})`,
+                cause,
+              }),
+          ),
+        )
+
+    /** One work turn, and one more when it did not report an outcome. */
+    const resolve = (
+      prompt: string,
+      phase: string,
+      outcomeContract: readonly string[],
+    ) =>
+      Effect.gen(function* () {
+        const work = yield* continueTurn(prompt, phase)
+        let result = parseResult(work.assistantText)
+        if (result === null && !hasResultLine(work.assistantText)) {
+          const fallback = yield* continueTurn(
+            outcomeFallbackPrompt(outcomeContract),
+            "outcome fallback",
+          ).pipe(asAgentDecision)
+          result = parseResult(fallback.assistantText)
+        }
+        if (result === null) {
+          return yield* new ResolvePrMergeConflictOpenCodeError({
+            message: `${agentBackendLabel(context.agentBackend)} did not report PROCESSED or NEEDS_HUMAN`,
+          })
+        }
+        return result === "processed"
+          ? ({ _tag: "processed" } satisfies ResolvePrMergeConflictResult)
+          : ({
+              _tag: "needs_human",
+              reason: result.reason,
+            } satisfies ResolvePrMergeConflictResult)
+      })
+
+    if (context.remote) {
+      const branch = workItemBranchName({
+        projectPath: repository.projectPath,
+        issueNumber: context.issueNumber,
+        workItemId: context.workItemId,
+        origin: context.origin,
+      })
+      const status = yield* (yield* forgeObservation(
+        repository,
+      )).getPullRequestCheckStatus(
+        repository,
+        branch,
+        context.pullRequestNumber,
+      )
+      // A person can have resolved it before Retry, perhaps because the
+      // MicroVM is gone. The check watch decides what happens next.
+      if (status._tag === "closed" || status.mergeability !== "conflicting") {
+        return { _tag: "processed" } satisfies ResolvePrMergeConflictResult
+      }
+      const base = status.baseRefName ?? "HEAD"
+      const attempt = (prompt: string, phase: string) =>
+        Effect.gen(function* () {
+          const result = yield* resolve(prompt, phase, REMOTE_OUTCOME_CONTRACT)
+          if (result._tag === "needs_human") return { result, problem: null }
+          const problem = yield* pushRemotePrRepair(worktreePath, branch, {
+            rebasedOnto: base,
+          })
+          return { result, problem }
+        })
+      return yield* withRemotePrCheckout(
+        worktreePath,
+        Effect.gen(function* () {
+          yield* fetchRemotePr(worktreePath, branch)
+          const first = yield* attempt(remoteWorkPrompt(branch, base), "work")
+          if (first.problem === null) return first.result
+          yield* fetchRemotePr(worktreePath, branch)
+          const second = yield* attempt(
+            buildRemotePrRecoveryPrompt(
+              first.problem,
+              branch,
+              REMOTE_OUTCOME_CONTRACT,
+            ),
+            "recovery",
+          )
+          return second.problem === null
+            ? second.result
+            : ({
+                _tag: "needs_human",
+                reason: `The merge conflict resolution could not be pushed from the MicroVM. Resolve the conflict on the pull request branch; the Harness then continues. ${second.problem.slice(-500)}`,
+              } satisfies ResolvePrMergeConflictResult)
+        }),
+      )
+    }
+
     const auth = yield* resolveAgentTurnForgeAuth(repository).pipe(
       Effect.mapError((cause) => {
         if (
@@ -157,60 +292,9 @@ export const resolvePrMergeConflict = (context: LifecycleStepContext) =>
         })
       }),
     )
-    const agentBackend = yield* AgentBackend
-    const timeout =
-      context.maxDuration ??
-      DEFAULT_LIFECYCLE_MAX_DURATIONS.resolve_pr_merge_conflict
-    const work = yield* agentBackend
-      .continueTurn({
-        sessionId: context.sessionId,
-        prompt: workPrompt(repository, auth),
-        cwd: context.worktreePath,
-        model: context.model,
-        thinkingLevel: context.thinkingLevel,
-        timeout,
-      })
-      .pipe(
-        Effect.mapError(
-          (cause) =>
-            new ResolvePrMergeConflictOpenCodeError({
-              message: `${agentBackendLabel(context.agentBackend)} failed while resolving PR merge conflict (work)`,
-              cause,
-            }),
-        ),
-      )
-    let result = parseResult(work.assistantText)
-    if (result === null && !hasResultLine(work.assistantText)) {
-      const fallback = yield* agentBackend
-        .continueTurn({
-          sessionId: context.sessionId,
-          prompt: outcomeFallbackPrompt(),
-          cwd: context.worktreePath,
-          model: context.model,
-          thinkingLevel: context.thinkingLevel,
-          timeout,
-        })
-        .pipe(
-          asAgentDecision,
-          Effect.mapError(
-            (cause) =>
-              new ResolvePrMergeConflictOpenCodeError({
-                message: `${agentBackendLabel(context.agentBackend)} failed while resolving PR merge conflict (outcome fallback)`,
-                cause,
-              }),
-          ),
-        )
-      result = parseResult(fallback.assistantText)
-    }
-    if (result === null) {
-      return yield* new ResolvePrMergeConflictOpenCodeError({
-        message: `${agentBackendLabel(context.agentBackend)} did not report PROCESSED or NEEDS_HUMAN`,
-      })
-    }
-    return result === "processed"
-      ? ({ _tag: "processed" } satisfies ResolvePrMergeConflictResult)
-      : ({
-          _tag: "needs_human",
-          reason: result.reason,
-        } satisfies ResolvePrMergeConflictResult)
+    return yield* resolve(
+      workPrompt(repository, auth),
+      "work",
+      mergeConflictOutcomeContractLines(),
+    )
   })

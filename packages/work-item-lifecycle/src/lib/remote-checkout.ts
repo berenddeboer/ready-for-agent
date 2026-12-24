@@ -103,7 +103,8 @@ const branchFor = (
     origin: context.origin,
   })
 
-const quote = (value: string) => `'${value.replaceAll("'", `'"'"'`)}'`
+export const quoteShell = (value: string) =>
+  `'${value.replaceAll("'", `'"'"'`)}'`
 
 /** Who the operator's own commits in this Repository are attributed to. */
 const commitIdentity = (repository: RepositoryRecord) =>
@@ -141,7 +142,7 @@ export const createRemoteCheckout = (context: LifecycleStepContext) =>
     const startingCommitOid = yield* remote
       .run({
         directory,
-        command: `git config user.name ${quote(identity.name)} && git config user.email ${quote(identity.email)} && git rev-parse HEAD`,
+        command: `git config user.name ${quoteShell(identity.name)} && git config user.email ${quoteShell(identity.email)} && git rev-parse HEAD`,
       })
       .pipe(
         Effect.filterOrFail(

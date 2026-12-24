@@ -67,7 +67,7 @@ No CLI verbs. They hold and release a Work Item without destroying anything. Pau
 
 `implementLocally` stops before commit/PR so a human can inspect. `implementWith` pins backend/model/merge policy for that Work Item.
 
-`implementRemotely` runs the checkout on an AWS MicroVM without using local machine capacity. It implements, commits and pushes there, and the MicroVM ends when the Work Item completes. Failed checks, merge conflicts and any automated review, even a clean one, are handed to a person, and the MicroVM keeps costing money during any wait. Use it only when the operator asks for it.
+`implementRemotely` runs the checkout on an AWS MicroVM without using local machine capacity. It implements, commits and pushes there, and the MicroVM ends when the Work Item completes. It also repairs failed checks and merge conflicts there. Any automated review, even a clean one, is handed to a person, and the MicroVM keeps costing money during any wait. Use it only when the operator asks for it.
 
 Change a pinned build or review model on an existing Work Item with `ready-for-agent set-model`. It applies from the next Step Run start and does not unpause. Complete, failed, and abandoned Work Items are rejected.
 

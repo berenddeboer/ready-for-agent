@@ -73,6 +73,7 @@ import {
   normalizePublicationCopy,
   publicationCopyFromCommitMessage,
 } from "./publication-copy.js"
+import { isRejectedByGitHub } from "./remote-pr-repair.js"
 import { repairFallback } from "./repair-fallback.js"
 import { SANITIZED_REPOSITORY_SHELL_PREFIX } from "./repository-process-environment.js"
 import {
@@ -865,10 +866,6 @@ const recheckOpenPr = (
     return pullRequestNumber
   })
 
-// Matched to Git's own lines, so that output of a pre-push hook does not count.
-const PUSH_REJECTED_BY_GITHUB =
-  /^fatal: (?:Authentication failed|could not read (?:Username|Password)|unable to access .*returned error: 40[134])|^remote: (?:Repository not found|Permission to \S+ denied)|\[remote rejected\].*refusing to allow/im
-
 /** Stop when the failure is not in the remote checkout, where the agent works. */
 const rejectUnrepairableRemotely = (
   context: LifecycleStepContext,
@@ -877,10 +874,7 @@ const rejectUnrepairableRemotely = (
     readonly diagnostics: string
   } | null,
 ) => {
-  if (
-    failure?.during === "push" &&
-    !PUSH_REJECTED_BY_GITHUB.test(failure.diagnostics)
-  )
+  if (failure?.during === "push" && !isRejectedByGitHub(failure.diagnostics))
     return Effect.void
   return Effect.fail(
     new CreatePrPostconditionError({

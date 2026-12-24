@@ -73,10 +73,18 @@ If AWS does not, the Work Item stays at Local Cleanup with the VM's identity in
 the error, and Retry repeats only the cleanup. The Session history, statistics
 and launch journal are kept.
 
-Repairing a pull request on a MicroVM is not supported yet. Failed checks,
-automated reviews and merge conflicts are handed to a person. After fixing
-checks on the pull request, use Retry checks. Clearing a conflict continues the
-Work Item by itself.
+Failed checks and merge conflicts are repaired in the same checkout and Session.
+The Harness passes the end of each failed check's log to the agent, fetches the
+pull request into the checkout, and pushes the repair from there with the
+repository's Git hooks. The existing pull request is updated and its checks are
+watched again. A repair that fails gets one recovery attempt. After that, a
+failed check stops the step and a conflict needs a person. Once you fix either
+on the pull request, the Work Item can continue without its MicroVM: use Retry
+after a failed step, or Retry checks when a check was handed to you. A conflict
+that was handed to you continues by itself once cleared.
+
+The agent has no GitHub API access. It cannot rerun a check that failed for
+outside reasons, and it does not comment on the pull request.
 
 The Harness cannot yet tell a clean automated review from one with feedback on
 a remote Work Item. Whenever an automated reviewer ran or commented, read the
@@ -96,8 +104,12 @@ receives the stored Issue title and body, but not its comments.
 If the MicroVM disconnects, the running step fails with "is not connected" and
 nothing falls back to the host. The Harness cannot reconnect yet, including
 after a restart. A Work Item that already has a pull request can still finish,
-unless the Merge Policy asks the agent to assess the risk. Otherwise Reset it to
-start again on a new MicroVM.
+unless it needs a repair that you do not make yourself or the Merge Policy asks
+the agent to assess the risk. Otherwise Reset it to start again on a new
+MicroVM.
+
+If GitHub rejects the MicroVM's token, the step fails and says so. The MicroVM
+keeps the token it was launched with, so a replacement token needs a Reset.
 
 Redeploy the worker image after upgrading. Older images predate checkout
 startup, or do not give agent commands and hooks the tools installed by

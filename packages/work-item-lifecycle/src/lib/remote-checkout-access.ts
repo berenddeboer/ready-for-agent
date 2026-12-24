@@ -15,10 +15,11 @@ import {
   CheckoutExecution,
   type CheckoutExecutionShape,
 } from "./checkout-execution.js"
-import type { RemoteCheckoutShape } from "./remote-checkout.js"
+import {
+  type RemoteCheckoutShape,
+  quoteShell as quote,
+} from "./remote-checkout.js"
 import { remotePath } from "./scope-handoff.js"
-
-const quote = (value: string) => `'${value.replaceAll("'", `'"'"'`)}'`
 
 // One shell argument is limited to 128 KiB on Linux.
 const WRITE_CHUNK_BYTES = 60_000

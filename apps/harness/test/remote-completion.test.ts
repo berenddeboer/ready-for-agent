@@ -58,6 +58,8 @@ type World = {
   readonly agent: [text: string, act: () => Promise<string> | string][]
   checks: { externalId: string; name: string; outcome: "green" | "red" }[]
   createFailure: string | null
+  /** The MicroVM's Machine is still connected. */
+  online: boolean
   /** Automated review feedback on the pull request. */
   feedback: boolean
   /** AWS refuses to terminate and keeps reporting the MicroVM as running. */
@@ -121,6 +123,7 @@ fi
       ],
       checks: [],
       createFailure: null,
+      online: true,
       feedback: false,
       stuck: (stuck) =>
         stuck ? writeFile(path("stuck"), "") : rm(path("stuck")),
@@ -135,7 +138,8 @@ fi
 }
 
 /** OpenCode's shell API, with a shell that knows nothing of the operator. */
-const serveMachine = ({ repo }: World) => {
+const serveMachine = (world: World) => {
+  const { repo } = world
   const outputs = new Map<string, string>()
   return Bun.serve({
     hostname: "127.0.0.1",
@@ -146,7 +150,12 @@ const serveMachine = ({ repo }: World) => {
         /^\/api\/shell\/([^/]+)(\/output)?$/.exec(url.pathname) ?? []
       if (url.pathname === "/api/experimental/machine")
         return Response.json({
-          data: [{ id: machine, status: { type: "online" } }],
+          data: [
+            {
+              id: machine,
+              status: { type: world.online ? "online" : "offline" },
+            },
+          ],
         })
       if (url.pathname === "/api/shell") {
         const body: { command: string; cwd: string } = await request.json()
@@ -173,6 +182,44 @@ const serveMachine = ({ repo }: World) => {
       return Response.json({ data: { status: "exited", exit: 0 } })
     },
   })
+}
+
+/** The pull request's branch on GitHub, once it was pushed. */
+const pushedBranch = (world: World) =>
+  git(
+    world.remote,
+    "for-each-ref",
+    "--format=%(refname:short)",
+    "refs/heads/rfa",
+  )
+
+/** Whether GitHub cannot merge the pull request into main. */
+const conflicts = (world: World) =>
+  Bun.spawnSync(
+    ["git", "merge-tree", "--write-tree", "main", pushedBranch(world)],
+    { cwd: world.remote },
+  ).exitCode === 1
+
+/** Commit and push as somebody with their own clone. */
+const pushAsPerson = async (
+  world: World,
+  branch: string,
+  file: string,
+  content: string,
+) => {
+  const person = join(world.remote, "..", crypto.randomUUID())
+  git(world.host, "clone", "-q", "-b", branch, world.remote, person)
+  for (const [key, value] of [
+    ["user.name", "Person"],
+    ["user.email", "person@example.com"],
+    ["commit.gpgsign", "false"],
+    ["core.hooksPath", "/dev/null"],
+  ] as const)
+    git(person, "config", key, value)
+  await writeFile(join(person, file), content)
+  git(person, "add", file)
+  git(person, "commit", "-qm", `person: ${file}`)
+  git(person, "push", "-q")
 }
 
 const makeLayer = (world: World, baseUrl: string) => {
@@ -262,13 +309,31 @@ const makeLayer = (world: World, baseUrl: string) => {
               ? ("failed" as const)
               : ("succeeded" as const),
             terminalChecks: world.checks,
-            mergeability: "mergeable" as const,
+            mergeability: conflicts(world)
+              ? ("conflicting" as const)
+              : ("mergeable" as const),
             baseRefName: "main",
             headPushedAt: new Date(0),
             headSha: "head",
             createdAt: new Date(0),
             isDraft: pullRequest === "draft",
           })),
+        getPrStatusCheckDiagnostics: (_, checks, options) =>
+          Effect.sync(() => {
+            // A log directory would be created on the Harness host.
+            expect(options?.logDirectory).toBeUndefined()
+            return checks.map(({ externalId, name }) => ({
+              externalId,
+              name,
+              source: "actions-job" as const,
+              htmlUrl: null,
+              logFetch: {
+                _tag: "ok" as const,
+                excerpt: `${name} log: the answer is stale`,
+                localPath: null,
+              },
+            }))
+          }),
         observeAutomatedReviewEvidence: () =>
           Effect.sync(() =>
             world.feedback
@@ -535,14 +600,7 @@ test("stops when GitHub rejects the MicroVM's token", () =>
     world.agent.push([
       "Implement ",
       async () => {
-        const helper = join(world.repo, "../git-remote-refused")
-        await writeFile(
-          helper,
-          "#!/bin/sh\necho \"fatal: Authentication failed for 'https://github.com/acme/widgets.git/'\" >&2\nexit 128\n",
-          { mode: 0o755 },
-        )
-        git(world.repo, "config", "remote.origin.pushurl", `ext::${helper}`)
-        git(world.repo, "config", "protocol.ext.allow", "always")
+        await refusePush(world)
         return (await implement?.()) ?? ""
       },
     ])
@@ -578,6 +636,10 @@ test("assesses the merge risk of what a person pushed to the pull request", () =
   withWorld((world) => {
     world.checks = [{ externalId: "1", name: "CI", outcome: "red" }]
     let assessed: string | undefined
+    world.agent.unshift([
+      "failing checks",
+      () => reply("NEEDS_HUMAN: The runner is broken"),
+    ])
     world.agent.unshift([
       "low enough risk",
       () => {
@@ -622,39 +684,311 @@ test("assesses the merge risk of what a person pushed to the pull request", () =
     )
   }))
 
-test("hands a failed check to a person until remote repair exists", () =>
+const red = { externalId: "1", name: "CI", outcome: "red" as const }
+const green = { externalId: "2", name: "CI", outcome: "green" as const }
+
+const commitInCheckout = async (world: World, content: string) => {
+  await writeFile(join(world.repo, "answer"), content)
+  git(world.repo, "commit", "-qam", "fix: answer")
+}
+
+const refusePush = async (world: World) => {
+  const helper = join(world.repo, "../git-remote-refused")
+  await writeFile(
+    helper,
+    "#!/bin/sh\necho \"fatal: Authentication failed for 'https://github.com/acme/widgets.git/'\" >&2\nexit 128\n",
+    { mode: 0o755 },
+  )
+  git(world.repo, "config", "remote.origin.pushurl", `ext::${helper}`)
+  git(world.repo, "config", "protocol.ext.allow", "always")
+}
+
+test("repairs a failed check in the MicroVM and completes the same pull request", () =>
   withWorld((world) => {
-    world.checks = [{ externalId: "1", name: "CI", outcome: "red" }]
+    world.checks = [red]
+    const hook = join(world.repo, ".git/hooks/pre-push")
+    world.agent.unshift(
+      [
+        "recovery attempt",
+        async () => {
+          await rm(hook)
+          // The next push reaches GitHub, which then checks the new commit.
+          world.checks = [green]
+          return reply("PROCESSED")
+        },
+      ],
+      [
+        "failing checks",
+        async () => {
+          await commitInCheckout(world, "repaired\n")
+          await writeFile(hook, "#!/bin/sh\necho lint-refused >&2\nexit 1\n", {
+            mode: 0o755,
+          })
+          return reply("PROCESSED")
+        },
+      ],
+    )
+    return runWorkItem(world, "always", (id) =>
+      Effect.gen(function* () {
+        const completed = yield* drain(id)
+        expect(completed.state).toBe("complete")
+        expect(
+          completed.stepRuns
+            .map(({ step }) => step)
+            .filter((step) => /status_checks/.test(step))
+            .slice(0, 3),
+        ).toEqual([
+          "watch_pr_status_checks",
+          "investigate_pr_status_checks",
+          "watch_pr_status_checks",
+        ])
+        expect(world.github).toEqual(["create draft", "mark ready", "merge"])
+        expect(
+          git(
+            world.remote,
+            "log",
+            "--format=%s",
+            `main..${pushedBranch(world)}`,
+          ),
+        ).toBe("fix: answer\nfeat: answer")
+
+        const [repair, recovery] = world.prompts.slice(-2)
+        expect(repair?.prompt).toContain("CI log: the answer is stale")
+        expect(recovery?.prompt).toContain("lint-refused")
+        for (const turn of [repair, recovery]) {
+          expect(turn?.cwd).toBe(`${machine}:~/repo`)
+          expect(turn?.prompt).not.toContain("REPO_TOKEN")
+        }
+      }),
+    )
+  }))
+
+test("fails after one recovery attempt when a check cannot be repaired", () =>
+  withWorld((world) => {
+    world.checks = [red]
+    world.agent.unshift(
+      // Claiming a repair without a commit does not count as one.
+      ["recovery attempt", () => reply("PROCESSED")],
+      ["failing checks", () => reply("FAILED: The cause is unknown")],
+    )
+    return runWorkItem(world, "always", (id) =>
+      Effect.gen(function* () {
+        const lifecycle = yield* WorkItemLifecycle
+        const head = () => git(world.remote, "rev-parse", pushedBranch(world))
+        const failed = yield* drain(id)
+        expect(failed.stepRuns.at(-1)).toMatchObject({
+          step: "investigate_pr_status_checks",
+          status: "failed",
+          reasonMessage: expect.stringContaining("There is no new commit"),
+        })
+        expect(world.prompts.at(-1)?.prompt).toContain("The cause is unknown")
+        const pushed = head()
+
+        // Retry investigates again, until a person repairs the pull request.
+        const turns = world.prompts.length
+        yield* lifecycle.retry(id)
+        expect((yield* drain(id)).stepRuns.at(-1)?.status).toBe("failed")
+        expect(world.prompts).toHaveLength(turns + 2)
+        expect(head()).toBe(pushed)
+        expect(world.github).toEqual(["create draft"])
+
+        world.checks = [green]
+        yield* lifecycle.retry(id)
+        expect((yield* drain(id)).state).toBe("complete")
+        expect(world.prompts).toHaveLength(turns + 2)
+      }),
+    )
+  }))
+
+test("hands a check to a person when the agent asks for one", () =>
+  withWorld((world) => {
+    world.checks = [red]
+    world.agent.unshift([
+      "failing checks",
+      () => reply("NEEDS_HUMAN: The runner is broken"),
+    ])
     return runWorkItem(world, "always", (id) =>
       Effect.gen(function* () {
         const lifecycle = yield* WorkItemLifecycle
         const parked = yield* drain(id)
         expect(parked.state).toBe("needs_human")
-        expect(parked.failureMessage).toContain(
-          "Failed checks (CI) cannot be handled on a MicroVM yet",
-        )
+        expect(parked.failureMessage).toContain("The runner is broken")
 
-        // Retry alone does not get a red pull request merged.
-        yield* lifecycle.retry(id)
-        expect((yield* drain(id)).stepRuns.at(-1)?.reasonMessage).toContain(
-          "Status checks remained failed",
-        )
-        expect(world.github).toEqual(["create draft"])
-
-        world.checks = [{ externalId: "2", name: "CI", outcome: "red" }]
-        yield* lifecycle.retry(id)
-        expect((yield* drain(id)).state).toBe("needs_human")
-
-        world.checks = [{ externalId: "3", name: "CI", outcome: "green" }]
+        world.checks = [green]
         yield* lifecycle.retry(id)
         expect((yield* drain(id)).state).toBe("complete")
-        expect(world.github).toEqual(["create draft", "mark ready", "merge"])
       }),
     )
   }))
 
+/** The implementation, plus a person's change to the same line of main. */
+const implementWithConflict = (world: World) => {
+  const implement = world.agent.pop()?.[1]
+  world.agent.push([
+    "Implement ",
+    async () => {
+      const done = (await implement?.()) ?? ""
+      await pushAsPerson(world, "main", "answer", "other\n")
+      return done
+    },
+  ])
+}
+
+test("resolves a merge conflict in the MicroVM without dropping commits", () =>
+  withWorld((world) => {
+    world.checks = [green]
+    implementWithConflict(world)
+    const resolve = async () => {
+      const rebase = Bun.spawnSync(["git", "rebase", "-q", "origin/main"], {
+        cwd: world.repo,
+      })
+      expect(rebase.exitCode).not.toBe(0)
+      await writeFile(join(world.repo, "answer"), "right and other\n")
+      git(world.repo, "add", "answer")
+      git(world.repo, "-c", "core.editor=true", "rebase", "--continue")
+      return reply("PROCESSED")
+    }
+    world.agent.unshift(
+      [
+        "recovery attempt",
+        async () => {
+          git(
+            world.repo,
+            "reset",
+            "-q",
+            "--hard",
+            `origin/${pushedBranch(world)}`,
+          )
+          return resolve()
+        },
+      ],
+      [
+        "Resolve the merge conflict",
+        async () => {
+          // Someone adds to the pull request while the agent rebases, and the
+          // agent's own fetch hides that from a plain --force-with-lease.
+          await pushAsPerson(world, pushedBranch(world), "note", "keep\n")
+          git(world.repo, "fetch", "-q", "origin")
+          return resolve()
+        },
+      ],
+    )
+    return runWorkItem(world, "always", (id) =>
+      Effect.gen(function* () {
+        const completed = yield* drain(id)
+        expect(completed.state).toBe("complete")
+        expect(completed.stepRuns.map(({ step }) => step)).toContain(
+          "resolve_pr_merge_conflict",
+        )
+        expect(world.github).toEqual(["create draft", "mark ready", "merge"])
+        const branch = pushedBranch(world)
+        expect(git(world.remote, "show", `${branch}:answer`)).toBe(
+          "right and other",
+        )
+        expect(git(world.remote, "show", `${branch}:note`)).toBe("keep")
+        expect(
+          git(world.remote, "rev-list", "--count", `${branch}..main`),
+        ).toBe("0")
+      }),
+    )
+  }))
+
+test("hands an unresolvable merge conflict to a person", () =>
+  withWorld((world) => {
+    world.checks = [green]
+    implementWithConflict(world)
+    world.agent.unshift([
+      "Resolve the merge conflict",
+      () => reply("NEEDS_HUMAN: Both answers are plausible"),
+    ])
+    return runWorkItem(world, "always", (id) =>
+      Effect.gen(function* () {
+        const parked = yield* drain(id)
+        expect(parked.state).toBe("needs_human")
+        expect(parked.failureMessage).toContain("Both answers are plausible")
+        expect(world.github).toEqual(["create draft"])
+      }),
+    )
+  }))
+
+for (const problem of ["check", "conflict"] as const) {
+  const act = problem === "check" ? "failing checks" : "Resolve the merge"
+  const start = (world: World) => {
+    world.checks = [problem === "check" ? red : green]
+    if (problem === "conflict") implementWithConflict(world)
+  }
+
+  test(`reports a lost MicroVM instead of repairing a ${problem} on the host`, () =>
+    withWorld((world) => {
+      start(world)
+      world.agent.unshift([
+        act,
+        () => {
+          world.online = false
+          return reply("PROCESSED")
+        },
+      ])
+      return runWorkItem(world, "always", (id) =>
+        Effect.gen(function* () {
+          const lifecycle = yield* WorkItemLifecycle
+          const lost = {
+            status: "failed",
+            reasonMessage: expect.stringMatching(
+              /is not connected.*fix the pull request on GitHub yourself/,
+            ),
+          }
+          expect((yield* drain(id)).stepRuns.at(-1)).toMatchObject(lost)
+          const turns = world.prompts.length
+          yield* lifecycle.retry(id)
+          expect((yield* drain(id)).stepRuns.at(-1)).toMatchObject(lost)
+          expect(world.prompts).toHaveLength(turns)
+
+          // A person's repair needs no MicroVM to continue.
+          world.checks = [green]
+          if (problem === "conflict")
+            git(
+              world.remote,
+              "update-ref",
+              "refs/heads/main",
+              git(world.host, "rev-parse", "main"),
+            )
+          yield* lifecycle.retry(id)
+          expect((yield* drain(id)).state).toBe("complete")
+          expect(world.prompts).toHaveLength(turns)
+        }),
+      )
+    }))
+
+  test(`stops repairing a ${problem} when GitHub rejects the MicroVM's token`, () =>
+    withWorld((world) => {
+      start(world)
+      world.agent.unshift([
+        act,
+        async () => {
+          await refusePush(world)
+          if (problem === "check") await commitInCheckout(world, "repaired\n")
+          else git(world.repo, "rebase", "-q", "-X", "theirs", "origin/main")
+          return reply("PROCESSED")
+        },
+      ])
+      return runWorkItem(world, "always", (id) =>
+        Effect.gen(function* () {
+          const failed = yield* drain(id)
+          expect(failed.stepRuns.at(-1)).toMatchObject({
+            status: "failed",
+            reasonMessage: expect.stringContaining(
+              "GitHub rejected the MicroVM's token",
+            ),
+          })
+          expect(world.prompts.at(-1)?.prompt).toContain(act)
+          expect(world.github).toEqual(["create draft"])
+        }),
+      )
+    }))
+}
+
 for (const failing of [false, true])
-  test(`never merges past review feedback on Retry${failing ? " after a failed check" : ""}`, () =>
+  test(`never merges past review feedback on Retry${failing ? " after repairing a failed check" : ""}`, () =>
     withWorld((world) => {
       const review = {
         externalId: "1",
@@ -665,13 +999,21 @@ for (const failing of [false, true])
         ? [review, { externalId: "2", name: "CI", outcome: "red" }]
         : [review]
       world.feedback = true
+      world.agent.unshift([
+        "failing checks",
+        async () => {
+          await commitInCheckout(world, "repaired\n")
+          world.checks = [
+            review,
+            { externalId: "3", name: "CI", outcome: "green" },
+          ]
+          return reply("PROCESSED")
+        },
+      ])
       return runWorkItem(world, "always", (id) =>
         Effect.gen(function* () {
           const lifecycle = yield* WorkItemLifecycle
           expect((yield* drain(id)).state).toBe("needs_human")
-          world.checks = failing
-            ? [review, { externalId: "3", name: "CI", outcome: "green" }]
-            : [review]
           for (const options of [
             undefined,
             { autonomous: { maxRetries: 3 } },

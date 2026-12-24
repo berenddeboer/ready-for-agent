@@ -461,20 +461,6 @@ describe("Lifecycle Steps of a remote Work Item", () => {
 })
 
 describe("Publishing a remote Work Item", () => {
-  it("hands a merge conflict to a person", () =>
-    scenario(() =>
-      Effect.gen(function* () {
-        const steps = yield* LifecycleSteps
-        const outcome = yield* steps.resolvePrMergeConflict({
-          remote: true,
-        } as LifecycleStepContext)
-        expect(outcome).toEqual({
-          _tag: "needs_human",
-          reason: expect.stringContaining("merge conflict"),
-        })
-      }),
-    ))
-
   it("needs the operator's Git identity before launching", () =>
     scenario((script, { repository, storeIssue }) =>
       Effect.gen(function* () {
