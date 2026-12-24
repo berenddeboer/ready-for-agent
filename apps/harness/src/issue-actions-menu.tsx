@@ -1,10 +1,12 @@
 import { type ReactNode, useEffect, useState } from "react"
 import { formatIssueDisplayId } from "@ready-for-agent/lifecycle-model"
+import { ImplementRemotelyMenuItem } from "./implement-remotely-menu-item.js"
 import { cx, ui } from "./ui.js"
 
 export type IssueActionsMenuProps = {
   readonly displayId: string
   readonly issueId: string
+  readonly repositoryId: string
   readonly canImplement: boolean
   readonly canQueue: boolean
   readonly implementPending: boolean
@@ -13,18 +15,21 @@ export type IssueActionsMenuProps = {
   readonly onImplementCiRepair: () => void
   readonly onImplementWith: () => void
   readonly onImplementLocally: () => void
+  /** Null omits Implement remotely. */
+  readonly onImplementRemotely: (() => void) | null
   readonly onQueue: () => void
 }
 
 /**
  * Actionable Issue kebab: Implement now, Implement CI Gate Bypass (Closed
- * only), Implement with..., Build only.
+ * only), Implement with..., Build only, Implement remotely (when offered).
  * Blocked Issues show Queue only. Presentational so menu order and eligibility
  * can be tested without the Repos list.
  */
 export function IssueActionsMenu({
   displayId,
   issueId,
+  repositoryId,
   canImplement,
   canQueue,
   implementPending,
@@ -33,6 +38,7 @@ export function IssueActionsMenu({
   onImplementCiRepair,
   onImplementWith,
   onImplementLocally,
+  onImplementRemotely,
   onQueue,
 }: IssueActionsMenuProps): ReactNode {
   const [menuOpen, setMenuOpen] = useState(false)
@@ -123,6 +129,13 @@ export function IssueActionsMenu({
               >
                 Build only
               </button>
+              {onImplementRemotely !== null && (
+                <ImplementRemotelyMenuItem
+                  repositoryId={repositoryId}
+                  pending={implementPending}
+                  onSelect={() => runMenuAction(onImplementRemotely)}
+                />
+              )}
             </>
           )}
           {canQueue && (

@@ -155,6 +155,8 @@ interface WorkItemRecordBase {
    * changeable afterwards. Null for ordinary settings-resolved Work Items.
    */
   readonly executionProfile: ExplicitWorkItemExecutionProfile | null
+  /** Implement Remotely: the checkout lives on a MicroVM. Never changes. */
+  readonly remote: boolean
   readonly state: WorkItemState
   readonly stateReadyAt: Date
   readonly paused: boolean

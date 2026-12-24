@@ -1141,6 +1141,7 @@ const toWorkItemRecord = (
       pullRequestNumber: row.pull_request_number,
       agentBackend: row.agent_backend,
       executionProfile: decodeExecutionProfile(row),
+      remote: Boolean(row.remote),
       state: row.state,
       stateReadyAt: new Date(row.state_ready_at),
       paused: Boolean(row.paused),
@@ -1749,6 +1750,14 @@ export interface WorkItemLifecycleShape {
     repositoryId: string,
     nativeId: string,
   ) => Effect.Effect<WorkItemRecord, ImplementNowError>
+  /**
+   * Why this Repository cannot run Implement Remotely, or null when it can.
+   * Reads the default branch without running repository code. The Issue and
+   * the Agent Backend are checked when work starts.
+   */
+  readonly remoteExecutionProblem: (
+    repositoryId: string,
+  ) => Effect.Effect<string | null, DatabaseError>
   /**
    * Parent-level Implement all with auto-merge. Snapshots open direct Child
    * Issues and, atomically: creates ordinary Work Items with Merge Mode Always
@@ -10846,7 +10855,10 @@ export const makeWorkItemLifecycleLive = (
         )
       })
 
-      const requireRemoteExecution = (repositoryId: string, tracker: string) =>
+      const requireRemoteExecution = (
+        repositoryId: string,
+        tracker: string | null,
+      ) =>
         Effect.gen(function* () {
           const unavailable = (message: string) =>
             new RemoteExecutionUnavailableError({ message })
@@ -12235,6 +12247,23 @@ export const makeWorkItemLifecycleLive = (
         })
       })
 
+      const remoteExecutionProblem = Effect.fn(
+        "WorkItemLifecycle.remoteExecutionProblem",
+      )(function* (repositoryId: string) {
+        const repository = (yield* db.listRepositories).find(
+          ({ id }) => id === repositoryId,
+        )
+        return yield* requireRemoteExecution(
+          repositoryId,
+          liveIssueTracker(repository),
+        ).pipe(
+          Effect.as(null),
+          Effect.catchTag("RemoteExecutionUnavailableError", ({ message }) =>
+            Effect.succeed(message),
+          ),
+        )
+      })
+
       /**
        * Parent command: for every open direct child, either adopt the existing
        * unfinished Work Item (set Merge Mode Always only) or create a new one
@@ -12650,6 +12679,7 @@ export const makeWorkItemLifecycleLive = (
         updateWorkItemExecutionProfile,
         implementLocally,
         implementRemotely,
+        remoteExecutionProblem,
         implementAllWithAutoMerge,
         queue: queueIssue,
         runStep,

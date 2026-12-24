@@ -447,6 +447,7 @@ const makeRuntime = (
     updateWorkItemExecutionProfile: unused,
     implementLocally: unused,
     implementRemotely: unused,
+    remoteExecutionProblem: unused,
     implementAllWithAutoMerge: unused,
     queue: unused,
     recoverOrphanedStepRuns: Effect.succeed(0),
