@@ -431,7 +431,8 @@ the request, so each has its own statement with `"Resource": "*"`:
 - `lambda:CreateMicrovmImage` and `logs:DescribeLogGroups` are only for
   deployment. Never add them to the runtime policy.
 
-The `aws:RequestedRegion` condition limits these statements to one region.
+The `aws:RequestedRegion` condition limits these statements to one region. It
+does not limit which image or connector they apply to.
 Other statements are limited by the region in their ARNs, except for S3 and
 IAM, whose ARNs have none. Do not add the condition to the IAM statements: IAM
 is a global service whose requests go to `us-east-1`, so they would be denied.
@@ -491,7 +492,7 @@ bun scripts/provision-aws.ts --verify-local --architecture X86_64
 
 ### Diagnose a failed deployment
 
-For an access denial, check the administrative profile's session and any IAM
+For an access denial, check the deployment profile's session and any IAM
 action named in the error. If AWS rejects `CreateChangeSet` before creating
 a change set, there are no CloudFormation events for that attempt. Check the
 change-set and tagging permissions in the
@@ -552,8 +553,9 @@ support resources and artifacts when retrying an image build.
 - `ROLLBACK_COMPLETE`: initial creation failed. Delete only the failed setup
   stack and wait for deletion before retrying.
 - `UPDATE_ROLLBACK_FAILED`: keep the stack. Check the stack events and fix
-  the resource or permission that blocked rollback. An administrator with
-  `cloudformation:ContinueUpdateRollback` on the affected stack can then
+  the resource or permission that blocked rollback. With the
+  [recovery policy](#diagnosis-recovery-and-teardown-policy) attached, the
+  deployment profile can then
   [continue the rollback](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-continueupdaterollback.html).
   Use the verified stack ARN and repeat the status check until it reaches
   `UPDATE_ROLLBACK_COMPLETE`. If rollback fails again, check the new events.
@@ -578,9 +580,11 @@ The regional support stack shares one log group across image sizes and
 architectures. Reruns reuse it. Build logs do not expire automatically.
 If you need a retention limit, set `RetentionInDays` on `BuildLogs` in the
 support template according to your log policy before deploying. Shortening
-retention also affects existing logs. The administrator needs
-`logs:PutRetentionPolicy` to set the limit and `logs:DeleteRetentionPolicy`
-to remove it.
+retention also affects existing logs. The example policies
+omit these permissions because the template sets no limit. Before deploying the
+change, add `logs:PutRetentionPolicy` (to set a limit) and
+`logs:DeleteRetentionPolicy` (to remove it) to the `ManageBuildLogGroup`
+statement of the [deployment policy](#deployment-policy).
 
 Each distinct worker ZIP adds one S3 object. To prune old ZIPs, check the
 `ArtifactUri` parameter of **every** image stack in the region and keep
@@ -594,8 +598,9 @@ identify unused packages.
 Stored artifacts, snapshots and logs can incur charges. For removal, use
 the deployment profile with both the
 [deployment](#deployment-policy) and
-[teardown](#diagnosis-recovery-and-teardown-policy) policies. Confirm no jobs depend on the selected image. Delete
-its **image stack** by ARN and wait for deletion:
+[teardown](#diagnosis-recovery-and-teardown-policy) policies.
+Confirm no jobs depend on the selected image. Delete its **image stack** by ARN
+and wait for deletion:
 
 ```sh
 stack_id='REPLACE_WITH_VERIFIED_STACK_ARN'
