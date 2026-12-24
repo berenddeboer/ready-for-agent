@@ -34,6 +34,13 @@ import { asAgentDecision } from "./capacity-gate.js"
 import { forgeObservation } from "./forge-observation.js"
 import type { LifecycleStepContext } from "./lifecycle-steps.js"
 import {
+  buildRemotePrRecoveryPrompt,
+  fetchRemotePr,
+  pushRemotePrRepair,
+  remotePrRepairGuidance,
+  withRemotePrCheckout,
+} from "./remote-pr-repair.js"
+import {
   promptUserContentSection,
   sanitizePromptUserContent,
 } from "./sanitize-prompt-user-content.js"
@@ -275,30 +282,6 @@ const listUnhandledChecks = (workItemId: string) =>
   Effect.gen(function* () {
     const observed = yield* listObservedChecks(workItemId)
     return observed.filter((row) => row.handled_at === null)
-  })
-
-/**
- * Whether every unhandled red check was already handed to a person. An
- * investigation handles all checks observed before it, and only Retry after a
- * Needs Human handoff reopens them.
- */
-const redChecksReturnedByRetry = (workItemId: string) =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient
-    const unseen = yield* sql.unsafe(
-      `SELECT id FROM pr_status_check
-       WHERE work_item_id = ? AND outcome = 'red' AND handled_at IS NULL
-         AND NOT EXISTS (
-           SELECT 1 FROM step_run
-           WHERE step_run.work_item_id = pr_status_check.work_item_id
-             AND step_run.step = 'investigate_pr_status_checks'
-             AND step_run.status = 'succeeded'
-             AND step_run.finished_at > pr_status_check.observed_at
-         )
-       LIMIT 1`,
-      [workItemId],
-    )
-    return unseen.length === 0
   })
 
 const retireUnhandledRedChecks = (workItemId: string) =>
@@ -869,12 +852,41 @@ const investigationOutcomeContractLines = (
 ]
 
 const buildInvestigationOutcomeFallbackPrompt = (
-  forge: Forge = "github",
+  outcomeContract: readonly string[],
 ): string =>
   [
     "Based only on the PR status-check work you just did in this session, report the outcome.",
     "Do not change files or run builds, tests or other project checks.",
-    ...investigationOutcomeContractLines(forge),
+    ...outcomeContract,
+  ].join("\n")
+
+/** Outcome contract of a remote repair, which the Harness pushes. */
+const REMOTE_REPAIR_OUTCOME_CONTRACT: readonly string[] = [
+  "You may include a concise work and verification summary before the result line.",
+  "End your final response with exactly one machine-readable result line:",
+  "READY_FOR_AGENT_RESULT: PROCESSED",
+  "Use PROCESSED only when a commit in this checkout repairs the failing checks and is ready to be pushed.",
+  "READY_FOR_AGENT_RESULT: FAILED: <concise reason>",
+  "Use FAILED when you could not diagnose or repair the failing checks. Do not commit an empty or no-op change merely to restart checks.",
+  "READY_FOR_AGENT_RESULT: NEEDS_HUMAN: <concise reason>",
+  "Use NEEDS_HUMAN only when evidence shows that an operator must perform or decide a required action, for example rerunning a check that failed for reasons outside this repository.",
+]
+
+const buildRemoteInvestigationPrompt = (
+  redChecks: readonly ObservedPrStatusCheckRow[],
+  diagnostics: readonly PrStatusCheckDiagnostic[],
+  target: string,
+  branch: string,
+): string =>
+  [
+    `PR Status Check Handoff: ${target}`,
+    "Diagnose and fix these failing checks of the pull request when possible:",
+    ...redChecks.map(formatCheckLine),
+    "Harness diagnostics for the red checks follow. They are all the evidence available from GitHub; reproduce the failure in this checkout for more.",
+    ...diagnostics.map(formatDiagnosticBlock),
+    ...remotePrRepairGuidance(branch),
+    "Fix the underlying problem, verify the fix, and commit it on top of the pull request's commits. Do not rewrite commits that are already on the pull request.",
+    ...REMOTE_REPAIR_OUTCOME_CONTRACT,
   ].join("\n")
 
 /** Recovery prompt after a FAILED investigation outcome (exported for tests). */
@@ -1107,39 +1119,51 @@ export const investigatePrStatusChecks = (context: LifecycleStepContext) =>
       }
     }
     if (context.remote) {
-      if (
-        redChecks.length > 0 &&
-        (yield* redChecksReturnedByRetry(context.workItemId))
-      ) {
-        // Watch decides from the current state of the pull request. Green
-        // checks stay unhandled, so their review feedback is still read.
+      if (redChecks.length === 0) {
+        return {
+          _tag: "needs_human",
+          reason:
+            "An automated review may have run on this pull request. Its result cannot be assessed on a MicroVM yet, even when it found nothing. Read it, address any feedback and merge the pull request yourself; the Harness then completes this Work Item. Retry checks only looks for a review again.",
+          handledCheckIds: unhandled.map((check) => check.id),
+        } satisfies PrStatusCheckInvestigationResult
+      }
+      // A person can have repaired the pull request before Retry, perhaps
+      // because the MicroVM is gone. Then there is nothing to do there.
+      const status = yield* (yield* forgeObservation(
+        repository,
+      )).getPullRequestCheckStatus(
+        repository,
+        branch,
+        context.pullRequestNumber,
+      )
+      const failing = new Set(
+        ("terminalChecks" in status ? status.terminalChecks : [])
+          .filter(({ outcome }) => outcome === "red")
+          .map(({ externalId }) => externalId),
+      )
+      if (!redChecks.some((check) => failing.has(check.external_id))) {
         return {
           _tag: "processed",
           handledCheckIds: redChecks.map((check) => check.id),
         } satisfies PrStatusCheckInvestigationResult
       }
-      return {
-        _tag: "needs_human",
-        reason:
-          redChecks.length > 0
-            ? `Failed checks (${redChecks.map(({ name }) => name).join(", ")}) cannot be handled on a MicroVM yet. Fix them on the pull request, then click Retry checks.`
-            : "An automated review may have run on this pull request. Its result cannot be assessed on a MicroVM yet, even when it found nothing. Read it, address any feedback and merge the pull request yourself; the Harness then completes this Work Item. Retry checks only looks for a review again.",
-        handledCheckIds: unhandled.map((check) => check.id),
-      } satisfies PrStatusCheckInvestigationResult
     }
-    const auth = yield* resolveAgentTurnForgeAuth(repository).pipe(
-      Effect.mapError((cause) => {
-        if (
-          cause instanceof AgentTurnForgeCredentialMissingError ||
-          cause instanceof InvalidCapturedAgentBackendError
-        ) {
-          return new PrStatusChecksContextError({ message: cause.message })
-        }
-        return new PrStatusChecksContextError({
-          message: `Failed to resolve the repository ${forgeDisplayName(repository.forge)} credential`,
-        })
-      }),
-    )
+    // A remote agent has no Forge access: the Harness observes and pushes.
+    const auth = context.remote
+      ? null
+      : yield* resolveAgentTurnForgeAuth(repository).pipe(
+          Effect.mapError((cause) => {
+            if (
+              cause instanceof AgentTurnForgeCredentialMissingError ||
+              cause instanceof InvalidCapturedAgentBackendError
+            ) {
+              return new PrStatusChecksContextError({ message: cause.message })
+            }
+            return new PrStatusChecksContextError({
+              message: `Failed to resolve the repository ${forgeDisplayName(repository.forge)} credential`,
+            })
+          }),
+        )
     let diagnostics: readonly PrStatusCheckDiagnostic[] = []
     if (redChecks.length > 0) {
       const logDirectory = `${worktreePath}/.ready-for-agent/status-check-logs`
@@ -1160,9 +1184,12 @@ export const investigatePrStatusChecks = (context: LifecycleStepContext) =>
         })
       const observations = yield* forgeObservation(repository)
       diagnostics = yield* observations
-        .getPrStatusCheckDiagnostics(repository, diagnosticRequests, {
-          logDirectory,
-        })
+        .getPrStatusCheckDiagnostics(
+          repository,
+          diagnosticRequests,
+          // This writes on the Harness host, which a remote agent cannot read.
+          context.remote ? {} : { logDirectory },
+        )
         .pipe(
           Effect.mapError((cause) =>
             isGitHubThrottledError(cause) ? cause : mapDiagnosticError(cause),
@@ -1179,6 +1206,10 @@ export const investigatePrStatusChecks = (context: LifecycleStepContext) =>
       repository.forge === "github"
         ? `${agentBackendLabel(context.agentBackend)} did not report CHECKS_TRIGGERED, PROCESSED, RERUN_REVIEW, FAILED, or NEEDS_HUMAN`
         : `${agentBackendLabel(context.agentBackend)} did not report CHECKS_TRIGGERED, PROCESSED, FAILED, or NEEDS_HUMAN`
+
+    const outcomeContract = context.remote
+      ? REMOTE_REPAIR_OUTCOME_CONTRACT
+      : investigationOutcomeContractLines(repository.forge)
 
     const continueInvestigationTurn = (
       prompt: string,
@@ -1232,7 +1263,7 @@ export const investigatePrStatusChecks = (context: LifecycleStepContext) =>
         let { outcome, hasMarker } = parseReply(reply)
         if (outcome === null && !hasMarker) {
           const fallback = yield* continueInvestigationTurn(
-            buildInvestigationOutcomeFallbackPrompt(repository.forge),
+            buildInvestigationOutcomeFallbackPrompt(outcomeContract),
             fallbackPhase,
           ).pipe(asAgentDecision)
           outcome = parseReply(fallback).outcome
@@ -1249,57 +1280,101 @@ export const investigatePrStatusChecks = (context: LifecycleStepContext) =>
       context.pullRequestNumber === undefined
         ? branch
         : `${repository.forgeHost}/${repository.projectPath} PR #${context.pullRequestNumber}`
-    const credentials = agentTurnForgeCredentialGuidance(
-      repository,
-      auth,
-      ((): string => {
-        switch (repository.forge) {
-          case "github":
-            return "GitHub CLI, API, commit, or push access"
-          case "gitlab":
-            return "GitLab API, commit, or push access"
-          case "azure-devops":
-            return "Azure DevOps REST API, commit, or push access"
-          default: {
-            const _exhaustive: never = repository.forge
-            return _exhaustive
-          }
+    const accessScope = ((): string => {
+      switch (repository.forge) {
+        case "github":
+          return "GitHub CLI, API, commit, or push access"
+        case "gitlab":
+          return "GitLab API, commit, or push access"
+        case "azure-devops":
+          return "Azure DevOps REST API, commit, or push access"
+        default: {
+          const _exhaustive: never = repository.forge
+          return _exhaustive
         }
-      })(),
-    )
+      }
+    })()
     const workPrompt = (history?: readonly string[]) =>
-      buildInvestigationWorkPrompt(
-        repository.forge,
-        unhandled,
-        diagnostics,
-        target,
-        credentials,
-        history,
+      auth === null
+        ? buildRemoteInvestigationPrompt(redChecks, diagnostics, target, branch)
+        : buildInvestigationWorkPrompt(
+            repository.forge,
+            unhandled,
+            diagnostics,
+            target,
+            agentTurnForgeCredentialGuidance(repository, auth, accessScope),
+            history,
+          )
+    const investigate = Effect.gen(function* () {
+      const pullRequestHead = context.remote
+        ? yield* fetchRemotePr(worktreePath, branch)
+        : null
+      /** A remote repair counts once the Harness has pushed it. */
+      const publish = (outcome: ParsedInvestigationResult) =>
+        Effect.gen(function* () {
+          if (pullRequestHead === null) return outcome
+          if (typeof outcome !== "string") {
+            return outcome._tag === "rerun_review"
+              ? {
+                  _tag: "failed" as const,
+                  reason: "A review workflow cannot be rerun from this session",
+                }
+              : outcome
+          }
+          const problem = yield* pushRemotePrRepair(worktreePath, branch, {
+            newCommitSince: pullRequestHead,
+          })
+          return problem === null
+            ? ("checks_triggered" as const)
+            : { _tag: "failed" as const, reason: problem }
+        })
+      const work = yield* continueInvestigationTurn(
+        workPrompt(),
+        "work",
+        context.pullRequestNumber === undefined || context.remote
+          ? undefined
+          : workPrompt,
       )
-    const work = yield* continueInvestigationTurn(
-      workPrompt(),
-      "work",
-      context.pullRequestNumber === undefined ? undefined : workPrompt,
-    )
-    let investigation = yield* parseWithMissingOutcomeFallback(
-      work,
-      "outcome fallback",
-    )
-    if (typeof investigation !== "string" && investigation._tag === "failed") {
+      const investigation = yield* parseWithMissingOutcomeFallback(
+        work,
+        "outcome fallback",
+      ).pipe(Effect.flatMap(publish))
+      if (
+        typeof investigation === "string" ||
+        investigation._tag !== "failed"
+      ) {
+        return investigation
+      }
+      if (context.remote) yield* fetchRemotePr(worktreePath, branch)
       const recovery = yield* continueInvestigationTurn(
-        buildInvestigationRecoveryPrompt(
-          investigation.reason,
-          repository.forge,
-        ),
+        context.remote
+          ? buildRemotePrRecoveryPrompt(
+              investigation.reason,
+              branch,
+              outcomeContract,
+            )
+          : buildInvestigationRecoveryPrompt(
+              investigation.reason,
+              repository.forge,
+            ),
         "recovery",
       )
-      investigation = yield* parseWithMissingOutcomeFallback(
+      return yield* parseWithMissingOutcomeFallback(
         recovery,
         "recovery outcome fallback",
-      )
-    }
+      ).pipe(Effect.flatMap(publish))
+    })
+    const investigation = yield* context.remote
+      ? withRemotePrCheckout(worktreePath, investigate)
+      : investigate
 
-    const handledCheckIds = unhandled.map((check) => check.id)
+    // A remote repair leaves green checks unhandled, so that an automated
+    // review among them is still read.
+    const handledCheckIds = (
+      context.remote && investigation === "checks_triggered"
+        ? redChecks
+        : unhandled
+    ).map((check) => check.id)
     if (investigation === "processed") {
       return {
         _tag: "processed",
@@ -1418,7 +1493,7 @@ export const investigatePrStatusChecks = (context: LifecycleStepContext) =>
     }
     const failedReason =
       typeof investigation !== "string" && investigation._tag === "failed"
-        ? investigation.reason
+        ? investigation.reason.slice(-500).replace(/\.$/, "")
         : "Unknown investigation outcome"
     const forgeLabel = forgeDisplayName(repository.forge)
     return yield* new PrStatusChecksUnresolvedError({

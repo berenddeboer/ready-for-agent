@@ -247,17 +247,11 @@ export const LifecycleStepsLive = Layer.effect(
       commit: (context) => inCheckout(context, commit(context)),
       createPr: (context) => inCheckout(context, createPr(context)),
       // These manage the pull request through the Forge API on this host, so
-      // they also work after the MicroVM is lost.
+      // they also work after the MicroVM is lost. Only a repair needs it.
       watchPrStatusChecks: (context) =>
         withServices(watchPrStatusChecks(context)),
       resolvePrMergeConflict: (context) =>
-        context.remote
-          ? Effect.succeed({
-              _tag: "needs_human" as const,
-              reason:
-                "The pull request has a merge conflict, which cannot be resolved on a MicroVM yet. Resolve it on the pull request branch; the Harness then continues.",
-            })
-          : withServices(resolvePrMergeConflict(context)),
+        withServices(resolvePrMergeConflict(context)),
       investigatePrStatusChecks: (context) =>
         withServices(investigatePrStatusChecks(context)),
       markPrReadyForReview: (context) =>
