@@ -1,7 +1,7 @@
 import { lstatSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { isAbsolute, join } from "node:path"
-import { Effect } from "effect"
+import { Clock, Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import { z } from "zod"
 import {
@@ -82,7 +82,7 @@ export const makeRepositoryWebhooks = (destinations: Destinations) =>
     }
 
     const deliverNext = Effect.gen(function* () {
-      const now = Date.now()
+      const now = yield* Clock.currentTimeMillis
       const delivery = yield* sql.withTransaction(
         Effect.gen(function* () {
           const [row] = yield* sql.unsafe<{
@@ -125,6 +125,7 @@ export const makeRepositoryWebhooks = (destinations: Destinations) =>
                     repositoryId,
                     ...JSON.parse(delivery.payload),
                   }),
+                  // Real time: this bounds the network, not the retry policy.
                   signal: AbortSignal.any([
                     signal,
                     AbortSignal.timeout(10_000),
@@ -146,7 +147,8 @@ export const makeRepositoryWebhooks = (destinations: Destinations) =>
         status >= 500
       ) {
         const delay = Math.min(3_600_000, 1000 * 2 ** Math.min(attempt - 1, 12))
-        yield* sql`UPDATE webhook_delivery SET available_at=${Date.now() + delay} WHERE id=${id} AND attempts=${attempt}`
+        const retryAt = (yield* Clock.currentTimeMillis) + delay
+        yield* sql`UPDATE webhook_delivery SET available_at=${retryAt} WHERE id=${id} AND attempts=${attempt}`
       } else {
         if (status < 200 || status >= 300)
           yield* Effect.logWarning("Webhook rejected", { id, status })
