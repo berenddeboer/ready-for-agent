@@ -475,6 +475,21 @@ const parseIsoInstantMs = (value: string, field: string): number => {
   return ms
 }
 
+/** Half-open Statistics window; without `from` it covers all time. */
+const parseStatisticsWindow = (args: {
+  readonly from?: string | null
+  readonly to: string
+}) => {
+  const fromMs = args.from == null ? null : parseIsoInstantMs(args.from, "from")
+  const toMs = parseIsoInstantMs(args.to, "to")
+  if (fromMs !== null && toMs < fromMs) {
+    throw new GraphQLError("`to` must be greater than or equal to `from`", {
+      extensions: { code: "BAD_USER_INPUT" },
+    })
+  }
+  return { fromMs, toMs }
+}
+
 const parseTimingIdentity = (
   value: string | null | undefined,
   field: string,
@@ -977,6 +992,20 @@ export const createGraphqlApi = <R>(
               }).pipe(Effect.withSpan("graphql-api.remoteUsage")),
               context,
             ),
+          remoteStatistics: async (
+            _parent: unknown,
+            args: { readonly from?: string | null; readonly to: string },
+            context: GraphqlRequestContext,
+          ) => {
+            const window = parseStatisticsWindow(args)
+            return runGraphql(
+              Effect.gen(function* () {
+                const lifecycle = yield* WorkItemLifecycle
+                return yield* lifecycle.remoteStatistics(window)
+              }).pipe(Effect.withSpan("graphql-api.remoteStatistics")),
+              context,
+            )
+          },
           remoteExecutionOptions: async () => ({
             profiles: await awsProfiles(),
             regions: RemoteExecution.fields.region.literals,
@@ -1460,15 +1489,7 @@ export const createGraphqlApi = <R>(
             },
             context: GraphqlRequestContext,
           ) => {
-            const fromMs =
-              args.from == null ? null : parseIsoInstantMs(args.from, "from")
-            const toMs = parseIsoInstantMs(args.to, "to")
-            if (fromMs !== null && toMs < fromMs) {
-              throw new GraphQLError(
-                "`to` must be greater than or equal to `from`",
-                { extensions: { code: "BAD_USER_INPUT" } },
-              )
-            }
+            const { fromMs, toMs } = parseStatisticsWindow(args)
             const agentBackend = parseTimingIdentity(
               args.agentBackend,
               "agentBackend",

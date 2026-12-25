@@ -374,8 +374,47 @@ describe("Implement Remotely with local capacity full", () => {
         )
         expect(placement).toEqual([{ remote: 1 }])
 
+        // Two hours of MicroVM time, without any agent session.
+        yield* sql.unsafe(
+          `INSERT INTO remote_checkout_attempt
+             (id, work_item_id, settings, vcpu_second_usd, gb_second_usd, vm_id,
+              state, started_at, terminated_at, created_at, updated_at)
+           VALUES ('rfa-reset', ?, ?, 0.000027996, 0.000003707, 'mvm',
+              'TERMINATED', 0, 7200000, 0, 0)`,
+          [
+            created.id,
+            JSON.stringify({
+              profile: "runtime",
+              region: "ap-southeast-2",
+              architecture: "ARM_64",
+              memoryMiB: 4096,
+              lifetimeSeconds: 28_800,
+            }),
+          ],
+        )
+        yield* sql.unsafe(
+          `INSERT INTO remote_checkout_interval (id, attempt_id, state, started_at, ended_at)
+           VALUES ('rci-1', 'rfa-reset', 'running', 0, 3600000),
+                  ('rci-2', 'rfa-reset', 'suspended', 3600000, 7200000)`,
+        )
+        const firstHours = { fromMs: 1_800_000, toMs: 7_200_000 }
+        const usageBeforeReset = yield* lifecycle.remoteStatistics(firstHours)
+        expect(usageBeforeReset).toMatchObject({
+          runningMs: 1_800_000,
+          suspendedMs: 3_600_000,
+        })
+        expect(usageBeforeReset.estimatedCostUsd).toBeCloseTo(0.127476, 10)
+
         const terminations = script.terminated.length
         yield* lifecycle.reset(created.id)
+        expect(
+          yield* sql.unsafe("SELECT id FROM work_item WHERE id = ?", [
+            created.id,
+          ]),
+        ).toEqual([])
+        expect(yield* lifecycle.remoteStatistics(firstHours)).toEqual(
+          usageBeforeReset,
+        )
         expect(new Set(script.terminated.slice(terminations))).toEqual(
           new Set([created.id]),
         )

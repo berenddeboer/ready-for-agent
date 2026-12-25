@@ -453,6 +453,7 @@ const makeRuntime = (
     implementRemotely: unused,
     remoteExecutionProblem: unused,
     remoteUsage: unused,
+    remoteStatistics: unused,
     implementAllWithAutoMerge: unused,
     queue: unused,
     recoverOrphanedStepRuns: Effect.succeed(0),
@@ -12814,6 +12815,57 @@ describe("GraphQL API", () => {
         model: "anthropic/claude-sonnet",
         unknownModel: false,
       },
+    ])
+  })
+
+  test("remoteStatistics passes the window and rejects invalid or reversed bounds", async () => {
+    const statistics = {
+      microvmCount: 2,
+      unknownTimeCount: 0,
+      unknownCostCount: 1,
+      runningMs: 5_400_000,
+      suspendedMs: 0,
+      estimatedCostUsd: 0.254952,
+      grossSavingsUsd: 0,
+      completedCount: 0,
+      completedUnknownCostCount: 0,
+      averageCostUsd: null,
+    }
+    const calls: unknown[] = []
+    await runtime.dispose()
+    runtime = makeRuntime(
+      {},
+      {},
+      {},
+      {
+        remoteStatistics: (filter) => {
+          calls.push(filter)
+          return Effect.succeed(statistics)
+        },
+      },
+    )
+    const request = async (from: string | null) => {
+      const response = await createGraphqlApi(runtime).fetch(
+        graphqlRequest({
+          query: `query($from: String) { remoteStatistics(from: $from, to: "2026-07-19T00:00:00.000Z") { ${Object.keys(statistics).join(" ")} } }`,
+          variables: { from },
+        }),
+      )
+      return response.json()
+    }
+    const toMs = Date.parse("2026-07-19T00:00:00.000Z")
+    expect(await request(null)).toEqual({
+      data: { remoteStatistics: statistics },
+    })
+    await request("2026-07-18T00:00:00.000Z")
+    for (const from of ["not-a-date", "2026-07-20T00:00:00.000Z"]) {
+      expect(await request(from)).toMatchObject({
+        errors: [{ extensions: { code: "BAD_USER_INPUT" } }],
+      })
+    }
+    expect(calls).toEqual([
+      { fromMs: null, toMs },
+      { fromMs: toMs - 86_400_000, toMs },
     ])
   })
 

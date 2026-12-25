@@ -317,6 +317,7 @@ describe("Azure DevOps Repository CI Gate", () => {
       implementRemotely: unused,
       remoteExecutionProblem: unused,
       remoteUsage: unused,
+      remoteStatistics: unused,
       implementAllWithAutoMerge: unused,
       queue: unused,
       recoverOrphanedStepRuns: Effect.succeed(0),

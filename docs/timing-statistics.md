@@ -74,6 +74,27 @@ no matches stays visible. Thinking level is not a filter.
   queueing; a later one is already included in execution. Neither measure
   provides a complete accounting of human attention, pauses or all holds.
 
+## Remote execution
+
+**Overview** ends with the estimated AWS cost of Work Items started with
+**Implement remotely**. Only the date filter applies: usage kept after Reset no
+longer belongs to a repository, Agent Backend or model.
+
+- **Spend, running time, suspended time and gross suspension savings** cover
+  every MicroVM, including those of failed, unfinished, abandoned and Reset
+  work. Only the part of each running or suspended period inside `[from, to)`
+  counts. No agent session is needed.
+- **Average per completed Work Item** selects remote Work Items by completion
+  date and divides their lifetime cost, across all retries and also outside
+  the window, by their number. Ordinary local work is not counted. A remote
+  Work Item that never launched a MicroVM counts as zero cost. Reset removes a
+  Work Item from the average, but not from spend.
+- A total that leaves out MicroVMs without a recorded time or rate reads "At
+  least …", and "Unknown" when none is known, as in the Work Item's Remote
+  dialog. A MicroVM without records counts as unknown from its launch until its
+  recorded end or maximum lifetime. The [estimate's limits](aws-microvm.md) are
+  the same too.
+
 ## Pre-Commit granularity
 
 Standalone **Pre-Commit** timing includes the hook and its agent fix loop.

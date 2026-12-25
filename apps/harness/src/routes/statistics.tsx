@@ -17,7 +17,11 @@ import {
   statisticsExplorerKey,
 } from "../statistics-filters.js"
 import { type TimingTask, projectTimingTask } from "../statistics-model.js"
-import { timingHistoryQuery } from "../statistics-query.js"
+import {
+  remoteStatisticsQuery,
+  timingHistoryQuery,
+} from "../statistics-query.js"
+import { RemoteStatisticsPanel } from "../statistics-remote.js"
 import { StatisticsTaskDialog } from "../statistics-task-dialog.js"
 import {
   TimingExplorer,
@@ -73,6 +77,9 @@ function StatisticsPage() {
       model: search.model,
       now: new Date(),
     }),
+  )
+  const remote = useQuery(
+    remoteStatisticsQuery({ window: search.window, now: new Date() }),
   )
   const tasks = useMemo(
     () => (query.data?.items ?? []).map(projectTimingTask),
@@ -204,9 +211,10 @@ function StatisticsPage() {
           <button
             type="button"
             className={control}
-            disabled={query.isFetching}
+            disabled={query.isFetching || remote.isFetching}
             onClick={() => {
               void query.refetch()
+              void remote.refetch()
               void repositories.refetch()
             }}
           >
@@ -328,6 +336,7 @@ function StatisticsPage() {
           )}
         </>
       )}
+      {search.view === "overview" && <RemoteStatisticsPanel query={remote} />}
       <details className="mt-7 border-t border-line-soft pt-4 text-sm text-ink-dim">
         <summary className="cursor-pointer font-semibold">
           How these statistics are calculated

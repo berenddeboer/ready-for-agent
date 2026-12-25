@@ -239,7 +239,13 @@ import {
 } from "./provider-recovery-cooldown.js"
 import { PROVIDER_RECOVERY_CLASSIFICATION } from "./provider-recovery-policy.js"
 import { readAccountIdFromCause } from "./provider-recovery-scope.js"
-import { type RemoteUsage, loadRemoteUsage } from "./remote-usage.js"
+import {
+  type RemoteStatistics,
+  type RemoteStatisticsFilter,
+  type RemoteUsage,
+  loadRemoteStatistics,
+  loadRemoteUsage,
+} from "./remote-usage.js"
 import {
   type AgentModelSelection,
   resolveAgentModelSelection,
@@ -1770,6 +1776,10 @@ export interface WorkItemLifecycleShape {
   readonly remoteUsage: (
     workItemId: string,
   ) => Effect.Effect<RemoteUsage, WorkItemLifecycleDatabaseError>
+  /** Estimated AWS cost of all remote work in a period, even after Reset. */
+  readonly remoteStatistics: (
+    filter: RemoteStatisticsFilter,
+  ) => Effect.Effect<RemoteStatistics, WorkItemLifecycleDatabaseError>
   /**
    * Parent-level Implement all with auto-merge. Snapshots open direct Child
    * Issues and, atomically: creates ordinary Work Items with Merge Mode Always
@@ -12855,6 +12865,7 @@ export const makeWorkItemLifecycleLive = (
         implementRemotely,
         remoteExecutionProblem,
         remoteUsage: (workItemId) => loadRemoteUsage(sql, workItemId),
+        remoteStatistics: (filter) => loadRemoteStatistics(sql, filter),
         implementAllWithAutoMerge,
         queue: queueIssue,
         runStep,
