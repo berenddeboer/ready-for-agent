@@ -59,7 +59,10 @@
         },
         "{projectRoot}/package.json",
         "{projectRoot}/scripts/generate-standalone-embed.ts",
-        "{projectRoot}/scripts/write-ready-for-agent-version.ts"
+        "{projectRoot}/scripts/write-ready-for-agent-version.ts",
+        "{workspaceRoot}/scripts/microvm/**/*",
+        "{workspaceRoot}/packages/opencode/src/lib/*.ts",
+        "{workspaceRoot}/bun.lock"
       ],
       "outputs": [
         "{projectRoot}/src/generated",
@@ -218,6 +221,7 @@
         { "env": "RFA_SEPARATE_USAGE_CHECKS" },
         "default",
         "^production",
+        "{workspaceRoot}/scripts/microvm/**/*",
         "{workspaceRoot}/README.md",
         "{workspaceRoot}/docs/command-reference.md",
         "{workspaceRoot}/CONTRIBUTING.md"

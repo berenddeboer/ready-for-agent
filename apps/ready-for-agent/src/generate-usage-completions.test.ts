@@ -40,6 +40,7 @@ const PUBLIC_COMMANDS = [
   "set-model",
   "status",
   "jump",
+  "sandbox",
   "skills",
 ] as const
 

@@ -22,6 +22,7 @@ import {
 } from "./cli-json.ts"
 import { interactiveResumeCommand } from "./interactive-resume.ts"
 import { JumpFailed } from "./jump-error.ts"
+import { sandboxCommand } from "./sandbox/command.ts"
 import { DirectTerminal } from "./services/direct-terminal.ts"
 import { ExecutablePath } from "./services/executable-path.ts"
 import { GraphqlApi } from "./services/graphql-api.ts"
@@ -764,7 +765,7 @@ export const cli = Command.make(
   startHarnessWorkflow,
 ).pipe(
   Command.withDescription(
-    "Ready for Agent operator binary (start Harness, add repositories, intake, retry, set-model, Kanban status, jump, skills)",
+    "Ready for Agent operator binary (start Harness, add repositories, intake, retry, set-model, Kanban status, jump, sandbox, skills)",
   ),
   Command.withSubcommands([
     startCommand,
@@ -775,6 +776,7 @@ export const cli = Command.make(
     setModelCommand,
     statusCommand,
     jumpCommand,
+    sandboxCommand,
     skillsCommand,
   ]),
 )

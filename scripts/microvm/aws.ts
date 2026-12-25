@@ -29,6 +29,18 @@ function parse(raw: string) {
   }
 }
 
+/** A request the AWS CLI could not complete. The message never quotes its output. */
+export class AwsFailure extends Error {
+  constructor(
+    message: string,
+    readonly denied = false,
+  ) {
+    super(message)
+  }
+}
+
+export type Aws = ReturnType<typeof awsCli>
+
 // "deploy" wraps several API calls. Only surface known IAM actions from the message.
 function deniedPermission(message: unknown) {
   return String(message).match(
@@ -55,10 +67,13 @@ export function awsCli(profile: string, region: string) {
         "--cli-error-format",
         "json",
       ],
-      { encoding: "utf8" },
+      // Listing every stack or stored package can exceed the 1 MiB default.
+      { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
     )
     if (error)
-      throw new Error("Install AWS CLI v2 with lambda-microvms support.")
+      throw new AwsFailure(
+        "Could not run aws. This needs AWS CLI v2 with lambda-microvms support on PATH.",
+      )
     // cloudformation deploy writes human-readable progress even with --output json.
     if (status === 0)
       return action === "deploy" || !stdout.trim() ? {} : parse(stdout)
@@ -71,19 +86,26 @@ export function awsCli(profile: string, region: string) {
       String(failure.Message).includes("does not exist")
     )
       return { missing: true }
+    if (
+      (action === "get-microvm-image" || action === "list-microvms") &&
+      code === "ResourceNotFoundException"
+    )
+      return { missing: true }
 
     const detail = /^[a-zA-Z0-9]+$/.test(code) ? ` (${code})` : ""
-    const hint = /AccessDenied|Unauthorized/.test(code)
+    const denied = /AccessDenied|Unauthorized/.test(code)
+    const hint = denied
       ? `Check the administrative profile's permissions for ${deniedPermission(failure.Message) ?? "this action"}.`
       : action === "deploy"
         ? "Check the administrative profile's permissions. For validation failures, use cloudformation list-change-sets, then describe-events --change-set-name <change-set-arn>."
         : "Check AWS CLI v2, profile sign-in, region and the setup instructions."
     const events =
-      action === "deploy"
+      action === "deploy" || action === "wait"
         ? " If execution started, inspect the CloudFormation stack events."
         : ""
-    throw new Error(
+    throw new AwsFailure(
       `aws ${service} ${action} failed${detail}. ${hint}${events}`,
+      denied,
     )
   }
 }

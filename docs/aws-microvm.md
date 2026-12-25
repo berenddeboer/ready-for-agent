@@ -1,28 +1,50 @@
 # Provision a Lambda MicroVM worker image
 
-Use a trusted [prepared checkout](../CONTRIBUTING.md#install-with-mise), the
-pinned Bun version and AWS CLI v2 with `lambda-microvms` and JSON error support
-(tested with 2.44.5). Authenticate a
-[deployment profile](#access). This proof of
-concept assumes one operator running setup sequentially. Manage the images
-through their CloudFormation stacks; concurrent runs and manual image changes
-in AWS are unsupported.
-
-Choose a region in the standard `aws` partition where Lambda MicroVMs are
-available. Setup uses an `arn:aws:lambda:` base image ARN, so it does not
-support AWS GovCloud (US) or AWS China regions.
+Remote execution needs a MicroVM image in your AWS account. The installed CLI
+builds it from the settings saved in the Harness:
 
 ```sh
-bun scripts/provision-aws.ts --profile build-admin --account 123456789012 \
-  --region ap-southeast-2 --architecture ARM_64 --memory-mib 4096
+ready-for-agent sandbox status
+ready-for-agent sandbox deploy --profile build-admin
 ```
 
-Replace the profile and account. Quote names with spaces, for example
-`--profile 'build admin'`. For names starting with a hyphen, use an equals
-sign, for example `--profile=-build-admin`. Setup verifies the account with
-STS before writing.
-Sydney, ARM64 and 4096 MiB (2 baseline vCPU) are the defaults.
-`X86_64` and 512, 1024, 2048 or 8192 MiB are also supported where available.
+Before the first deployment:
+
+1. Install AWS CLI v2 with `lambda-microvms` and JSON error support (tested
+   with 2.44.5) on the machine where you run the command.
+2. Set up the [runtime and deployment profiles](#access) and sign in to both,
+   for example with `aws sso login --profile build-admin`.
+3. Start the Harness and save **Settings > Remote execution**: AWS profile,
+   region, architecture, baseline capacity and lifetime. Saving changes nothing
+   in AWS.
+
+The commands read those settings from the running Harness each time
+(`READY_FOR_AGENT_GRAPHQL_URL` selects another one), so they need no other
+flags. Deploy again after changing the region, architecture or capacity. The
+lifetime applies when a MicroVM starts and needs no deployment.
+
+| Option | Effect |
+| --- | --- |
+| `--profile NAME` | Use this AWS profile once, for example an administrative one. Settings keep the runtime profile. Without it, the saved profile is used. |
+| `--account ID` | Stop unless the profile belongs to this account. Meant for automation. |
+
+Quote names with spaces, for example `--profile 'build admin'`. For names
+starting with a hyphen, use an equals sign: `--profile=-build-admin`.
+
+Every command first verifies with STS that the profile and the saved profile
+belong to the same account, so both must be signed in on this machine. When
+that fails nothing is changed.
+
+This proof of concept assumes one operator running setup sequentially. Manage
+the images through these commands or their CloudFormation stacks; concurrent
+runs and manual image changes in AWS are unsupported. Regions outside the
+standard `aws` partition, such as AWS GovCloud (US) and AWS China, are not
+supported.
+
+### Deploy
+
+`sandbox deploy` shows the account, profile, region and image configuration,
+and then:
 
 1. Deploy the shared regional [support stack](../scripts/microvm/build.yaml),
    `ready-for-agent-microvm-build`. It owns a private S3 bucket, a build role
@@ -37,16 +59,35 @@ Sydney, ARM64 and 4096 MiB (2 baseline vCPU) are the defaults.
    hooks are disabled. The worker remains unpaired; keep the checkout,
    credentials and pairing material out of setup.
 
-Repeat the command to apply a new worker package or managed base version.
-Identical packages use the same S3 key. An empty change set succeeds without
-rebuilding the image. Keep the stacks' `ManagedBy` tags intact.
+The worker and templates come with the CLI release, so repeat the command after
+upgrading Ready for Agent. That also applies a newer managed base version. It
+recognises existing stacks. Identical packages use the same S3 key, and an
+empty change set succeeds without rebuilding the image. Keep the stacks'
+`ManagedBy` tags intact.
 
-Progress goes to stderr. Save the JSON from stdout. Use the MicroVM image
-ARN (`imageArn`) and its active version (`imageVersion`) together to select
-the image. `stackId` identifies the support stack and `imageStackId`
-identifies the image stack. The output also records the target, size, base,
-artifact, bucket, build role and log group. Setup does not launch a MicroVM
-or change Harness settings.
+Progress goes to stderr and one JSON document to stdout. It contains the ARN
+(`imageArn`) and active version (`imageVersion`) of the image, the target, base,
+artifact, bucket, build role and log group. `stackId` identifies the support
+stack and `imageStackId` the image stack. Deploying never launches a MicroVM
+and does not change Harness settings.
+
+On failure the exit code is 1 and the last line on stderr is a JSON document
+with an error code, the reason and the failed step. See
+[Verify, retry or clean up](#verify-retry-or-clean-up).
+
+### Check the image
+
+`sandbox status` changes nothing and needs only the
+[runtime policy](#runtime-policy). Its JSON gives the target, a `state` and the
+`nextAction`, if any:
+
+| State | Meaning |
+| --- | --- |
+| `ready` | The Harness can launch the active version. `workerMatchesCli` is `false` when it was built by another release; deploy to update it. |
+| `absent` | There is no image for these settings, or AWS is deleting it. |
+| `building` | AWS is building it. An earlier active version stays in use. |
+| `failed` | The build failed, or the image does not match the settings. |
+| `inaccessible` | The profile may not read the image, so its state is unknown. The exit code is 1. |
 
 ## Remote Work Items
 
@@ -148,7 +189,8 @@ the agent to assess the risk.
 If GitHub rejects the MicroVM's token, the step fails and says so. The MicroVM
 keeps the token it was launched with, so a replacement token needs a Reset.
 
-Redeploy the worker image after upgrading. Older images predate checkout
+Redeploy the worker image after upgrading, with `ready-for-agent sandbox
+deploy`. Older images predate checkout
 startup, ignore a pushed implementation branch, do not give agent commands and hooks the tools installed by
 `mise install`, or refuse to reconnect after a suspension. The Harness uses the active version of the image matching its saved
 region, architecture and memory. Runtime uses the saved profile and maximum
@@ -401,6 +443,7 @@ deletion actions in the deployment policy.
 | `ContinueFailedRollback` | Recovering a stack in `UPDATE_ROLLBACK_FAILED` |
 | `DeleteStacks` | Clearing a failed first deployment, or teardown |
 | `DeleteWorkerPackages` | Pruning old ZIPs, or emptying the bucket before teardown |
+| `ListStackResources`, `FindDependents` | `sandbox destroy`: showing what would be removed, and finding running MicroVMs and other images |
 
 ```json
 {
@@ -453,6 +496,29 @@ deletion actions in the deployment policy.
       "Effect": "Allow",
       "Action": "s3:DeleteObject",
       "Resource": "arn:aws:s3:::ready-for-agent-microvm-build-artifacts-*/worker/*"
+    },
+    {
+      "Sid": "ListStackResources",
+      "Effect": "Allow",
+      "Action": "cloudformation:ListStackResources",
+      "Resource": [
+        "arn:aws:cloudformation:ap-southeast-2:123456789012:stack/ready-for-agent-microvm-build/*",
+        "arn:aws:cloudformation:ap-southeast-2:123456789012:stack/ready-for-agent-arm-64-4096/*"
+      ]
+    },
+    {
+      "Sid": "FindDependents",
+      "Effect": "Allow",
+      "Action": [
+        "cloudformation:DescribeStacks",
+        "cloudformation:ListStacks",
+        "lambda:ListMicrovms",
+        "lambda:ListMicrovmImages"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": { "aws:RequestedRegion": "ap-southeast-2" }
+      }
     }
   ]
 }
@@ -460,7 +526,8 @@ deletion actions in the deployment policy.
 
 ### Runtime policy
 
-This is the complete policy for the runtime profile. Jobs need no
+This is the complete policy for the runtime profile. It also covers
+`sandbox status`. Jobs need no
 CloudFormation, S3, CloudWatch Logs, IAM or image write access. MicroVMs launch
 without an execution role, so `iam:PassRole` is not needed either.
 
@@ -527,6 +594,9 @@ lists none for `logs:DescribeLogGroups`. Naming an ARN for these would deny
 the request, so each has its own statement with `"Resource": "*"`:
 
 - `lambda:PassNetworkConnector` is needed by both profiles.
+- `FindDependents` in the teardown policy is read-only, but covers every stack,
+  MicroVM and MicroVM image in the region: `sandbox destroy` must see all of
+  them to know that nothing else needs a resource.
 - `lambda:CreateMicrovmImage` and `logs:DescribeLogGroups` are only for
   deployment. Never add them to the runtime policy.
 
@@ -580,13 +650,22 @@ events, see [Diagnose a failed deployment](#diagnose-a-failed-deployment).
 
 ## Verify, retry or clean up
 
-To check the ZIP locally without AWS, use Docker with internet access and
-support for the target platform. The Dockerfile checks Git, the shell, mise,
+To check the ZIP locally without AWS, use a
+[prepared checkout](../CONTRIBUTING.md#install-with-mise) and Docker with
+internet access and support for the target platform. The Dockerfile checks Git, the shell, mise,
 Bun and the worker's rejection of missing pairing input.
 
 ```sh
 bun scripts/provision-aws.ts --verify-local
 bun scripts/provision-aws.ts --verify-local --architecture X86_64
+```
+
+From a checkout, the same script can also deploy that checkout's worker to the
+same stacks. It does not read the Harness settings, so pass them yourself:
+
+```sh
+bun scripts/provision-aws.ts --profile build-admin --account 123456789012 \
+  --region ap-southeast-2 --architecture ARM_64 --memory-mib 4096
 ```
 
 ### Diagnose a failed deployment
@@ -597,7 +676,7 @@ a change set, there are no CloudFormation events for that attempt. Check the
 change-set and tagging permissions in the
 [deployment policy](#deployment-policy), then retry setup.
 
-After account verification, `Failed step:` identifies where setup stopped.
+`Failed step:` in the error identifies where setup stopped.
 For a failed upload, check `s3:PutObject` on the reported key and the bucket
 owner.
 For a stack failure, use the profile, region and stack name printed by setup:
@@ -649,8 +728,11 @@ support resources and artifacts when retrying an image build.
   after confirming the account, region, stack ID and creation time match your
   failed setup and no unrelated change sets would be lost. If in doubt, leave
   it intact and check with the account administrator.
-- `ROLLBACK_COMPLETE`: initial creation failed. Delete only the failed setup
-  stack and wait for deletion before retrying.
+- `ROLLBACK_COMPLETE`: initial creation failed. [Remove](#remove-resources) the
+  failed stack with `sandbox destroy`, adding `--build-resources` when it is the
+  support stack, then retry.
+- Any status ending in `_IN_PROGRESS`, other than `REVIEW_IN_PROGRESS`:
+  CloudFormation is still working. Wait for it, then retry.
 - `UPDATE_ROLLBACK_FAILED`: keep the stack. Check the stack events and fix
   the resource or permission that blocked rollback. With the
   [recovery policy](#diagnosis-recovery-and-teardown-policy) attached, the
@@ -671,7 +753,7 @@ support resources and artifacts when retrying an image build.
 
 For an abandoned placeholder or failed initial creation, use the verified
 `StackId` ARN with the deletion commands below. Setup never deletes stacks
-on its own.
+on its own; only `sandbox destroy` does.
 
 ### Manage storage costs
 
@@ -698,8 +780,35 @@ Stored artifacts, snapshots and logs can incur charges. For removal, use
 the deployment profile with both the
 [deployment](#deployment-policy) and
 [teardown](#diagnosis-recovery-and-teardown-policy) policies.
-Confirm no jobs depend on the selected image. Delete its **image stack** by ARN
-and wait for deletion:
+The runtime profile cannot remove anything.
+
+```sh
+ready-for-agent sandbox destroy --profile build-admin
+```
+
+This shows the target and every resource, then asks you to type the region and
+image name, for example `ap-southeast-2/ready-for-agent-arm-64-4096`. Any other
+answer cancels without changes. Automation can pipe that answer to the command.
+
+- It removes the image for the **saved** settings. For another size or
+  architecture, select it in Settings first.
+- It refuses when a MicroVM still uses the image, including a suspended one.
+  Finish, Abandon or Reset those Work Items first.
+- It refuses when it cannot verify that the stack belongs to Ready for Agent.
+- It keeps the shared bucket, build role and build logs for the next deploy.
+
+After the last image in a region, add `--build-resources` to remove those too,
+with all worker packages and build logs. It also works when the image is already
+gone. They stay when another image or a pending first build needs them, when the
+bucket holds other files, or when this cannot be checked. The JSON on stdout
+lists what was `removed` and `retained`, with the reason. The exit code is 1
+when requested build resources were retained.
+
+If a deletion does not finish, check the stack events, fix the cause and repeat
+the command.
+
+To delete a verified stack without the CLI, for example an abandoned
+placeholder, use its ARN and wait for deletion:
 
 ```sh
 stack_id='REPLACE_WITH_VERIFIED_STACK_ARN'
@@ -709,7 +818,5 @@ aws --profile build-admin --region ap-southeast-2 cloudformation \
   wait stack-delete-complete --stack-name "$stack_id"
 ```
 
-Only after deleting **all** image stacks in that region, empty the reported
-artifact bucket (`s3:ListBucket` and `s3:DeleteObject`), then delete
-`ready-for-agent-microvm-build` using the same stack commands. This removes
-the shared bucket, role and logs. Check stack events if deletion fails.
+Delete the support stack only after **all** image stacks in that region, and
+empty its bucket first.

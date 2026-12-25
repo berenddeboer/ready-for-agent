@@ -164,6 +164,7 @@ const CLI_REQUIRED_GRAPHQL_FIELDS = {
   updateWorkItemExecutionProfile: "set-model",
   kanbanStatus: "status",
   workItemBySessionId: "jump",
+  remoteExecution: "sandbox",
 } as const
 
 type CliRequiredGraphqlField = keyof typeof CLI_REQUIRED_GRAPHQL_FIELDS

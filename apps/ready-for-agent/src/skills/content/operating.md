@@ -69,6 +69,8 @@ No CLI verbs. They hold and release a Work Item without destroying anything. Pau
 
 `implementRemotely` runs the checkout on an AWS MicroVM without using local machine capacity. It implements, commits and pushes there, and the MicroVM ends when the Work Item completes. It also repairs failed checks and merge conflicts there. Any automated review, even a clean one, is handed to a person. The MicroVM is suspended during waits and resumed when the checkout is needed, but its maximum lifetime keeps running; when that ends, unpushed work is lost and the step fails with `remote_checkout_lost`. The next explicit Retry then starts a new, billed MicroVM from the pushed branch, or starts over without one; ask the operator before doing that. After any other failure, Retry uses the original MicroVM. Abandon and Reset end the MicroVM and discard unpushed changes; repeat them if termination could not be confirmed. Use it only when the operator asks for it.
 
+It needs a MicroVM image in AWS. `ready-for-agent sandbox status` checks it without changing anything. Run `sandbox deploy` or `sandbox destroy` only when the operator asks: they change billed AWS resources.
+
 Change a pinned build or review model on an existing Work Item with `ready-for-agent set-model`. It applies from the next Step Run start and does not unpause. Complete, failed, and abandoned Work Items are rejected.
 
 ```bash

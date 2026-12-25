@@ -21,7 +21,7 @@ ALLOWED_HOSTS
   Comma-separated additional allowed hostnames for the dev server. The --allowed-hosts flag wins when given.
 
 READY_FOR_AGENT_GRAPHQL_URL
-  GraphQL endpoint for finite commands (add, candidates, intake, retry, set-model, status, jump). Defaults to http://127.0.0.1:6056/graphql. Does not start the Harness. `skills` is offline and does not use this variable.
+  GraphQL endpoint for finite commands (add, candidates, intake, retry, set-model, status, jump, sandbox). Defaults to http://127.0.0.1:6056/graphql. Does not start the Harness. `skills` is offline and does not use this variable.
 
 
 ## Examples
@@ -419,6 +419,124 @@ Continue the Work Item Session in the current terminal or tmux. In tmux the work
 
 ```
 ready-for-agent jump 85312e9f-9c57-42ef-9757-b2512cee57cd
+```
+
+## `ready-for-agent sandbox`
+
+- **Usage**: `ready-for-agent sandbox <SUBCOMMAND>`
+- **Effect**: read-only
+
+Manage the AWS Lambda MicroVM image for remote execution, using the settings saved in the Harness (requires AWS CLI v2)
+
+### Examples
+
+**Check the image**
+
+Show whether the image for the saved settings is ready
+
+```
+ready-for-agent sandbox status
+```
+
+## `ready-for-agent sandbox status`
+
+- **Usage**: `ready-for-agent sandbox status [--profile <name>] [--account <id>]`
+- **Effect**: read-only
+
+Show whether the MicroVM image for the saved Remote execution settings is ready, absent, building, failed or inaccessible. Read-only
+
+### Flags
+
+#### `--profile <name>`
+
+AWS profile for this operation only. Must belong to the saved profile's account. Default: the profile saved in Harness Settings
+
+#### `--account <id>`
+
+Stop unless the profile belongs to this 12-digit AWS account ID
+
+### Examples
+
+**Sandbox status**
+
+Check the image with the saved profile
+
+```
+ready-for-agent sandbox status
+```
+
+## `ready-for-agent sandbox deploy`
+
+- **Usage**: `ready-for-agent sandbox deploy [--profile <name>] [--account <id>]`
+- **Effect**: modifies state
+
+Create or update the AWS build resources and the MicroVM image for the saved Remote execution settings, and wait for the build. Never launches a MicroVM
+
+### Flags
+
+#### `--profile <name>`
+
+AWS profile for this operation only. Must belong to the saved profile's account. Default: the profile saved in Harness Settings
+
+#### `--account <id>`
+
+Stop unless the profile belongs to this 12-digit AWS account ID
+
+### Examples
+
+**Deploy**
+
+Deploy with the saved settings and profile
+
+```
+ready-for-agent sandbox deploy
+```
+
+**Deploy with an administrative profile**
+
+Use another profile of the same account, once
+
+```
+ready-for-agent sandbox deploy --profile build-admin
+```
+
+## `ready-for-agent sandbox destroy`
+
+- **Usage**: `ready-for-agent sandbox destroy [FLAGS]`
+- **Effect**: destructive — may delete or irreversibly overwrite
+
+Remove the MicroVM image for the saved Remote execution settings after confirmation. Refuses while a MicroVM uses it, including a suspended one
+
+### Flags
+
+#### `--profile <name>`
+
+AWS profile for this operation only. Must belong to the saved profile's account. Default: the profile saved in Harness Settings
+
+#### `--account <id>`
+
+Stop unless the profile belongs to this 12-digit AWS account ID
+
+#### `--build-resources`
+
+Also remove the region's shared build resources, if no other image needs them
+
+### Examples
+
+**Destroy**
+
+Show what would be removed and ask for confirmation
+
+```
+ready-for-agent sandbox destroy --profile build-admin
+```
+
+**Remove everything**
+
+Also remove the shared bucket, role and build logs when unused
+
+```
+ready-for-agent sandbox destroy --profile build-admin --build-resources
 ```
 
 ## `ready-for-agent skills`

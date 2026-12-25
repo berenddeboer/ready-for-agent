@@ -13,7 +13,14 @@ export const CLI_SCHEMA_VERSION = 1 as const
  * Long-running `start` is intentionally excluded.
  */
 export type FiniteCommandName =
-  "add" | "candidates" | "intake" | "retry" | "set-model" | "status" | "skills"
+  | "add"
+  | "candidates"
+  | "intake"
+  | "retry"
+  | "set-model"
+  | "status"
+  | "sandbox"
+  | "skills"
 
 /** Canonical Repository identity shared across finite CLI JSON documents. */
 export type CanonicalRepositoryIdentity = {
@@ -407,6 +414,7 @@ const FiniteCommandNameSchema = Schema.Literals([
   "retry",
   "set-model",
   "status",
+  "sandbox",
   "skills",
 ])
 
