@@ -1,4 +1,4 @@
-import { Effect, FileSystem } from "effect"
+import { Clock, Effect, FileSystem } from "effect"
 import type { PlatformError } from "effect/PlatformError"
 import type { ChildProcessSpawner } from "effect/process"
 import { SqlClient } from "effect/sql"
@@ -272,7 +272,7 @@ const markCommitPhase = (
     }
     const sql = yield* SqlClient.SqlClient
     const db = yield* DbService
-    const now = Date.now()
+    const now = yield* Clock.currentTimeMillis
     yield* sql.unsafe(
       `UPDATE step_run
      SET reason_code = ?,
@@ -322,7 +322,7 @@ const persistPublicationCopy = (
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
     const db = yield* DbService
-    const now = Date.now()
+    const now = yield* Clock.currentTimeMillis
     yield* sql.unsafe(
       `UPDATE work_item
        SET publication_title = ?,

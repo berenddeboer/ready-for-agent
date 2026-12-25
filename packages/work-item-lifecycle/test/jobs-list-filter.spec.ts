@@ -141,12 +141,16 @@ describe("filterWorkItemsByListKind", () => {
   ]
 
   it("returns the input unchanged when listKind is omitted", () => {
-    expect(filterWorkItemsByListKind(items, undefined)).toEqual(items)
+    expect(
+      filterWorkItemsByListKind(items, undefined, undefined, NOW_MS),
+    ).toEqual(items)
   })
 
   it("filters Working to unfinished, retryable stoppages, and Needs Human", () => {
     expect(
-      filterWorkItemsByListKind(items, "working").map((i) => i.state),
+      filterWorkItemsByListKind(items, "working", undefined, NOW_MS).map(
+        (i) => i.state,
+      ),
     ).toEqual([
       "implement",
       "needs_human",
@@ -158,7 +162,9 @@ describe("filterWorkItemsByListKind", () => {
 
   it("filters Failed to non-retryable terminal failures only", () => {
     expect(
-      filterWorkItemsByListKind(items, "failed").map((i) => i.state),
+      filterWorkItemsByListKind(items, "failed", undefined, NOW_MS).map(
+        (i) => i.state,
+      ),
     ).toEqual(["failed"])
   })
 
@@ -174,7 +180,7 @@ describe("filterWorkItemsByListKind", () => {
     const many = Array.from({ length: 20 }, (_, index) =>
       item("failed", index * 100, "failed"),
     )
-    const limited = filterWorkItemsByListKind(many, "failed", 15)
+    const limited = filterWorkItemsByListKind(many, "failed", 15, NOW_MS)
     expect(limited).toHaveLength(15)
     expect(limited[0]!.createdAt.getTime()).toBe(1900)
     expect(limited[14]!.createdAt.getTime()).toBe(500)
@@ -306,10 +312,13 @@ describe("filterWorkItemsByListKind", () => {
       item("implement", 3000, "running"),
     ]
     expect(
-      filterWorkItemsByListKind(mixed, "working").map((i) => i.state),
+      filterWorkItemsByListKind(mixed, "working", undefined, NOW_MS).map(
+        (i) => i.state,
+      ),
     ).toEqual(["implement", "implement"])
     expect(
-      filterWorkItemsByListKind(mixed, "working")[0]!.stepRuns[0]!.status,
+      filterWorkItemsByListKind(mixed, "working", undefined, NOW_MS)[0]!
+        .stepRuns[0]!.status,
     ).toBe("failed")
   })
 })

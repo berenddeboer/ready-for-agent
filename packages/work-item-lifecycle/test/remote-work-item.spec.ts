@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { BunServices } from "@effect/platform-bun"
 import { Deferred, Effect, Fiber, Layer } from "effect"
 import { SqlClient } from "effect/sql"
+import { TestClock } from "effect/testing"
 import {
   AGENT_BACKEND_IDS,
   AgentBackend,
@@ -169,6 +170,7 @@ const makeLayer = (script: Script) => {
     Layer.provideMerge(DbServiceLive),
     Layer.provideMerge(SqliteQueueServiceLive),
     Layer.provideMerge(DatabaseTest),
+    Layer.provideMerge(TestClock.layer()),
   )
 }
 
@@ -270,7 +272,7 @@ const seed = (localPath: string) =>
     return { configure, repository, storeIssue }
   })
 
-const settle = Effect.sleep("100 millis")
+const settle = TestClock.adjust("100 millis")
 
 const latest = (workItemId: string) =>
   Effect.gen(function* () {

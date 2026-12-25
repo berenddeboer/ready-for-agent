@@ -462,7 +462,7 @@ const applyLimit = <T>(
  * Filter Work Items for Jobs Working / Failed / Completed lists.
  * Failed is ordered by createdAt newest-first (recency for last-N windows).
  * Completed is Complete/Abandoned with stateReadyAt in the rolling previous
- * JOBS_COMPLETED_WINDOW_MS (from nowMs), ordered by stateReadyAt newest-first,
+ * JOBS_COMPLETED_WINDOW_MS (from the caller-supplied nowMs), ordered by stateReadyAt newest-first,
  * with no default item cap (optional limit still applies when provided).
  * Working preserves input order. Omitting listKind returns the input unchanged.
  */
@@ -476,8 +476,8 @@ export const filterWorkItemsByListKind = <
 >(
   workItems: readonly T[],
   listKind: WorkItemsListKind | undefined,
-  limit?: number,
-  nowMs: number = Date.now(),
+  limit: number | undefined,
+  nowMs: number,
 ): readonly T[] => {
   if (listKind === undefined) {
     return workItems

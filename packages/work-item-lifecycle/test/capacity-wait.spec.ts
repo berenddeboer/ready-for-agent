@@ -3,6 +3,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Deferred, Effect, Fiber, Layer, Option } from "effect"
 import { SqlClient } from "effect/sql"
+import { TestClock } from "effect/testing"
 import { DatabaseTest, makeFileDatabaseTest } from "@ready-for-agent/db/test"
 import { DbService, DbServiceLive } from "@ready-for-agent/db-service"
 import { QueueService } from "@ready-for-agent/queue-service"
@@ -105,6 +106,7 @@ const makeLayer = (
     Layer.provideMerge(
       filename === undefined ? DatabaseTest : makeFileDatabaseTest(filename),
     ),
+    Layer.provideMerge(TestClock.layer()),
   )
 
 const seed = Effect.gen(function* () {
@@ -172,7 +174,7 @@ const run = (workItem: WorkItemRecord) =>
       .pipe(Effect.forkDetach)
   })
 
-const settle = Effect.sleep("100 millis")
+const settle = TestClock.adjust("100 millis")
 
 /** Wait until the Work Item's only Step Run names a capacity limit. */
 const waitingStepRun = (workItemId: string) =>
@@ -181,7 +183,7 @@ const waitingStepRun = (workItemId: string) =>
     for (;;) {
       const [stepRun] = (yield* lifecycle.getWorkItem(workItemId)).stepRuns
       if (isCapacityWaitReason(stepRun?.reasonCode ?? null)) return stepRun!
-      yield* Effect.sleep("10 millis")
+      yield* TestClock.adjust("10 millis")
     }
   }).pipe(Effect.timeout("5 seconds"))
 
@@ -341,16 +343,16 @@ describe("a Step Run waiting for its first capacity", () => {
     const release = Deferred.makeUnsafe<void>()
     const ran: (number | null)[] = []
     try {
-      const waiterId = await Effect.runPromise(
+      const { holding, waiterId } = await Effect.runPromise(
         Effect.gen(function* () {
           const { implement } = yield* seed
           const holder = yield* implement(1)
           const waiter = yield* implement(2)
-          yield* run(holder)
+          const holding = yield* run(holder)
           yield* settle
           yield* run(waiter)
           yield* waitingStepRun(waiter.id)
-          return waiter.id
+          return { holding, waiterId: waiter.id }
         }).pipe(
           Effect.provide(
             makeLayer(
@@ -369,7 +371,9 @@ describe("a Step Run waiting for its first capacity", () => {
       )
       // Work that ends during shutdown must not start a waiting Step Run.
       await Effect.runPromise(
-        Deferred.succeed(release, undefined).pipe(Effect.andThen(settle)),
+        Deferred.succeed(release, undefined).pipe(
+          Effect.andThen(Fiber.await(holding)),
+        ),
       )
       expect(ran).toEqual([1])
 

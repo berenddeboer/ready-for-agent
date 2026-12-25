@@ -1,5 +1,6 @@
-import { Deferred, Effect, Fiber, Layer, Ref, type Scope } from "effect"
+import { Clock, Deferred, Effect, Fiber, Layer, Ref, type Scope } from "effect"
 import { SqlClient } from "effect/sql"
+import { TestClock } from "effect/testing"
 import { AgentBackend } from "@ready-for-agent/agent-backend"
 import { DatabaseTest } from "@ready-for-agent/db/test"
 import { DbService, DbServiceLive } from "@ready-for-agent/db-service"
@@ -23,7 +24,10 @@ import {
 } from "../src/lib/types.js"
 import { describe, expect, it } from "bun:test"
 
-const TestLayer = DbServiceLive.pipe(Layer.provideMerge(DatabaseTest))
+const TestLayer = DbServiceLive.pipe(
+  Layer.provideMerge(DatabaseTest),
+  Layer.provideMerge(TestClock.layer()),
+)
 
 const runTest = <A, E>(
   effect: Effect.Effect<
@@ -47,7 +51,7 @@ const seedRunningStepRun = (input: {
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
-    const now = Date.now()
+    const now = yield* Clock.currentTimeMillis
     yield* sql.unsafe(
       `INSERT INTO repository (
          id, forge, forge_host, project_path, local_path, is_bare, paused,
@@ -80,7 +84,7 @@ const seedRepositoryGuarantee = (input: {
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
-    const now = Date.now()
+    const now = yield* Clock.currentTimeMillis
     yield* sql.unsafe(
       `INSERT INTO repository (
          id, forge, forge_host, project_path, local_path, is_bare, paused,
@@ -162,7 +166,7 @@ describe("limitAgentTurns", () => {
         expect(yield* Ref.get(maximumActive)).toBe(2)
         expect(yield* Ref.get(active)).toBe(2)
 
-        yield* Effect.sleep("50 millis")
+        yield* TestClock.adjust("50 millis")
         expect(yield* Ref.get(started)).toBe(2)
 
         yield* Deferred.succeed(release, undefined)
@@ -221,7 +225,7 @@ describe("limitAgentTurns", () => {
         const startFiber = yield* limited
           .startTurn(startInput)
           .pipe(Effect.forkChild)
-        yield* Effect.sleep("20 millis")
+        yield* TestClock.adjust("20 millis")
         const models = yield* limited.inspect({ cwd: "/tmp" })
         yield* Deferred.await(inspectStarted)
         yield* Deferred.succeed(releaseStart, undefined)
@@ -284,7 +288,7 @@ describe("limitAgentTurns", () => {
         const second = yield* limited
           .startTurn(startInput)
           .pipe(Effect.forkChild)
-        yield* Effect.sleep("50 millis")
+        yield* TestClock.adjust("50 millis")
         expect(starts).toBe(1)
 
         yield* db.updateConfig({
@@ -296,6 +300,10 @@ describe("limitAgentTurns", () => {
           maxConcurrentAgentTurns: 2,
           maxConcurrentWorkItems: 5,
         })
+        // The gate rereads Config every 200 ms, measured from its creation.
+        yield* TestClock.adjust("149 millis")
+        expect(starts).toBe(1)
+        yield* TestClock.adjust("1 millis")
         yield* Deferred.await(secondStarted)
         expect(starts).toBe(2)
 
@@ -369,7 +377,7 @@ describe("limitAgentTurns", () => {
           Effect.forkChild,
         )
 
-        yield* Effect.sleep("50 millis")
+        yield* TestClock.adjust("50 millis")
         expect(starts).toBe(1)
 
         const waitingRows = (yield* sql.unsafe(
@@ -415,7 +423,7 @@ describe("limitAgentTurns", () => {
           reason_message: null,
           session_wait_started_at: null,
         })
-        expect(afterRows[0]!.session_wait_ms ?? 0).toBeGreaterThanOrEqual(40)
+        expect(afterRows[0]!.session_wait_ms ?? 0).toBe(50)
         expect(starts).toBe(2)
       }),
     ))
@@ -450,7 +458,7 @@ describe("limitAgentTurns", () => {
           [
             STEP_RUN_REASON.reviewPreCommit,
             REVIEW_PRE_COMMIT_MESSAGE,
-            Date.now(),
+            yield* Clock.currentTimeMillis,
             stepRunId,
           ],
         )
@@ -495,7 +503,7 @@ describe("limitAgentTurns", () => {
           Effect.forkChild,
         )
 
-        yield* Effect.sleep("50 millis")
+        yield* TestClock.adjust("50 millis")
         expect(starts).toBe(1)
 
         const waitingRows = (yield* sql.unsafe(
@@ -560,7 +568,7 @@ describe("limitAgentTurns", () => {
           [
             STEP_RUN_REASON.commitHooks,
             COMMIT_HOOKS_MESSAGE,
-            Date.now(),
+            yield* Clock.currentTimeMillis,
             stepRunId,
           ],
         )
@@ -605,7 +613,7 @@ describe("limitAgentTurns", () => {
           Effect.forkChild,
         )
 
-        yield* Effect.sleep("50 millis")
+        yield* TestClock.adjust("50 millis")
         expect(starts).toBe(1)
 
         const waitingRows = (yield* sql.unsafe(
@@ -711,7 +719,7 @@ describe("limitAgentTurns", () => {
         // have pending demand while the only permit is held by A's first run.
         const b0 = yield* startFor(repoB, "srun-fair-order-b0")
         const a1 = yield* startFor(repoA, "srun-fair-order-a1")
-        yield* Effect.sleep("50 millis")
+        yield* TestClock.adjust("50 millis")
         expect(nextIndex).toBe(1)
 
         // Freeing the permit must go to Repo B: it has never been granted one,
@@ -806,7 +814,7 @@ describe("limitAgentTurns", () => {
         const high1 = yield* startFor(repoHighVolume, "srun-fair-high-1")
         const high2 = yield* startFor(repoHighVolume, "srun-fair-high-2")
         const high3 = yield* startFor(repoHighVolume, "srun-fair-high-3")
-        yield* Effect.sleep("50 millis")
+        yield* TestClock.adjust("50 millis")
         expect(nextIndex).toBe(1)
 
         // With no other repository contending yet, Repo A's own queued
@@ -817,7 +825,7 @@ describe("limitAgentTurns", () => {
 
         // Now the low-volume repo's one and only request arrives.
         const low0 = yield* startFor(repoLowVolume, "srun-fair-low-0")
-        yield* Effect.sleep("50 millis")
+        yield* TestClock.adjust("50 millis")
         expect(nextIndex).toBe(2)
 
         // The low-volume repo must not be starved behind the high-volume
@@ -1116,7 +1124,7 @@ describe("limitAgentTurns", () => {
         // request now both queue behind the two held permits.
         const o3 = yield* startFor(repoOrdinary, "srun-guar-o3")
         const g1 = yield* startFor(repoGuaranteed, "srun-guar-g1")
-        yield* Effect.sleep("50 millis")
+        yield* TestClock.adjust("50 millis")
         expect(nextIndex).toBe(2)
 
         // Freeing a permit must go to the Guaranteed repository: its floor
@@ -1214,7 +1222,7 @@ describe("limitAgentTurns", () => {
 
         const o2 = yield* startFor(repoOrdinary, "srun-idle-o2")
         const g1 = yield* startFor(repoGuaranteed, "srun-idle-g1")
-        yield* Effect.sleep("50 millis")
+        yield* TestClock.adjust("50 millis")
         expect(nextIndex).toBe(1)
 
         // repoGuaranteed now has demand again and reclaims its floor ahead
@@ -1260,7 +1268,7 @@ const stepRunIn = (
 })
 
 /** Long enough for requests to reach the gate and for a pass to grant them. */
-const settle = Effect.sleep("40 millis")
+const settle = TestClock.adjust("40 millis")
 
 /** Opens named pieces of work on one gate and records the order they start. */
 const makeWorkload = (model: number, local: number) =>

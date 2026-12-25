@@ -11,6 +11,7 @@ import { join } from "node:path"
 import { BunServices } from "@effect/platform-bun"
 import { Deferred, Duration, Effect, Fiber, Layer } from "effect"
 import { SqlClient } from "effect/sql"
+import { TestClock } from "effect/testing"
 import {
   AgentBackend,
   AgentBackendExitError,
@@ -856,11 +857,17 @@ describe("review design check", () => {
           )
           const gate = yield* makeCapacityGate(db, sql)
           const limited = limitAgentTurns(yield* AgentBackend, gate)
+          const held = yield* Deferred.make<void>()
           const release = yield* Deferred.make<void>()
           const holding = yield* gate
-            .withCapacity(LOCAL_WORK, Deferred.await(release))
+            .withCapacity(
+              LOCAL_WORK,
+              Deferred.succeed(held, undefined).pipe(
+                Effect.andThen(Deferred.await(release)),
+              ),
+            )
             .pipe(Effect.forkChild)
-          yield* Effect.sleep("40 millis")
+          yield* Deferred.await(held)
 
           const reviewing = yield* review(context).pipe(
             Effect.provideService(CurrentStepRun, { stepRunId, repositoryId }),
@@ -879,6 +886,7 @@ describe("review design check", () => {
               )
               if (row?.reason_code === STEP_RUN_REASON.waitingForLocalCapacity)
                 return row
+              // Real time: the Review runs real Git processes meanwhile.
               yield* Effect.sleep("10 millis")
             }
           }).pipe(Effect.timeout("5 seconds"))
@@ -2504,12 +2512,13 @@ describe("review", () => {
       let phaseDuringPreCommit: {
         reason_code: string | null
         reason_message: string | null
+        updated_at: number
       } | null = null
 
       await Effect.runPromise(
         Effect.gen(function* () {
           const sql = yield* SqlClient.SqlClient
-          const now = Date.now()
+          const now = 1_000_000
           yield* sql.unsafe(
             `INSERT INTO repository (
                id, forge, forge_host, project_path, local_path, is_bare, paused,
@@ -2534,6 +2543,7 @@ describe("review", () => {
             [stepRunId, workItemId, now, now, now, now],
           )
 
+          yield* TestClock.setTime(2_000_000)
           let turn = 0
           yield* review(baseContext(root, { repositoryId })).pipe(
             Effect.provideService(CurrentStepRun, {
@@ -2551,11 +2561,12 @@ describe("review", () => {
                       )
                     ) {
                       const rows = (yield* sql.unsafe(
-                        `SELECT reason_code, reason_message FROM step_run WHERE id = ?`,
+                        `SELECT reason_code, reason_message, updated_at FROM step_run WHERE id = ?`,
                         [stepRunId],
                       )) as readonly {
                         readonly reason_code: string | null
                         readonly reason_message: string | null
+                        readonly updated_at: number
                       }[]
                       phaseDuringPreCommit = rows[0] ?? null
                       yield* Effect.promise(async () => {
@@ -2583,12 +2594,14 @@ describe("review", () => {
           Effect.provide(DbServiceLive),
           Effect.provide(DatabaseTest),
           Effect.provide(PlatformLayer),
+          Effect.provide(TestClock.layer()),
         ),
       )
 
       expect(phaseDuringPreCommit).toEqual({
         reason_code: STEP_RUN_REASON.reviewPreCommit,
         reason_message: REVIEW_PRE_COMMIT_MESSAGE,
+        updated_at: 2_000_000,
       })
     }))
 

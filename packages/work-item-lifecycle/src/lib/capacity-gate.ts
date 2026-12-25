@@ -1,5 +1,6 @@
 import type { Scope } from "effect"
 import {
+  Clock,
   Context,
   Deferred,
   Duration,
@@ -479,7 +480,7 @@ export const makeCapacityGate = (
           reasonMessage: alreadyWaiting ? null : row.reason_message,
         }
         const reason = capacityWaitReason(resource)
-        const now = Date.now()
+        const now = yield* Clock.currentTimeMillis
         // Keep the original wait start if already waiting (idempotent re-mark).
         const waitStartedAt = row.session_wait_started_at ?? now
         yield* sql.unsafe(
@@ -511,7 +512,7 @@ export const makeCapacityGate = (
         if (current === null) {
           return
         }
-        const now = Date.now()
+        const now = yield* Clock.currentTimeMillis
         const rows = (yield* sql.unsafe(
           `SELECT session_wait_started_at, session_wait_ms
            FROM step_run
