@@ -169,11 +169,12 @@ const newestStateReadyFirst = <T extends { readonly stateReadyAt: Date }>(
  * Shared Kanban source set: all working Work Items, the globally newest
  * {@link KANBAN_FAILED_LIMIT} terminal failures, and Complete/Abandoned items
  * with stateReadyAt in the rolling previous 24 hours. Deduplicated by id.
+ * {@link nowMs} is the observation instant, in epoch milliseconds.
  * Callers apply an optional Repository filter after this set is built.
  */
 export function buildKanbanSourceSet<T extends SourceMembershipItem>(
   workItems: readonly T[],
-  nowMs: number = Date.now(),
+  nowMs: number,
 ): readonly T[] {
   const working = workItems.filter(isJobsWorkingWorkItem)
   const failed = newestCreatedFirst(

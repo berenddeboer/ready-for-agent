@@ -1373,7 +1373,7 @@ export const createGraphqlApi = <R>(
                 const db = yield* DbService
                 const listKind = toWorkItemsListKind(args.listKind)
                 const limit = args.limit
-                const nowMs = Date.now()
+                const nowMs = yield* Clock.currentTimeMillis
                 const episodes = yield* db.listProviderRecoveryEpisodes
                 let workItems =
                   args.nativeId !== undefined
@@ -1701,7 +1701,7 @@ export const createGraphqlApi = <R>(
                     }),
                   { concurrency: "unbounded" },
                 )
-                const nowMs = Date.now()
+                const nowMs = yield* Clock.currentTimeMillis
                 const episodes = yield* db.listProviderRecoveryEpisodes
                 const source = buildKanbanSourceSet(perRepository.flat(), nowMs)
                 const visible =

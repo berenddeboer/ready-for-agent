@@ -43,7 +43,7 @@ export function isIssueProjectionStale(
  */
 export function formatLastRefreshedAgo(
   issuesReconciledAt: string,
-  nowMs: number = Date.now(),
+  nowMs: number,
 ): string {
   const reconciledAtMs = Date.parse(issuesReconciledAt)
   if (Number.isNaN(reconciledAtMs)) return "Last refreshed at an unknown time"

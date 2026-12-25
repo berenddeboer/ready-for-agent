@@ -41,7 +41,7 @@ export function totalElapsedMs(
 }
 
 /** Formats job start time as a relative phrase, e.g. "Started 15 min ago". */
-export function formatStartedAgo(iso: string, nowMs = Date.now()): string {
+export function formatStartedAgo(iso: string, nowMs: number): string {
   return formatRelativeAgo(iso, nowMs, "Started")
 }
 
@@ -52,7 +52,7 @@ export function formatStartedAgo(iso: string, nowMs = Date.now()): string {
 export function formatTerminalAgo(
   iso: string,
   verb: "Merged" | "Withdrawn" | "Finished",
-  nowMs = Date.now(),
+  nowMs: number,
 ): string {
   return formatRelativeAgo(iso, nowMs, verb)
 }

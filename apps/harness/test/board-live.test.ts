@@ -156,7 +156,7 @@ test("a filtered lane reflects the server's global failure window and count", as
   const fetchSpy = spyOn(globalThis, "fetch")
   try {
     for (const size of [15, 16]) {
-      const workItems = buildKanbanSourceSet(failures.slice(0, size)).map(
+      const workItems = buildKanbanSourceSet(failures.slice(0, size), 16).map(
         (workItem) => ({ workItem }),
       )
       fetchSpy.mockResolvedValueOnce(
