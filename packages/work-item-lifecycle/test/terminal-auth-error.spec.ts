@@ -281,3 +281,63 @@ describe("terminal_auth_error Step Run classification (issue #1058)", () => {
     )
   })
 })
+
+describe("refused Agent Turn Step Run reason (BER-178)", () => {
+  it("shows the actionable reason, and a manual Retry succeeds once Claude is idle", async () => {
+    const guidance =
+      "Claude Code is responding in this session. Wait for the current turn to finish, then retry."
+    let busy = true
+    const steps: LifecycleStepsShape = {
+      ...successfulSteps,
+      implement: () =>
+        Effect.suspend(() =>
+          busy
+            ? Effect.fail(
+                new ImplementOpenCodeError({
+                  message:
+                    "Claude Code failed to implement the Work Item issue",
+                  worktreePath: "/tmp/worktrees/acme-widgets-42",
+                  cause: AgentBackendExitError.new({
+                    exitCode: 1,
+                    cwd: "/tmp/worktrees/acme-widgets-42",
+                    operatorActionable: true,
+                    message: guidance,
+                  }),
+                }),
+              )
+            : Effect.succeed("ses_test"),
+        ),
+    }
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const lifecycle = yield* WorkItemLifecycle
+        const seeded = yield* seedImplementRun
+        const refused = yield* lifecycle.runStep(seeded.implementRunId)
+        if (refused._tag !== "processed") {
+          throw new Error("expected implement to process")
+        }
+        const failed = refused.workItem.stepRuns.find(
+          (run) => run.id === seeded.implementRunId,
+        )
+        expect(failed?.status).toBe("failed")
+        expect(failed?.reasonCode).toBe(STEP_RUN_REASON.handlerFailed)
+        expect(failed?.reasonMessage).toBe(guidance)
+
+        busy = false
+        const retried = yield* lifecycle.retry(refused.workItem.id)
+        const retryRun = retried.stepRuns.at(-1)
+        if (retryRun === undefined) {
+          throw new Error("expected a retried implement Step Run")
+        }
+        const resumed = yield* lifecycle.runStep(retryRun.id)
+        if (resumed._tag !== "processed") {
+          throw new Error("expected the retry to process")
+        }
+        expect(
+          resumed.workItem.stepRuns.find((run) => run.id === retryRun.id),
+        ).toMatchObject({ step: "implement", status: "succeeded" })
+      }).pipe(Effect.provide(lifecycleLayer(steps))),
+    )
+  })
+})

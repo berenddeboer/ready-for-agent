@@ -513,28 +513,59 @@ interactive("Claude interactive turns", () => {
       await Effect.runPromise(
         Effect.gen(function* () {
           const backend = yield* AgentBackend
-          const reserved = yield* Deferred.make<void>()
+          const reserved = yield* Deferred.make<string>()
           const turn = { ...input, cwd: dir, prompt: "install" }
           const first = yield* backend
             .startTurn({
               ...turn,
-              onSessionId: () =>
-                Deferred.succeed(reserved, undefined).pipe(
+              onSessionId: (id) =>
+                Deferred.succeed(reserved, id).pipe(
                   Effect.andThen(Effect.never),
                 ),
             })
             .pipe(Effect.forkScoped)
-          yield* Deferred.await(reserved)
+          const sessionId = yield* Deferred.await(reserved)
           const second = yield* backend
             .startTurn({ ...turn, prompt: "implement" })
             .pipe(Effect.flip)
-          expect(second.message).toContain("in use")
+          expect(second).toMatchObject({
+            operatorActionable: true,
+            message:
+              "Another Claude Code session is using this worktree. Wait for it to finish, then retry.",
+          })
+          const same = yield* backend
+            .continueTurn({ ...turn, sessionId, prompt: "implement" })
+            .pipe(Effect.flip)
+          expect(same).toMatchObject({
+            operatorActionable: true,
+            message:
+              "The harness is already running a turn in this Claude Code session. Wait for that turn to finish, then retry.",
+          })
           const cleanup = yield* remote.releaseWorktree(dir).pipe(Effect.flip)
           expect(cleanup.message).toContain("automated turn")
           yield* Fiber.interrupt(first)
           yield* remote.releaseWorktree(dir)
         }).pipe(Effect.scoped, Effect.provide(layer)),
       )
+    })
+  })
+
+  test("refuses a turn while the harness shuts down", async () => {
+    await withAgent(async ({ dir, layer, remote }) => {
+      await remote.dispose()
+      const error = await Effect.runPromise(
+        Effect.gen(function* () {
+          const backend = yield* AgentBackend
+          return yield* backend
+            .startTurn({ ...input, cwd: dir, prompt: "implement" })
+            .pipe(Effect.flip)
+        }).pipe(Effect.provide(layer)),
+      )
+      expect(error).toMatchObject({
+        operatorActionable: true,
+        message:
+          "The harness is shutting down. Wait until it is running again, then retry.",
+      })
     })
   })
 
@@ -584,28 +615,35 @@ interactive("Claude interactive turns", () => {
             prompt: "busy",
           })
           const pid = yield* Effect.promise(() => startBrowserPrompt(dir))
-          for (const run of [
-            agent.continueTurn({
-              ...input,
-              sessionId: first.sessionId,
-              cwd: dir,
-              prompt: "next",
-            }),
-            agent.startTurn({
-              ...input,
-              cwd: dir,
-              prompt: "another",
-              onSessionId: (id) =>
-                Effect.sync(() => {
-                  acceptedIds.push(id)
-                }),
-            }),
-          ]) {
+          for (const [run, message] of [
+            [
+              agent.continueTurn({
+                ...input,
+                sessionId: first.sessionId,
+                cwd: dir,
+                prompt: "next",
+              }),
+              "Claude Code is responding in this session. Wait for the current turn to finish, then retry.",
+            ],
+            [
+              agent.startTurn({
+                ...input,
+                cwd: dir,
+                prompt: "another",
+                onSessionId: (id) =>
+                  Effect.sync(() => {
+                    acceptedIds.push(id)
+                  }),
+              }),
+              "Another Claude Code session is using this worktree. Wait for it to finish, then retry.",
+            ],
+          ] as const) {
             const error = yield* run.pipe(Effect.flip)
             expect(error).toBeInstanceOf(AgentBackendExitError)
-            expect(error.message).toContain("in use")
+            expect(error).toMatchObject({ operatorActionable: true, message })
           }
           expect(acceptedIds).toEqual([])
+          expect(process.kill(pid, 0)).toBe(true)
           expect(remote.sessionUrl(first.sessionId)).toBe(
             "https://claude.ai/code/session_test",
           )
