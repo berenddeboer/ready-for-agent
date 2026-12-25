@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm"
 import {
   index,
   integer,
+  real,
   snakeCase,
   text,
   uniqueIndex,
@@ -595,6 +596,12 @@ export const remoteCheckoutAttempt = snakeCase.table(
     workItemId: text().references(() => workItem.id, { onDelete: "set null" }),
     /** JSON remote execution settings used for this launch. */
     settings: text().notNull(),
+    /**
+     * Baseline US dollar rates at launch, kept for historical estimates. Null
+     * for launches before rates were recorded.
+     */
+    vcpuSecondUsd: real(),
+    gbSecondUsd: real(),
     /** Null until AWS confirms an identity. */
     vmId: text(),
     /** Last MicroVM state AWS reported. */

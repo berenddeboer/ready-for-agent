@@ -214,7 +214,8 @@ const scenario = async (
 const attempts = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
   return yield* sql.unsafe<Record<string, unknown>>(
-    `SELECT id, work_item_id, vm_id, state, started_at, terminated_at, settings
+    `SELECT id, work_item_id, vm_id, state, started_at, terminated_at, settings,
+       vcpu_second_usd, gb_second_usd
      FROM remote_checkout_attempt ORDER BY id`,
   )
 })
@@ -261,6 +262,8 @@ test("records a launch against the Work Item and terminates it after a restart",
         state: "RUNNING",
         started_at: launchedAt,
         terminated_at: null,
+        vcpu_second_usd: 0.000027996,
+        gb_second_usd: 0.000003707,
       })
       expect(JSON.parse(String(recorded?.settings))).toEqual(settings)
 

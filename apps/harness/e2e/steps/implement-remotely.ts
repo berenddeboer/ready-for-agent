@@ -31,6 +31,7 @@ const repositories = [
 /** Issue 501 is Actionable in each Repository. */
 const displayId = (tracker: string) =>
   tracker === "linear" ? "FIX-501" : "501"
+const MINUTE = 60_000
 const REMOTE_ISSUE = 502
 const REMOTE_TITLE = "Already running remotely"
 
@@ -84,6 +85,8 @@ Given(
     const ids = repositories.map(({ number }) => `'${id("repo", number)}'`)
     await seedLiveHarnessAndRestart(`
       UPDATE config SET remote_execution = NULL, default_model = '${model}';
+      DELETE FROM remote_checkout_interval WHERE attempt_id = 'rfa-e2e-remote';
+      DELETE FROM remote_checkout_attempt WHERE id = 'rfa-e2e-remote';
       DELETE FROM work_item WHERE repository_id IN (${ids});
       DELETE FROM issue WHERE repository_id IN (${ids});
       DELETE FROM repository WHERE id IN (${ids});
@@ -125,6 +128,20 @@ Given(
         '${REMOTE_ISSUE}', '${REMOTE_ISSUE}', 'https://example.com/issues/502',
         '${REMOTE_TITLE}', 'opencode', 1, 'implement', 1, ${now}, ${now}, ${now}
       );
+      INSERT INTO remote_checkout_attempt (
+        id, work_item_id, settings, vcpu_second_usd, gb_second_usd, vm_id,
+        state, started_at, terminated_at, created_at, updated_at
+      ) VALUES (
+        'rfa-e2e-remote', '${id("wi", 1)}',
+        '{"profile":"runtime","region":"ap-southeast-2","architecture":"ARM_64","memoryMiB":4096,"lifetimeSeconds":28800}',
+        0.000027996, 0.000003707, 'mvm-e2e', 'TERMINATED',
+        ${now - 60 * MINUTE}, ${now}, ${now}, ${now}
+      );
+      INSERT INTO remote_checkout_interval (
+        id, attempt_id, state, started_at, ended_at
+      ) VALUES
+        ('rci-e2e-1', 'rfa-e2e-remote', 'running', ${now - 60 * MINUTE}, ${now - 30 * MINUTE}),
+        ('rci-e2e-2', 'rfa-e2e-remote', 'suspended', ${now - 30 * MINUTE}, ${now});
     `)
   },
 )
@@ -220,6 +237,31 @@ Then(
     await expect(badge).toBeVisible()
     await page.goto("/")
     await expect(badge).toBeVisible()
+  },
+)
+
+Then(
+  "the badge shows the MicroVM details and estimated AWS cost",
+  async ({ page }) => {
+    await page
+      .getByRole("listitem")
+      .filter({ hasText: REMOTE_TITLE })
+      .getByRole("button", { name: "Remote", exact: true })
+      .click()
+    const dialog = page.getByRole("dialog", { name: "Estimated AWS cost" })
+    for (const row of [
+      "Region ap-southeast-2",
+      "Architecture ARM64",
+      "MicroVM state TERMINATED",
+      "Running time 30m",
+      "Suspended time 30m",
+      "Remaining lifetime 0s",
+      /^Estimated baseline compute USD\s0\.1275$/,
+      /^Estimated gross suspension savings USD\s0\.1275$/,
+    ])
+      await expect(dialog.getByRole("row", { name: row })).toBeVisible()
+    await dialog.getByRole("button", { name: "Close" }).click()
+    await expect(dialog).toBeHidden()
   },
 )
 

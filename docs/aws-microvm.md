@@ -163,8 +163,17 @@ checkout, creates the ordinary implementation branch or continues the pushed one
 and runs `mise install`
 then `mise run bootstrap`. The token retains its GitHub expiry.
 
+Select the **Remote** badge to see each MicroVM's state, running and suspended
+time, remaining lifetime and estimated baseline compute cost in US dollars, with
+the gross savings from suspension. The figures are there before the first Agent
+Turn and stay after the MicroVM ends. They come from the periods the Harness
+observed and the AWS list prices recorded at launch, not from an AWS invoice.
+Burst usage, snapshots and data transfer are excluded, and model costs are shown
+separately under Session usage. "Unknown" means there is no record, for example
+of the prices of MicroVMs launched before the Harness recorded them.
+
 Each launch is recorded against its Work Item in the Harness database with
-the VM identity, settings, last observed state and the periods it was observed
+the VM identity, settings, rates, last observed state and the periods it was observed
 running and suspended. A journal of the launch
 request and AWS observations, without credentials, is saved under
 `${XDG_STATE_HOME:-$HOME/.local/state}/ready-for-agent/microvm-attempts/`.

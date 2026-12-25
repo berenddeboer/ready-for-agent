@@ -450,6 +450,7 @@ describe("production GraphQL SSE idle timeout", () => {
         implementLocally: unused,
         implementRemotely: unused,
         remoteExecutionProblem: unused,
+        remoteUsage: unused,
         implementAllWithAutoMerge: unused,
         queue: unused,
         recoverOrphanedStepRuns: Effect.succeed(0),

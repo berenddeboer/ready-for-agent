@@ -37,6 +37,11 @@ type Query {
   """
   remoteExecutionProblem(repositoryId: ID!): String
   """
+  MicroVM details and estimated AWS cost of one Work Item, from recorded
+  observations. Without attempts before its first launch and for local work.
+  """
+  remoteUsage(workItemId: ID!): RemoteUsage!
+  """
   Built-in Agent Backends available for Harness Config selection.
   """
   agentBackends: [AgentBackendInfo!]!
@@ -656,6 +661,46 @@ type RemoteExecution {
   architecture: String!
   memoryMiB: Int!
   lifetimeSeconds: Int!
+}
+
+"""
+Estimated baseline compute of a Work Item's MicroVMs in US dollars, separate
+from model cost. Excludes burst usage, snapshots and data transfer. Null is
+unknown, not zero; totals cover the attempts with a known value.
+"""
+type RemoteUsage {
+  """
+  Each MicroVM launch, oldest first.
+  """
+  attempts: [RemoteUsageAttempt!]!
+  runningMs: Float
+  suspendedMs: Float
+  estimatedCostUsd: Float
+  """
+  Baseline compute avoided by suspension, before snapshot charges.
+  """
+  grossSavingsUsd: Float
+}
+
+type RemoteUsageAttempt {
+  id: ID!
+  region: String!
+  architecture: String!
+  vcpus: Float!
+  memoryMiB: Int!
+  """
+  Last MicroVM state AWS reported. Null until AWS confirmed a MicroVM.
+  """
+  state: String
+  remainingLifetimeMs: Float
+  """
+  Baseline rate recorded at launch.
+  """
+  hourlyRateUsd: Float
+  runningMs: Float
+  suspendedMs: Float
+  estimatedCostUsd: Float
+  grossSavingsUsd: Float
 }
 
 input RemoteExecutionInput {

@@ -420,6 +420,7 @@ describe("runMigrations", () => {
           { name: "20261223150000_remote_work_item" },
           { name: "20261224120000_remote_checkout_interval" },
           { name: "20261225120000_remote_checkout_usage_after_reset" },
+          { name: "20261225150000_remote_checkout_rates" },
         ])
       }).pipe(Effect.provide(SqliteTest)),
     )
@@ -1672,11 +1673,12 @@ describe("runMigrations", () => {
         expect(recorded).toHaveLength(2)
 
         yield* runMigrationsFromSources(sources)
-        expect(yield* attempts).toEqual([{ ...attempt }])
+        const kept = { ...attempt, vcpu_second_usd: null, gb_second_usd: null }
+        expect(yield* attempts).toEqual([kept])
         expect(yield* intervals).toEqual(recorded)
 
         yield* sql.unsafe("DELETE FROM work_item WHERE id = 'wi'")
-        expect(yield* attempts).toEqual([{ ...attempt, work_item_id: null }])
+        expect(yield* attempts).toEqual([{ ...kept, work_item_id: null }])
         expect(yield* intervals).toEqual(recorded)
       }).pipe(Effect.provide(SqliteTest)),
     )

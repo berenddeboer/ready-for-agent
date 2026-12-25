@@ -239,6 +239,7 @@ import {
 } from "./provider-recovery-cooldown.js"
 import { PROVIDER_RECOVERY_CLASSIFICATION } from "./provider-recovery-policy.js"
 import { readAccountIdFromCause } from "./provider-recovery-scope.js"
+import { type RemoteUsage, loadRemoteUsage } from "./remote-usage.js"
 import {
   type AgentModelSelection,
   resolveAgentModelSelection,
@@ -1765,6 +1766,10 @@ export interface WorkItemLifecycleShape {
   readonly remoteExecutionProblem: (
     repositoryId: string,
   ) => Effect.Effect<string | null, DatabaseError>
+  /** MicroVM details and estimated AWS cost, without attempts for local work. */
+  readonly remoteUsage: (
+    workItemId: string,
+  ) => Effect.Effect<RemoteUsage, WorkItemLifecycleDatabaseError>
   /**
    * Parent-level Implement all with auto-merge. Snapshots open direct Child
    * Issues and, atomically: creates ordinary Work Items with Merge Mode Always
@@ -12849,6 +12854,7 @@ export const makeWorkItemLifecycleLive = (
         implementLocally,
         implementRemotely,
         remoteExecutionProblem,
+        remoteUsage: (workItemId) => loadRemoteUsage(sql, workItemId),
         implementAllWithAutoMerge,
         queue: queueIssue,
         runStep,

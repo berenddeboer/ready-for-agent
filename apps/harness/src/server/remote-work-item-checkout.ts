@@ -17,6 +17,7 @@ import {
   LifecycleStepFailedError,
   RemoteCheckout,
   RemoteExecutionUnavailableError,
+  microvmRates,
 } from "@ready-for-agent/work-item-lifecycle"
 import {
   type MachineConnection,
@@ -247,19 +248,24 @@ export const remoteWorkItemCheckoutLayer = (options: {
             )
             // AWS state is eventually consistent, but nothing leaves this one.
             if (known?.state === "TERMINATED") return
-            if (known === undefined)
+            if (known === undefined) {
+              const rates = microvmRates(attempt.settings)
               yield* sql.unsafe(
                 `INSERT INTO remote_checkout_attempt
-                   (id, work_item_id, settings, created_at, updated_at)
-                 SELECT ?, id, ?, ?, ? FROM work_item WHERE id = ?`,
+                   (id, work_item_id, settings, vcpu_second_usd, gb_second_usd,
+                    created_at, updated_at)
+                 SELECT ?, id, ?, ?, ?, ?, ? FROM work_item WHERE id = ?`,
                 [
                   attempt.id,
                   JSON.stringify(attempt.settings),
+                  rates.vcpuSecondUsd,
+                  rates.gbSecondUsd,
                   now,
                   now,
                   workItemId ?? null,
                 ],
               )
+            }
             yield* sql.unsafe(
               `UPDATE remote_checkout_attempt SET
                  vm_id = COALESCE(?, vm_id),
