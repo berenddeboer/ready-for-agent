@@ -101,9 +101,16 @@ const AttemptRow = Schema.Struct({
   ),
 })
 
+/** Half-open period in epoch milliseconds. */
+type Period = { readonly fromMs: number; readonly toMs: number }
+
+const LIFETIME: Period = { fromMs: -Infinity, toMs: Infinity }
+
+/** Counts only the part of each interval inside the period. */
 const attemptUsage = (
   row: typeof AttemptRow.Type,
   now: number,
+  period: Period = LIFETIME,
 ): RemoteUsageAttempt => {
   const { region, architecture, memoryMiB, lifetimeSeconds } = row.settings
   // AWS ends a MicroVM at its maximum lifetime, observed or not.
@@ -123,7 +130,11 @@ const attemptUsage = (
           .reduce(
             (total, { startedAt, endedAt }) =>
               total +
-              Math.max(0, (endedAt ?? Math.min(now, endsAt)) - startedAt),
+              Math.max(
+                0,
+                Math.min(endedAt ?? Math.min(now, endsAt), period.toMs) -
+                  Math.max(startedAt, period.fromMs),
+              ),
             0,
           )
   const price = (ms: number | null) =>
@@ -148,6 +159,25 @@ const attemptUsage = (
   }
 }
 
+/** Null when no attempt has a known value. */
+const sumKnown = (
+  attempts: readonly RemoteUsageAttempt[],
+  field: keyof Usage,
+) =>
+  attempts.reduce<number | null>((sum, attempt) => {
+    const value = attempt[field]
+    return value === null ? sum : (sum ?? 0) + value
+  }, null)
+
+const ATTEMPT_COLUMNS = `a.id, a.settings, a.vm_id AS vmId, a.state,
+  COALESCE(a.started_at, a.created_at) AS startedAt,
+  a.vcpu_second_usd AS vcpuSecondUsd, a.gb_second_usd AS gbSecondUsd,
+  (SELECT json_group_array(json_object(
+            'state', i.state,
+            'startedAt', i.started_at,
+            'endedAt', i.ended_at))
+   FROM remote_checkout_interval i WHERE i.attempt_id = a.id) AS intervals`
+
 /** What the MicroVMs of one Work Item used so far. Does not contact AWS. */
 export const loadRemoteUsage = Effect.fn("WorkItemLifecycle.remoteUsage")(
   function* (
@@ -156,14 +186,7 @@ export const loadRemoteUsage = Effect.fn("WorkItemLifecycle.remoteUsage")(
   ): Effect.fn.Return<RemoteUsage, WorkItemLifecycleDatabaseError> {
     const rows = yield* sql
       .unsafe(
-        `SELECT a.id, a.settings, a.vm_id AS vmId, a.state,
-           COALESCE(a.started_at, a.created_at) AS startedAt,
-           a.vcpu_second_usd AS vcpuSecondUsd, a.gb_second_usd AS gbSecondUsd,
-           (SELECT json_group_array(json_object(
-                     'state', i.state,
-                     'startedAt', i.started_at,
-                     'endedAt', i.ended_at))
-            FROM remote_checkout_interval i WHERE i.attempt_id = a.id) AS intervals
+        `SELECT ${ATTEMPT_COLUMNS}
          FROM remote_checkout_attempt a
          WHERE a.work_item_id = ?
          ORDER BY a.created_at, a.rowid`,
@@ -181,17 +204,145 @@ export const loadRemoteUsage = Effect.fn("WorkItemLifecycle.remoteUsage")(
       )
     const now = yield* Clock.currentTimeMillis
     const attempts = rows.map((row) => attemptUsage(row, now))
-    const total = (field: keyof Usage) =>
-      attempts.reduce<number | null>((sum, attempt) => {
-        const value = attempt[field]
-        return value === null ? sum : (sum ?? 0) + value
-      }, null)
     return {
       attempts,
-      runningMs: total("runningMs"),
-      suspendedMs: total("suspendedMs"),
-      estimatedCostUsd: total("estimatedCostUsd"),
-      grossSavingsUsd: total("grossSavingsUsd"),
+      runningMs: sumKnown(attempts, "runningMs"),
+      suspendedMs: sumKnown(attempts, "suspendedMs"),
+      estimatedCostUsd: sumKnown(attempts, "estimatedCostUsd"),
+      grossSavingsUsd: sumKnown(attempts, "grossSavingsUsd"),
     }
   },
 )
+
+export type RemoteStatisticsFilter = {
+  /** Null means all time. */
+  readonly fromMs: number | null
+  readonly toMs: number
+}
+
+/**
+ * Usage covers every MicroVM that existed in the window, whatever became of
+ * its Work Item, and only the time inside the window. Usage totals are null
+ * when none of those MicroVMs has a known value.
+ */
+export type RemoteStatistics = Usage & {
+  readonly microvmCount: number
+  /** MicroVMs left out of the time totals. */
+  readonly unknownTimeCount: number
+  /** MicroVMs left out of the cost and savings totals. */
+  readonly unknownCostCount: number
+  /** Remote Work Items completed in the window. */
+  readonly completedCount: number
+  /** Completed Work Items with a MicroVM left out of the average. */
+  readonly completedUnknownCostCount: number
+  /**
+   * Lifetime cost per completed remote Work Item, including usage outside the
+   * window. Null when unknown or when none completed.
+   */
+  readonly averageCostUsd: number | null
+}
+
+const StatisticsAttemptRow = Schema.Struct({
+  ...AttemptRow.fields,
+  terminatedAt: Schema.NullOr(Schema.Number),
+  completedWorkItemId: Schema.NullOr(Schema.String),
+})
+const CountRow = Schema.Struct({ count: Schema.Number })
+
+/** What remote work cost in a period. Does not contact AWS. */
+export const loadRemoteStatistics = Effect.fn(
+  "WorkItemLifecycle.remoteStatistics",
+)(function* (
+  sql: SqlClient.SqlClient,
+  { fromMs, toMs }: RemoteStatisticsFilter,
+): Effect.fn.Return<RemoteStatistics, WorkItemLifecycleDatabaseError> {
+  const period: Period = { fromMs: fromMs ?? LIFETIME.fromMs, toMs }
+  const completed = `wi.remote = 1 AND wi.state = 'complete'
+    AND wi.state_ready_at < ? AND wi.state_ready_at >= ?`
+  const bounds = [toMs, fromMs ?? Number.MIN_SAFE_INTEGER]
+  const databaseError = (cause: unknown) =>
+    new WorkItemLifecycleDatabaseError({
+      message: "Could not read the remote execution statistics",
+      cause,
+    })
+  // Reset leaves an attempt without its Work Item, hence the outer join.
+  const rows = yield* sql
+    .unsafe(
+      `SELECT ${ATTEMPT_COLUMNS}, a.terminated_at AS terminatedAt,
+         wi.id AS completedWorkItemId
+       FROM remote_checkout_attempt a
+       LEFT JOIN work_item wi ON wi.id = a.work_item_id AND ${completed}
+       ORDER BY a.created_at, a.rowid`,
+      bounds,
+    )
+    .pipe(
+      Effect.flatMap(
+        Schema.decodeUnknownEffect(Schema.Array(StatisticsAttemptRow)),
+      ),
+      Effect.mapError(databaseError),
+    )
+  // Counted apart: a Work Item may complete without launching a MicroVM.
+  const [completion] = yield* sql
+    .unsafe(`SELECT COUNT(*) AS count FROM work_item wi WHERE ${completed}`, [
+      ...bounds,
+    ])
+    .pipe(
+      Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(CountRow))),
+      Effect.mapError(databaseError),
+    )
+  const now = yield* Clock.currentTimeMillis
+
+  const used = rows
+    .filter((row) => {
+      const endsAt =
+        row.terminatedAt ??
+        Math.min(now, row.startedAt + row.settings.lifetimeSeconds * 1000)
+      return (
+        row.startedAt < period.toMs &&
+        (row.startedAt >= period.fromMs || endsAt > period.fromMs)
+      )
+    })
+    .map((row) => attemptUsage(row, now, period))
+  const delivered = rows.flatMap((row) =>
+    row.completedWorkItemId === null
+      ? []
+      : [
+          {
+            workItemId: row.completedWorkItemId,
+            usage: attemptUsage(row, now),
+          },
+        ],
+  )
+  const completedCount = completion?.count ?? 0
+  const deliveredCostUsd =
+    delivered.length === 0
+      ? 0
+      : sumKnown(
+          delivered.map(({ usage }) => usage),
+          "estimatedCostUsd",
+        )
+  // No MicroVM at all is a known zero, unlike one without records.
+  const total = (field: keyof Usage) =>
+    used.length === 0 ? 0 : sumKnown(used, field)
+  return {
+    microvmCount: used.length,
+    unknownTimeCount: used.filter(({ runningMs }) => runningMs === null).length,
+    unknownCostCount: used.filter(
+      ({ estimatedCostUsd }) => estimatedCostUsd === null,
+    ).length,
+    runningMs: total("runningMs"),
+    suspendedMs: total("suspendedMs"),
+    estimatedCostUsd: total("estimatedCostUsd"),
+    grossSavingsUsd: total("grossSavingsUsd"),
+    completedCount,
+    completedUnknownCostCount: new Set(
+      delivered
+        .filter(({ usage }) => usage.estimatedCostUsd === null)
+        .map(({ workItemId }) => workItemId),
+    ).size,
+    averageCostUsd:
+      completedCount === 0 || deliveredCostUsd === null
+        ? null
+        : deliveredCostUsd / completedCount,
+  }
+})

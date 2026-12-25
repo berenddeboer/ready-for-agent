@@ -73,6 +73,37 @@ export function timingHistoryQuery(input: {
   }
 }
 
+/** Only the date window applies: usage kept after Reset has no repository. */
+export function remoteStatisticsQuery(input: {
+  readonly window: StatisticsWindow
+  readonly now: Date
+}) {
+  const bounds = statisticsWindowBounds(input.window, input.now)
+  return {
+    queryKey: ["remoteStatistics", input.window] as const,
+    staleTime: 60_000,
+    refetchInterval: 60_000,
+    queryFn: async () => {
+      const result = await graphql.query({
+        remoteStatistics: {
+          __args: { from: bounds.from, to: bounds.to },
+          microvmCount: true,
+          unknownTimeCount: true,
+          unknownCostCount: true,
+          runningMs: true,
+          suspendedMs: true,
+          estimatedCostUsd: true,
+          grossSavingsUsd: true,
+          completedCount: true,
+          completedUnknownCostCount: true,
+          averageCostUsd: true,
+        },
+      })
+      return result.remoteStatistics
+    },
+  }
+}
+
 type TimingHistoryPayload = Awaited<
   ReturnType<ReturnType<typeof timingHistoryQuery>["queryFn"]>
 >

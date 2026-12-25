@@ -72,6 +72,7 @@ export default defineConfig({
       "test/live-navigation.vitest.tsx",
       "test/claude-session.vitest.tsx",
       "test/remote-usage.vitest.tsx",
+      "test/statistics-remote.vitest.tsx",
       "test/job-worker.test.ts",
       "test/keymaxxer-github-layer.test.ts",
       "test/keymaxxer-gitlab-layer.test.ts",

@@ -265,6 +265,18 @@ Then(
   },
 )
 
+Then("Statistics shows the remote execution costs", async ({ page }) => {
+  await page.goto("/statistics?window=all")
+  const remote = page.getByRole("region", { name: "Remote execution" })
+  await expect(remote).toContainText(/Estimated AWS spendUSD\s0\.1275/)
+  await expect(remote).toContainText(/suspension savingsUSD\s0\.1275/)
+  await expect(remote).toContainText("Running time30m")
+  await expect(remote).toContainText("Suspended time30m")
+  await expect(remote).toContainText(
+    "No remote Work Item completed in these dates",
+  )
+})
+
 Given(
   "the menu's check finds the OpenCode Repository ready",
   async ({ page }) => {

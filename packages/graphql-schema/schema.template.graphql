@@ -39,6 +39,12 @@ type Query {
   """
   remoteUsage(workItemId: ID!): RemoteUsage!
   """
+  Estimated AWS cost of remote work in [from, to) across all repositories,
+  including work that failed, was abandoned or was Reset. `from` and `to` are
+  ISO-8601 instants; omit from for all time.
+  """
+  remoteStatistics(from: String, to: String!): RemoteStatistics!
+  """
   Built-in Agent Backends available for Harness Config selection.
   """
   agentBackends: [AgentBackendInfo!]!
@@ -677,6 +683,42 @@ type RemoteUsage {
   Baseline compute avoided by suspension, before snapshot charges.
   """
   grossSavingsUsd: Float
+}
+
+"""
+Same estimate as RemoteUsage. Usage counts only time inside the window. Null is
+unknown, not zero; totals cover the MicroVMs with a known value.
+"""
+type RemoteStatistics {
+  """
+  MicroVMs that existed in the window.
+  """
+  microvmCount: Int!
+  """
+  MicroVMs left out of the time totals.
+  """
+  unknownTimeCount: Int!
+  """
+  MicroVMs left out of the cost and savings totals.
+  """
+  unknownCostCount: Int!
+  runningMs: Float
+  suspendedMs: Float
+  estimatedCostUsd: Float
+  grossSavingsUsd: Float
+  """
+  Remote Work Items completed in the window.
+  """
+  completedCount: Int!
+  """
+  Completed Work Items with a MicroVM left out of the average.
+  """
+  completedUnknownCostCount: Int!
+  """
+  Lifetime cost per completed remote Work Item, including usage outside the
+  window. Null when unknown or when none completed.
+  """
+  averageCostUsd: Float
 }
 
 type RemoteUsageAttempt {

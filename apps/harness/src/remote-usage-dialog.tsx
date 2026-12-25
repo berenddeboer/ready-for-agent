@@ -46,6 +46,9 @@ const remoteUsageQuery = (workItemId: string) => ({
   },
 })
 
+export const REMOTE_ESTIMATE_LIMITS =
+  "Estimates in US dollars from observed MicroVM time and the baseline rates recorded at launch, not an AWS invoice. Burst usage, snapshot reads, writes and storage, and data transfer are excluded. Snapshot charges reduce the savings. Model costs are separate."
+
 type RemoteUsage = Awaited<
   ReturnType<ReturnType<typeof remoteUsageQuery>["queryFn"]>
 >
@@ -53,7 +56,7 @@ type Attempt = RemoteUsage["attempts"][number]
 type UsageField = keyof typeof usageFields
 type Row = readonly [label: string, value: string]
 
-const formatUsd = (value: number) =>
+export const formatUsd = (value: number) =>
   new Intl.NumberFormat(undefined, {
     style: "currency",
     currency: "USD",
@@ -96,16 +99,22 @@ const attemptRows = (attempt: Attempt): readonly Row[] => [
 ]
 
 /** A sum that leaves out unknown attempts is only a lower bound. */
+export const knownTotal = (
+  value: number | null | undefined,
+  partial: boolean,
+  format: (value: number) => string,
+) => known(value, (sum) => `${partial ? "At least " : ""}${format(sum)}`)
+
 const totalRows = (usage: RemoteUsage) =>
-  usageRows((field, format) => {
-    const partial = usage.attempts.some(
-      (attempt) => attempt[field] === null || attempt[field] === undefined,
-    )
-    return known(
+  usageRows((field, format) =>
+    knownTotal(
       usage[field],
-      (value) => `${partial ? "At least " : ""}${format(value)}`,
-    )
-  })
+      usage.attempts.some(
+        (attempt) => attempt[field] === null || attempt[field] === undefined,
+      ),
+      format,
+    ),
+  )
 
 function UsageTable({
   caption,
@@ -209,12 +218,7 @@ function RemoteUsageDialog({
               .reverse()}
           </>
         )}
-        <p className={ui.dialogFieldHint}>
-          Estimates in US dollars from observed MicroVM time and the baseline
-          rates recorded at launch, not an AWS invoice. Burst usage, snapshot
-          reads, writes and storage, and data transfer are excluded. Snapshot
-          charges reduce the savings. Model costs are separate.
-        </p>
+        <p className={ui.dialogFieldHint}>{REMOTE_ESTIMATE_LIMITS}</p>
       </div>
       <div className={cx(ui.dialogFooter, ui.dialogFooterCompact)}>
         <button
