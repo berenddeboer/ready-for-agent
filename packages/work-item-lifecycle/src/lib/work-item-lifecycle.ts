@@ -232,7 +232,6 @@ import {
 import {
   gateProviderRecoveryProbe,
   noteManualRecoveryProbe,
-  parkClaimedProbeForCiHold,
   reconcileAbandonedProviderRecoveryProbes,
   resumeProviderRecoveryAfterCiHold,
   settleProviderRecoveryCooldown,
@@ -1361,32 +1360,6 @@ const pollDelayUntilDeadline = (
     Math.min(Duration.toMillis(PR_STATUS_CHECKS_POLL_DELAY), remaining),
   )
 }
-
-/** Implement Locally runs through Review, then pauses before Commit. */
-const IMPLEMENT_LOCALLY_LOCAL_STEPS = new Set<string>([
-  "create_worktree",
-  "install_dependencies",
-  "implement",
-  "assess_changes",
-  "pre_commit",
-  "review",
-])
-
-const isImplementLocallyLocalPath = (input: {
-  readonly pauseBeforeStep: OperationalLifecycleStep | null
-  readonly state: string
-}): boolean =>
-  input.pauseBeforeStep === "commit" &&
-  IMPLEMENT_LOCALLY_LOCAL_STEPS.has(input.state)
-
-const isExemptFromClosedCiGateAdmissionHold = (input: {
-  readonly pauseBeforeStep: OperationalLifecycleStep | null
-  readonly state: string
-}): boolean =>
-  input.state === "local_cleanup" ||
-  input.state === "close_issue" ||
-  input.state === "needs_human" ||
-  isImplementLocallyLocalPath(input)
 
 const nextOperationalStep = (
   step: OperationalLifecycleStep,
@@ -3277,7 +3250,7 @@ export const makeWorkItemLifecycleLive = (
 
       /**
        * Whether this Work Item may have its next Step Run enqueued now (must
-       * run in a txn). A Closed Repository CI Gate holds ordinary remote work
+       * run in a txn). A Closed Repository CI Gate holds an ordinary merge
        * instead. Capacity is taken later, by the work inside the Step Run.
        */
       const mayEnqueueStep = (
@@ -3293,10 +3266,9 @@ export const makeWorkItemLifecycleLive = (
             return false
           }
           if (
-            yield* shouldHoldOrdinaryRemoteWorkForCiRepair({
+            yield* shouldHoldMergeForCiRepair({
               workItemId,
               repositoryId: current.repository_id,
-              pauseBeforeStep: current.pause_before_step,
               state: current.state,
             })
           ) {
@@ -3508,8 +3480,7 @@ export const makeWorkItemLifecycleLive = (
               return Boolean(failedRows[0])
             }
 
-            // Implementable: leave Waiting for blockers. A Closed Repository
-            // CI Gate holds ordinary remote work.
+            // Implementable: leave Waiting for blockers.
             return yield* sql
               .withTransaction(
                 Effect.gen(function* () {
@@ -3521,14 +3492,6 @@ export const makeWorkItemLifecycleLive = (
                     return false
                   }
 
-                  const holdForCiRepair =
-                    yield* shouldHoldOrdinaryRemoteWorkForCiRepair({
-                      workItemId: held.id,
-                      repositoryId: current.repository_id,
-                      pauseBeforeStep: current.pause_before_step,
-                      state: current.state,
-                    })
-
                   // Leave Waiting for blockers first so the row is
                   // eligible for Step Run enqueue. RETURNING
                   // gates concurrent abandon/reset that already left the hold.
@@ -3536,13 +3499,12 @@ export const makeWorkItemLifecycleLive = (
                     .unsafe(
                       `UPDATE work_item
                        SET waiting_for_blockers = 0,
-                           waiting_for_ci_repair = ?,
                            updated_at = ?
                        WHERE id = ?
                          AND waiting_for_blockers = 1
                          AND state NOT IN ('complete', 'failed', 'abandoned')
                        RETURNING id, state`,
-                      [holdForCiRepair ? 1 : 0, now, held.id],
+                      [now, held.id],
                     )
                     .pipe(Effect.mapError(toDatabaseError))) as readonly {
                     readonly id: string
@@ -3551,10 +3513,6 @@ export const makeWorkItemLifecycleLive = (
                   const cleared = clearedRows[0]
                   if (!cleared) {
                     return false
-                  }
-
-                  if (holdForCiRepair) {
-                    return true
                   }
 
                   const activeRows = (yield* sql.unsafe(
@@ -3686,13 +3644,19 @@ export const makeWorkItemLifecycleLive = (
           return rows.length > 0
         })
 
-      const shouldHoldOrdinaryRemoteWorkForCiRepair = (input: {
+      /**
+       * A Closed Repository CI Gate holds only the merge of ordinary work.
+       * Every earlier step, including conflict resolution, keeps running.
+       */
+      const shouldHoldMergeForCiRepair = (input: {
         readonly workItemId: string
         readonly repositoryId: string
-        readonly pauseBeforeStep: OperationalLifecycleStep | null
         readonly state: string
       }): Effect.Effect<boolean, WorkItemLifecycleDatabaseError> =>
         Effect.gen(function* () {
+          if (input.state !== "merge_pr") {
+            return false
+          }
           const originRows = (yield* sql
             .unsafe(`SELECT origin FROM work_item WHERE id = ? LIMIT 1`, [
               input.workItemId,
@@ -3706,14 +3670,6 @@ export const makeWorkItemLifecycleLive = (
             if (!workItemOriginPolicy(origin).heldForClosedCiGate) {
               return false
             }
-          }
-          if (
-            isExemptFromClosedCiGateAdmissionHold({
-              pauseBeforeStep: input.pauseBeforeStep,
-              state: input.state,
-            })
-          ) {
-            return false
           }
           if (!(yield* repositoryCiGateIsClosed(input.repositoryId))) {
             return false
@@ -3960,6 +3916,26 @@ export const makeWorkItemLifecycleLive = (
         }
 
         return changed
+      })
+
+      /**
+       * Upgrade path: an earlier version also held ordinary work before Merge
+       * PR. Let that work continue even while its Repository CI Gate is Closed.
+       */
+      const releaseCiHoldsBeforeMerge = Effect.gen(function* () {
+        const repositories = (yield* sql
+          .unsafe(
+            `SELECT DISTINCT repository_id FROM work_item
+             WHERE waiting_for_ci_repair = 1
+               AND state NOT IN ('merge_pr', 'complete', 'failed', 'abandoned')`,
+          )
+          .pipe(Effect.mapError(toDatabaseError))) as readonly {
+          readonly repository_id: string
+        }[]
+        // A held merge in the same Repository is held again if still Closed.
+        for (const { repository_id } of repositories) {
+          yield* releaseWaitingForCiRepair(repository_id)
+        }
       })
 
       const parkedAttentionEligibilityFromRow = (
@@ -5201,10 +5177,9 @@ export const makeWorkItemLifecycleLive = (
           case "merge_pr":
             return Effect.gen(function* () {
               if (
-                yield* shouldHoldOrdinaryRemoteWorkForCiRepair({
+                yield* shouldHoldMergeForCiRepair({
                   workItemId: workItem.id,
                   repositoryId: workItem.repository_id,
-                  pauseBeforeStep: workItem.pause_before_step,
                   state: workItem.state,
                 })
               ) {
@@ -6014,10 +5989,9 @@ export const makeWorkItemLifecycleLive = (
                   const holdMergeForCiRepair =
                     !stayPaused &&
                     nextStep === "merge_pr" &&
-                    (yield* shouldHoldOrdinaryRemoteWorkForCiRepair({
+                    (yield* shouldHoldMergeForCiRepair({
                       workItemId: workItem.id,
                       repositoryId: workItem.repository_id,
-                      pauseBeforeStep: pauseBeforeStep,
                       state: nextStep,
                     }))
 
@@ -6784,6 +6758,7 @@ export const makeWorkItemLifecycleLive = (
           )
           .pipe(Effect.mapError(toDatabaseError))
         yield* resumeWorkerSlotWaiters
+        yield* releaseCiHoldsBeforeMerge
         const maxWaitMs = yield* readProviderRecoveryMaxWaitMs(sql).pipe(
           Effect.mapError(toDatabaseError),
         )
@@ -6998,25 +6973,6 @@ export const makeWorkItemLifecycleLive = (
                 return { _tag: "stale" as const }
               }
 
-              if (
-                yield* shouldHoldOrdinaryRemoteWorkForCiRepair({
-                  workItemId,
-                  repositoryId: workItem.repository_id,
-                  pauseBeforeStep: workItem.pause_before_step,
-                  state: workItem.state,
-                })
-              ) {
-                yield* applyCiRepairMergeHold(workItemId, now)
-                yield* parkClaimedProbeForCiHold({
-                  sql,
-                  queue,
-                  workItemId,
-                  now,
-                  maxWaitMs,
-                })
-                return { _tag: "woke" as const }
-              }
-
               const mayEnqueue = yield* mayEnqueueStep(workItemId, now)
               if (!mayEnqueue) {
                 return { _tag: "woke" as const }
@@ -7203,17 +7159,15 @@ export const makeWorkItemLifecycleLive = (
                 return { _tag: "noop" as const }
               }
               if (
-                // The gate may have Closed while this waited for capacity.
-                (stepRun.step === "merge_pr" ||
-                  admission.request !== undefined) &&
+                // The gate may have Closed since this was enqueued.
+                stepRun.step === "merge_pr" &&
                 stepRun.status === "queued" &&
                 !workItem.paused
               ) {
                 if (
-                  yield* shouldHoldOrdinaryRemoteWorkForCiRepair({
+                  yield* shouldHoldMergeForCiRepair({
                     workItemId: workItem.id,
                     repositoryId: workItem.repository_id,
-                    pauseBeforeStep: workItem.pause_before_step,
                     state: workItem.state,
                   })
                 ) {
@@ -7358,10 +7312,9 @@ export const makeWorkItemLifecycleLive = (
 
               if (
                 afterStart.step === "merge_pr" &&
-                (yield* shouldHoldOrdinaryRemoteWorkForCiRepair({
+                (yield* shouldHoldMergeForCiRepair({
                   workItemId: workItem.id,
                   repositoryId: workItem.repository_id,
-                  pauseBeforeStep: workItem.pause_before_step,
                   state: workItem.state,
                 }))
               ) {
@@ -8651,10 +8604,9 @@ export const makeWorkItemLifecycleLive = (
               }
 
               if (
-                yield* shouldHoldOrdinaryRemoteWorkForCiRepair({
+                yield* shouldHoldMergeForCiRepair({
                   workItemId,
                   repositoryId: workItem.repository_id,
-                  pauseBeforeStep: workItem.pause_before_step,
                   state: pendingStep,
                 })
               ) {
@@ -10561,10 +10513,9 @@ export const makeWorkItemLifecycleLive = (
               const retryRow = yield* loadWorkItemRow(workItemId)
               if (
                 retryRow !== null &&
-                (yield* shouldHoldOrdinaryRemoteWorkForCiRepair({
+                (yield* shouldHoldMergeForCiRepair({
                   workItemId,
                   repositoryId: retryRow.repository_id,
-                  pauseBeforeStep: retryRow.pause_before_step,
                   state: pendingStep,
                 }))
               ) {
@@ -10997,7 +10948,7 @@ export const makeWorkItemLifecycleLive = (
         const mergeResumeInProgress =
           latestSucceeded?.step === "decide_pr_merge" &&
           current.state === "decide_pr_merge" &&
-          (active !== undefined || current.waitingForCiRepair)
+          active !== undefined
         const resumeInProgress =
           openDecision &&
           current.state === decisionTarget &&
@@ -11254,14 +11205,6 @@ export const makeWorkItemLifecycleLive = (
                     if (options.ciRepair && ciRepairIncidentId === null) {
                       return yield* ciRepairNotAvailable({ repositoryId })
                     }
-                    const holdForCiRepair =
-                      ciRepairIncidentId === null &&
-                      !isExemptFromClosedCiGateAdmissionHold({
-                        pauseBeforeStep: options.pauseBeforeStep,
-                        state: step,
-                      }) &&
-                      (yield* repositoryCiGateIsClosed(repositoryId))
-
                     if (explicitProfile !== undefined) {
                       yield* sql.unsafe(
                         `INSERT INTO work_item (
@@ -11278,7 +11221,7 @@ export const makeWorkItemLifecycleLive = (
                   execution_profile_review_model,
                   execution_profile_review_thinking_level,
                   created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, NULL, NULL, NULL, NULL, 1, ?, ?, ?, ?, ?, ?, ?)`,
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?, ?, NULL, NULL, NULL, NULL, 1, ?, ?, ?, ?, ?, ?, ?)`,
                         [
                           workItemId,
                           repositoryId,
@@ -11291,7 +11234,6 @@ export const makeWorkItemLifecycleLive = (
                           matchedIssue.title,
                           step,
                           now,
-                          holdForCiRepair ? 1 : 0,
                           mergeMode,
                           options.autoMergeOverride === undefined
                             ? null
@@ -11325,7 +11267,7 @@ export const makeWorkItemLifecycleLive = (
                   waiting_for_blockers, waiting_for_ci_repair, merge_mode,
                   pause_before_step, worktree_path, session_id, failure_code,
                   failure_message, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?)`,
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?, NULL, NULL, NULL, NULL, ?, ?)`,
                         [
                           workItemId,
                           repositoryId,
@@ -11339,7 +11281,6 @@ export const makeWorkItemLifecycleLive = (
                           matchedIssue.title,
                           step,
                           now,
-                          holdForCiRepair ? 1 : 0,
                           mergeMode,
                           options.pauseBeforeStep,
                           now,
@@ -11358,9 +11299,7 @@ export const makeWorkItemLifecycleLive = (
                       })
                     }
 
-                    if (!holdForCiRepair) {
-                      yield* enqueueStepRunForWorkItem(workItemId, step, now)
-                    }
+                    yield* enqueueStepRunForWorkItem(workItemId, step, now)
 
                     return workItemId
                   }),
@@ -12059,7 +11998,6 @@ export const makeWorkItemLifecycleLive = (
           return yield* sql
             .withTransaction(
               Effect.gen(function* () {
-                const gateClosed = yield* repositoryCiGateIsClosed(repositoryId)
                 const workItemIds: WorkItemId[] = []
 
                 for (const child of openChildren) {
@@ -12128,8 +12066,6 @@ export const makeWorkItemLifecycleLive = (
 
                   const workItemId = makeWorkItemId()
                   const blocked = child.blockedBy.length > 0
-                  const holdForCiRepair = !blocked && gateClosed
-                  const enqueue = !blocked && !holdForCiRepair
                   const executionProfile = create.executionProfile
                   yield* sql.unsafe(
                     `INSERT INTO work_item (
@@ -12146,7 +12082,7 @@ export const makeWorkItemLifecycleLive = (
                       execution_profile_review_model,
                       execution_profile_review_thinking_level,
                       created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`,
                     [
                       workItemId,
                       repositoryId,
@@ -12160,7 +12096,6 @@ export const makeWorkItemLifecycleLive = (
                       step,
                       now,
                       blocked ? 1 : 0,
-                      holdForCiRepair ? 1 : 0,
                       pin.mergeMode,
                       sqlMergeOverride(pin.autoMergeOverride),
                       executionProfile === undefined ? 0 : 1,
@@ -12181,7 +12116,7 @@ export const makeWorkItemLifecycleLive = (
                       now,
                     ],
                   )
-                  if (enqueue) {
+                  if (!blocked) {
                     yield* enqueueStepRunForWorkItem(workItemId, step, now)
                   }
 

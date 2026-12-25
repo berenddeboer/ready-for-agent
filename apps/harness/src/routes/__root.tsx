@@ -1901,6 +1901,10 @@ function SettingsChrome() {
                       installs can proceed while all local slots are busy.
                     </span>
                   </label>
+                  <p className={ui.dialogFieldHint}>
+                    CI repairs start even when a limit is reached, and count
+                    towards it.
+                  </p>
                 </section>
 
                 <RemoteExecutionSettings

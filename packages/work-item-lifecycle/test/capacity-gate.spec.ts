@@ -1422,7 +1422,7 @@ describe("shared model and local machine capacity", () => {
       }),
     ))
 
-  it("grants CI Repair, then pull request, review and build work, regardless of arrival", () =>
+  it("grants CI Repair at once, then pull request, review and build work, regardless of arrival", () =>
     runTest(
       Effect.gen(function* () {
         const { open, started } = yield* makeWorkload(6, 1)
@@ -1450,6 +1450,61 @@ describe("shared model and local machine capacity", () => {
           yield* work.get(name)!.finish
         }
         expect(started).toEqual(expected)
+      }),
+    ))
+
+  for (const [resource, demand, model, local] of [
+    ["model", AGENT_DECISION, 4, 9],
+    ["local", LOCAL_WORK, 9, 4],
+  ] as const) {
+    it(`starts CI Repairs above the ${resource} limit and drains the excess before ordinary work`, () =>
+      runTest(
+        Effect.gen(function* () {
+          const { open, started } = yield* makeWorkload(model, local)
+          const ordinary = (name: string) =>
+            open(name, demand, stepRunIn("repo-a"))
+          const repair = (repositoryId: string) =>
+            open(
+              repositoryId,
+              demand,
+              stepRunIn(repositoryId, { ciRepair: true }),
+            )
+          const first = yield* ordinary("1")
+          const second = yield* ordinary("2")
+          const third = yield* ordinary("3")
+          yield* ordinary("4")
+          yield* ordinary("5")
+          yield* ordinary("6")
+          const repairs = [yield* repair("repo-b"), yield* repair("repo-c")]
+          const six = ["1", "2", "3", "4", "repo-b", "repo-c"]
+          expect(started).toEqual(six)
+
+          yield* first.finish
+          yield* second.finish
+          expect(started).toEqual(six)
+          yield* third.finish
+          expect(started).toEqual([...six, "5"])
+          yield* repairs[0]!.finish
+          expect(started).toEqual([...six, "5", "6"])
+        }),
+      ))
+  }
+
+  it("starts no ordinary work while CI Repairs alone fill the limit", () =>
+    runTest(
+      Effect.gen(function* () {
+        const { open, started } = yield* makeWorkload(1, 1)
+        const repairs = []
+        for (const name of ["repo-a", "repo-b"]) {
+          repairs.push(
+            yield* open(name, AGENT_WORK, stepRunIn(name, { ciRepair: true })),
+          )
+        }
+        yield* open("ordinary", AGENT_WORK, stepRunIn("repo-c"))
+        yield* repairs[0]!.finish
+        expect(started).toEqual(["repo-a", "repo-b"])
+        yield* repairs[1]!.finish
+        expect(started).toEqual(["repo-a", "repo-b", "ordinary"])
       }),
     ))
 

@@ -619,7 +619,7 @@ describe("Implement Remotely eligibility", () => {
       _tag: "BuildModelNotConfiguredError",
     }))
 
-  it("waits for a Closed CI Gate before launching a MicroVM", () =>
+  it("launches a MicroVM while the CI Gate is Closed", () =>
     scenario((script, { repository, storeIssue }) =>
       Effect.gen(function* () {
         const lifecycle = yield* WorkItemLifecycle
@@ -633,12 +633,11 @@ describe("Implement Remotely eligibility", () => {
           [repository.id, now, now],
         )
         const { nativeId } = yield* storeIssue(1)
-        const held = yield* lifecycle.implementRemotely(repository.id, nativeId)
-        expect(held).toMatchObject({ waitingForCiRepair: true, stepRuns: [] })
-
-        yield* sql.unsafe("DELETE FROM ci_gate_definition_observation")
-        yield* lifecycle.releaseWaitingForCiRepair(repository.id)
-        expect((yield* runNext(held.id)).state).toBe("install_dependencies")
+        const created = yield* lifecycle.implementRemotely(
+          repository.id,
+          nativeId,
+        )
+        expect((yield* runNext(created.id)).state).toBe("install_dependencies")
         expect(script.launches).toHaveLength(1)
       }),
     ))

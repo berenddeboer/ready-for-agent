@@ -64,7 +64,7 @@ export interface WorkItemOriginPolicy {
   readonly skipsIssueRevalidation: boolean
   /** Parked attention can complete because the Issue left the store. */
   readonly completesWhenIssueNoLongerRelevant: boolean
-  /** Ordinary remote work waits while the Repository CI Gate is closed. */
+  /** The merge waits while the Repository CI Gate is Closed. */
   readonly heldForClosedCiGate: boolean
   /** Close Issue is a valid step. */
   readonly closesIssue: boolean

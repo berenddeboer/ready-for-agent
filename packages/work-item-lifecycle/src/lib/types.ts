@@ -166,10 +166,9 @@ interface WorkItemRecordBase {
    */
   readonly waitingForBlockers: boolean
   /**
-   * When true, the Work Item is Waiting for CI Repair. Ordinary remote work
-   * waits before its next Step Run, and merge-approved work stays at Merge PR,
-   * until the Repository CI Gate is no longer Closed. Not a
-   * Lifecycle Step.
+   * When true, the Work Item is Waiting for CI Repair. Ordinary
+   * merge-approved work stays at Merge PR until the Repository CI Gate is no
+   * longer Closed. Earlier steps are never held. Not a Lifecycle Step.
    */
   readonly waitingForCiRepair: boolean
   /**

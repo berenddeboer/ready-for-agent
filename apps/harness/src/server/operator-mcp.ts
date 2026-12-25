@@ -416,7 +416,7 @@ export async function handleOperatorMcp(
     "status",
     {
       description:
-        "Poll Work Items and default-branch Repository CI gates. Only CLOSED blocks ordinary remote work. Issue lookup requires a Repository.",
+        "Poll Work Items and default-branch Repository CI gates. Only CLOSED holds ordinary merges. Issue lookup requires a Repository.",
       outputSchema: operatorResults.status,
       annotations: read,
       inputSchema: z.strictObject({
@@ -486,7 +486,7 @@ export async function handleOperatorMcp(
     "authorize-ci-gate-bypass",
     {
       description:
-        "Authorize one existing unfinished ordinary Work Item to cross its Closed Repository CI Gate for the active CI Failure Incident. Paused Work Items stay paused; PR checks and Merge Policy still apply. Use status to find the Work Item ID.",
+        "Authorize one existing unfinished ordinary Work Item to merge across its Closed Repository CI Gate for the active CI Failure Incident. Paused Work Items stay paused; PR checks and Merge Policy still apply. Use status to find the Work Item ID.",
       outputSchema: operatorResults.authorizeCiGateBypass,
       annotations: { ...write, destructiveHint: false },
       inputSchema: z.strictObject({ workItemId }),

@@ -266,12 +266,18 @@ const makeScheduler = () => {
     return false
   }
 
-  const missingResource = ({ demand }: Entry): LimitingResource | undefined =>
-    demand.model > 0 && used.model >= limits.model
-      ? "model"
-      : demand.local > 0 && used.local >= limits.local
-        ? "local"
-        : undefined
+  /** CI Repair never waits, but `count` still charges it to the limits. */
+  const missingResource = ({
+    ciRepair,
+    demand,
+  }: Entry): LimitingResource | undefined =>
+    ciRepair
+      ? undefined
+      : demand.model > 0 && used.model >= limits.model
+        ? "model"
+        : demand.local > 0 && used.local >= limits.local
+          ? "local"
+          : undefined
 
   const count = (entry: Entry, change: 1 | -1) => {
     used.model += change * entry.demand.model

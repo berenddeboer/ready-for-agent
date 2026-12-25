@@ -1,9 +1,6 @@
-import { mkdtemp, rm } from "node:fs/promises"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
 import { Deferred, Effect, Fiber, Layer, Option } from "effect"
 import { SqlClient } from "effect/sql"
-import { DatabaseTest, makeFileDatabaseTest } from "@ready-for-agent/db/test"
+import { DatabaseTest } from "@ready-for-agent/db/test"
 import { DbService, DbServiceLive } from "@ready-for-agent/db-service"
 import { QueueService } from "@ready-for-agent/queue-service"
 import { SqliteQueueServiceLive } from "@ready-for-agent/sqlite-queue-service"
@@ -97,10 +94,7 @@ const implementWithProfile = {
   reviewThinkingLevel: null,
 } as const
 
-const makeTestLayer = (
-  steps: LifecycleStepsShape = successfulSteps,
-  filename?: string,
-) =>
+const makeTestLayer = (steps: LifecycleStepsShape = successfulSteps) =>
   WorkItemLifecycleLive.pipe(
     Layer.provideMerge(
       stubActiveAgentBackendLayer({
@@ -120,9 +114,7 @@ const makeTestLayer = (
     Layer.provideMerge(Layer.succeed(LifecycleSteps, LifecycleSteps.of(steps))),
     Layer.provideMerge(DbServiceLive),
     Layer.provideMerge(SqliteQueueServiceLive),
-    Layer.provideMerge(
-      filename === undefined ? DatabaseTest : makeFileDatabaseTest(filename),
-    ),
+    Layer.provideMerge(DatabaseTest),
   )
 
 type TestRequirements = Layer.Layer.Success<ReturnType<typeof makeTestLayer>>
@@ -179,15 +171,6 @@ const closeCiGate = (repositoryId: string) =>
     )
   })
 
-const openCiGate = (repositoryId: string) =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient
-    yield* sql.unsafe(
-      `DELETE FROM ci_gate_definition_observation WHERE repository_id = ?`,
-      [repositoryId],
-    )
-  })
-
 const makeQueuedJobsAvailable = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
   yield* sql.unsafe(`UPDATE job_queue SET available_at = 0`)
@@ -207,22 +190,27 @@ const claimAndRunPending = Effect.gen(function* () {
   )
 })
 
-const expectPreAdmissionHold = (workItem: {
+const expectAdmitted = (workItem: {
   readonly state: string
   readonly waitingForCiRepair: boolean
   readonly waitingForBlockers: boolean
   readonly paused: boolean
-  readonly stepRuns: readonly unknown[]
+  readonly stepRuns: readonly {
+    readonly step: string
+    readonly status: string
+  }[]
 }) => {
   expect(workItem.state).toBe("create_worktree")
-  expect(workItem.waitingForCiRepair).toBe(true)
+  expect(workItem.waitingForCiRepair).toBe(false)
   expect(workItem.waitingForBlockers).toBe(false)
   expect(workItem.paused).toBe(false)
-  expect(workItem.stepRuns).toHaveLength(0)
+  expect(workItem.stepRuns).toMatchObject([
+    { step: "create_worktree", status: "queued" },
+  ])
 }
 
-describe("Waiting for CI Repair pre-admission hold", () => {
-  it("holds Implement Now without a Step Run", () =>
+describe("admission while the Repository CI Gate is Closed", () => {
+  it("starts Implement Now", () =>
     runWithSteps(
       successfulSteps,
       Effect.gen(function* () {
@@ -235,13 +223,13 @@ describe("Waiting for CI Repair pre-admission hold", () => {
           repository.id,
           issue.nativeId,
         )
-        expectPreAdmissionHold(created)
+        expectAdmitted(created)
         expect(created.executionProfile).toBeNull()
         expect(created.mergeMode).toBe("ordinary")
         expect(created.autoMergeOverride).toBeNull()
         expect(created.pauseBeforeStep).toBeNull()
         expect(
-          Option.isNone(yield* queue.rawClaim(WORK_ITEM_LIFECYCLE_QUEUE)),
+          Option.isSome(yield* queue.rawClaim(WORK_ITEM_LIFECYCLE_QUEUE)),
         ).toBe(true)
       }),
     ))
@@ -271,7 +259,7 @@ describe("Waiting for CI Repair pre-admission hold", () => {
       }),
     ))
 
-  it("holds Implement With and keeps the execution profile and Merge Policy pin", () =>
+  it("starts Implement With and keeps the execution profile and Merge Policy pin", () =>
     runWithSteps(
       successfulSteps,
       Effect.gen(function* () {
@@ -290,7 +278,7 @@ describe("Waiting for CI Repair pre-admission hold", () => {
         if (workItem === undefined) {
           return yield* Effect.die("expected Implement With Work Item")
         }
-        expectPreAdmissionHold(workItem)
+        expectAdmitted(workItem)
         expect(workItem.executionProfile).toEqual({
           agentBackend: "opencode",
           build: { model: "build-model", thinkingLevel: "high" },
@@ -301,7 +289,7 @@ describe("Waiting for CI Repair pre-admission hold", () => {
       }),
     ))
 
-  it("holds parent Implement All children without authorizing CI Repair", () =>
+  it("starts parent Implement All children without authorizing CI Repair", () =>
     runWithSteps(
       successfulSteps,
       Effect.gen(function* () {
@@ -363,7 +351,7 @@ describe("Waiting for CI Repair pre-admission hold", () => {
         if (actionable === undefined || blocked === undefined) {
           return yield* Effect.die("expected both children")
         }
-        expectPreAdmissionHold(actionable)
+        expectAdmitted(actionable)
         expect(actionable.mergeMode).toBe("always")
         expect(actionable.executionProfile).toBeNull()
         expect(blocked.waitingForBlockers).toBe(true)
@@ -419,11 +407,11 @@ describe("Waiting for CI Repair pre-admission hold", () => {
 
         const afterBlockers = yield* lifecycle.getWorkItem(held.id)
         expect(afterBlockers.waitingForBlockers).toBe(false)
-        expectPreAdmissionHold(afterBlockers)
+        expectAdmitted(afterBlockers)
       }),
     ))
 
-  it("holds Retry of ordinary remote work without creating a Step Run", () => {
+  it("retries ordinary work", () => {
     let createCalls = 0
     const steps: LifecycleStepsShape = {
       ...successfulSteps,
@@ -442,7 +430,6 @@ describe("Waiting for CI Repair pre-admission hold", () => {
       steps,
       Effect.gen(function* () {
         const lifecycle = yield* WorkItemLifecycle
-        const queue = yield* QueueService
         const { repository, issue } = yield* seedActionableIssue
         const created = yield* lifecycle.implementNow(
           repository.id,
@@ -456,20 +443,18 @@ describe("Waiting for CI Repair pre-admission hold", () => {
 
         yield* closeCiGate(repository.id)
         const retried = yield* lifecycle.retry(created.id)
-        expect(retried.waitingForCiRepair).toBe(true)
-        expect(retried.state).toBe("create_worktree")
-        expect(retried.stepRuns.some((run) => run.status === "queued")).toBe(
-          false,
-        )
-        expect(
-          Option.isNone(yield* queue.rawClaim(WORK_ITEM_LIFECYCLE_QUEUE)),
-        ).toBe(true)
-        expect(createCalls).toBe(1)
+        expect(retried.waitingForCiRepair).toBe(false)
+        const result = yield* claimAndRunPending
+        expect(result).toMatchObject({
+          _tag: "processed",
+          workItem: { state: "install_dependencies" },
+        })
+        expect(createCalls).toBe(2)
       }),
     )
   })
 
-  it("holds Start of ordinary remote work after Pause", () => {
+  it("starts ordinary work again after Pause", () => {
     const started = Effect.runSync(Deferred.make<void>())
     const steps: LifecycleStepsShape = {
       ...successfulSteps,
@@ -485,7 +470,6 @@ describe("Waiting for CI Repair pre-admission hold", () => {
       steps,
       Effect.gen(function* () {
         const lifecycle = yield* WorkItemLifecycle
-        const queue = yield* QueueService
         const { repository, issue } = yield* seedActionableIssue
         const created = yield* lifecycle.implementNow(
           repository.id,
@@ -501,23 +485,19 @@ describe("Waiting for CI Repair pre-admission hold", () => {
         yield* closeCiGate(repository.id)
         const resumed = yield* lifecycle.start(created.id)
         expect(resumed.paused).toBe(false)
-        expect(resumed.waitingForCiRepair).toBe(true)
+        expect(resumed.waitingForCiRepair).toBe(false)
         expect(resumed.stepRuns.some((run) => run.status === "queued")).toBe(
-          false,
+          true,
         )
-        expect(
-          Option.isNone(yield* queue.rawClaim(WORK_ITEM_LIFECYCLE_QUEUE)),
-        ).toBe(true)
       }),
     )
   })
 
-  it("lets Implement Locally finish and pause, then holds remote continuation", () =>
+  it("lets Implement Locally finish and pause, then continue remotely", () =>
     runWithSteps(
       successfulSteps,
       Effect.gen(function* () {
         const lifecycle = yield* WorkItemLifecycle
-        const queue = yield* QueueService
         const { repository, issue } = yield* seedActionableIssue
         yield* closeCiGate(repository.id)
 
@@ -551,41 +531,12 @@ describe("Waiting for CI Repair pre-admission hold", () => {
         const started = yield* lifecycle.start(created.id)
         expect(started.state).toBe("commit")
         expect(started.paused).toBe(false)
-        expect(started.waitingForCiRepair).toBe(true)
+        expect(started.waitingForCiRepair).toBe(false)
         expect(
           started.stepRuns.some(
             (run) => run.step === "commit" && run.status === "queued",
           ),
-        ).toBe(false)
-        expect(
-          Option.isNone(yield* queue.rawClaim(WORK_ITEM_LIFECYCLE_QUEUE)),
         ).toBe(true)
-      }),
-    ))
-
-  it("does not start a paused held Work Item when the gate reopens", () =>
-    runWithSteps(
-      successfulSteps,
-      Effect.gen(function* () {
-        const lifecycle = yield* WorkItemLifecycle
-        const { repository, issue } = yield* seedActionableIssue
-        yield* closeCiGate(repository.id)
-        const created = yield* lifecycle.implementNow(
-          repository.id,
-          issue.nativeId,
-        )
-        const paused = yield* lifecycle.pause(created.id)
-        expect(paused.paused).toBe(true)
-        expect(paused.waitingForCiRepair).toBe(true)
-
-        yield* openCiGate(repository.id)
-        expect(yield* lifecycle.releaseWaitingForCiRepair(repository.id)).toBe(
-          1,
-        )
-        const afterWake = yield* lifecycle.getWorkItem(created.id)
-        expect(afterWake.paused).toBe(true)
-        expect(afterWake.waitingForCiRepair).toBe(false)
-        expect(afterWake.stepRuns).toHaveLength(0)
       }),
     ))
 
@@ -617,65 +568,68 @@ describe("Waiting for CI Repair pre-admission hold", () => {
       }),
     ))
 
-  it("preserves held intent, profile, and Merge Policy across restart", () =>
-    Effect.gen(function* () {
-      const dir = yield* Effect.promise(() =>
-        mkdtemp(join(tmpdir(), "ci-gate-admission-hold-")),
-      )
-      const filename = join(dir, "harness.sqlite")
-      try {
-        const first = yield* Effect.scoped(
-          Effect.gen(function* () {
-            const lifecycle = yield* WorkItemLifecycle
-            const { repository, issue } = yield* seedActionableIssue
-            yield* closeCiGate(repository.id)
-            const created = yield* lifecycle.implementWith(
-              repository.id,
-              issue.nativeId,
-              implementWithProfile,
-              { mergePolicy: "classify" },
-            )
-            const workItem = created[0]
-            if (workItem === undefined) {
-              return yield* Effect.die("expected held Implement With")
-            }
-            expectPreAdmissionHold(workItem)
-            return {
-              workItemId: workItem.id,
+  it("releases work an earlier version held before Merge PR, at startup", () =>
+    runWithSteps(
+      successfulSteps,
+      Effect.gen(function* () {
+        const lifecycle = yield* WorkItemLifecycle
+        const db = yield* DbService
+        const sql = yield* SqlClient.SqlClient
+        const { repository, issue } = yield* seedActionableIssue
+        const implement = (issueNumber: number) =>
+          db
+            .storeIssue({
               repositoryId: repository.id,
-            }
-          }).pipe(Effect.provide(makeTestLayer(successfulSteps, filename))),
-        )
-
-        const second = yield* Effect.scoped(
-          Effect.gen(function* () {
-            const lifecycle = yield* WorkItemLifecycle
-            const reloaded = yield* lifecycle.getWorkItem(first.workItemId)
-            expectPreAdmissionHold(reloaded)
-            expect(reloaded.executionProfile).toEqual({
-              agentBackend: "opencode",
-              build: { model: "build-model", thinkingLevel: "high" },
-              review: { kind: "same_as_build" },
+              issueNumber,
+              ...sampleIssueFields,
             })
-            expect(reloaded.mergeMode).toBe("ordinary")
-            expect(reloaded.autoMergeOverride).toBe(true)
-
-            yield* openCiGate(first.repositoryId)
-            expect(
-              yield* lifecycle.releaseWaitingForCiRepair(first.repositoryId),
-            ).toBe(1)
-            const woken = yield* lifecycle.getWorkItem(first.workItemId)
-            expect(woken.waitingForCiRepair).toBe(false)
-            expect(woken.executionProfile).toEqual(reloaded.executionProfile)
-            expect(woken.autoMergeOverride).toBe(true)
-            return woken.state
-          }).pipe(Effect.provide(makeTestLayer(successfulSteps, filename))),
+            .pipe(
+              Effect.flatMap(({ nativeId }) =>
+                lifecycle.implementNow(repository.id, nativeId),
+              ),
+            )
+        yield* closeCiGate(repository.id)
+        const [profiled] = yield* lifecycle.implementWith(
+          repository.id,
+          issue.nativeId,
+          implementWithProfile,
+          { mergePolicy: "classify" },
         )
-        expect(second).toBe("create_worktree")
-      } finally {
-        yield* Effect.promise(() => rm(dir, { recursive: true, force: true }))
-      }
-    }).pipe(Effect.runPromise))
+        if (profiled === undefined) {
+          return yield* Effect.die("expected Implement With Work Item")
+        }
+        const paused = yield* implement(43)
+        const merging = yield* implement(44)
+        yield* sql.unsafe("DELETE FROM step_run")
+        yield* sql.unsafe("DELETE FROM job_queue")
+        yield* sql.unsafe("UPDATE work_item SET waiting_for_ci_repair = 1")
+        yield* sql.unsafe("UPDATE work_item SET paused = 1 WHERE id = ?", [
+          paused.id,
+        ])
+        yield* sql.unsafe(
+          "UPDATE work_item SET state = 'merge_pr' WHERE id = ?",
+          [merging.id],
+        )
+
+        yield* lifecycle.interruptRunningStepRunsFromPriorWorker
+        yield* lifecycle.interruptRunningStepRunsFromPriorWorker
+
+        const released = yield* lifecycle.getWorkItem(profiled.id)
+        expectAdmitted(released)
+        expect(released.executionProfile).toEqual(profiled.executionProfile)
+        expect(released.autoMergeOverride).toBe(true)
+        expect(yield* lifecycle.getWorkItem(paused.id)).toMatchObject({
+          paused: true,
+          waitingForCiRepair: false,
+          stepRuns: [],
+        })
+        expect(yield* lifecycle.getWorkItem(merging.id)).toMatchObject({
+          state: "merge_pr",
+          waitingForCiRepair: true,
+          stepRuns: [],
+        })
+      }),
+    ))
 
   it("does not hold ordinary Implement Now when the cached gate is Open", () =>
     runWithSteps(
