@@ -99,7 +99,8 @@ async function scenario(mode: string) {
     if (mode !== "missing-task")
       await writeFile(
         join(source, "mise.toml"),
-        '[tasks.bootstrap]\nrun = "sh bootstrap.sh"\n',
+        // Only `mise bootstrap` runs this hook, as it does system packages.
+        '[bootstrap.hooks]\npost-packages = "touch packages-ready"\n[tasks.bootstrap]\nrun = "sh bootstrap.sh"\n',
       )
     await Bun.write(
       join(source, "install-git-hooks.sh"),
@@ -119,6 +120,7 @@ esac
       join(source, "bootstrap.sh"),
       `#!/bin/sh
 set -eu
+rm packages-ready
 test "$MISE_YES/$GIT_TERMINAL_PROMPT" = 1/0
 test -z "\${AWS_SECRET_ACCESS_KEY:-}\${OPENAI_API_KEY:-}\${GITHUB_TOKEN:-}"
 bash install-git-hooks.sh
@@ -151,7 +153,12 @@ ${mode === "failed-bootstrap" ? `cat "$HOME/../.github-token" >&2; exit 27` : "t
       join(host, "aws"),
       `#!/bin/sh
 printf '%s\\n' "$*" >> '${join(host, "calls")}'
+case "$*" in
+  # AWS looks images up by ARN and refuses their names.
+  *"--image-identifier "[!a]*) echo '{"Code":"ValidationException"}' >&2; exit 254 ;;
+esac
 case "$2" in
+  get-caller-identity) echo '{"Account":"123456789012"}' ;;
   get-microvm-image) ${mode === "missing-image" ? "echo '{}' ;; #" : ""} echo '{"imageArn":"${arn}","latestActiveImageVersion":"1.0"}' ;;
   get-microvm-image-version) echo '{"cpuConfigurations":[{"architecture":"ARM_64"}],"resources":[{"minimumMemoryInMiB":4096}]}' ;;
   run-microvm)
@@ -411,7 +418,7 @@ process.stdout.write(String(response.status))
     })
     const failure = new Map([
       ["missing-task", "declaring a bootstrap task"],
-      ["failed-bootstrap", "mise run bootstrap failed"],
+      ["failed-bootstrap", "mise bootstrap failed"],
       ["github-auth", "GitHub rejected the repository token"],
       ["aws-auth", "AWS rejected MicroVM ingress authentication"],
       ["connection", "Machine connection failed"],

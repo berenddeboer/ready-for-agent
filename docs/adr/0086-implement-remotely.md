@@ -60,9 +60,10 @@ stay on the Harness host.
 ## Repository requirements
 
 The repository must declare its tools and a bootstrap task in a root
-`mise.toml`. From a fresh clone, `mise install` and `mise run bootstrap`
-must prepare the checkout for implementation and verification without
-operator input. A failed bootstrap stops remote implementation; the
+`mise.toml`, and any system packages the worker image lacks under
+`[bootstrap.packages]`. From a fresh clone, `mise bootstrap` must prepare
+the checkout for implementation and verification without operator input.
+Keep the image generic: repository needs belong in `mise.toml`. A failed bootstrap stops remote implementation; the
 Harness must never switch the work to the laptop automatically.
 
 ## Operations

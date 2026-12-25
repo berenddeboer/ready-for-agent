@@ -6,7 +6,7 @@ const repo = join(home, "repo")
 const credentials = dirname(home)
 const env = {
   HOME: home,
-  // Agent commands and hooks need the tools `mise install` adds.
+  // Agent commands and hooks need the tools `mise bootstrap` adds.
   PATH: `${home}/.local/share/mise/shims:${process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin"}`,
   MISE_YES: "1",
   GIT_TERMINAL_PROMPT: "0",
@@ -124,13 +124,10 @@ printf 'username=x-access-token\\npassword=%s\\n' "$(cat '${join(credentials, ".
   } catch {
     return "mise-config"
   }
-  for (const [step, args] of [
-    ["mise-install", ["mise", "install"]],
-    ["mise-bootstrap", ["mise", "run", "bootstrap"]],
-  ] as const) {
-    if ((await run([...args], repo)).code !== 0) return step
-  }
-  return "ready"
+  // Installs the declared system packages, then the tools (which may need those
+  // packages), then runs the bootstrap task.
+  const bootstrap = await run(["mise", "bootstrap"], repo)
+  return bootstrap.code === 0 ? "ready" : "mise-bootstrap"
 }
 
 mkdirSync(home, { recursive: true, mode: 0o700 })

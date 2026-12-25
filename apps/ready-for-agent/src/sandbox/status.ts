@@ -31,7 +31,13 @@ export function imageStatus(
     nextAction,
   })
   const read = (action: string, ...args: string[]) =>
-    aws("lambda-microvms", action, "--image-identifier", target.image, ...args)
+    aws(
+      "lambda-microvms",
+      action,
+      "--image-identifier",
+      imageArn(target),
+      ...args,
+    )
   try {
     const image = read("get-microvm-image")
     if (image.missing || image.state === "DELETED")
