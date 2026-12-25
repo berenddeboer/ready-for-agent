@@ -64,6 +64,7 @@ import { JobsViewSwitcher } from "../jobs-view-switcher.js"
 import { MastheadScrollwork } from "../masthead-scrollwork.js"
 import { ProviderRecoverySettingsFields } from "../provider-recovery-settings.js"
 import { RemoteExecutionSettings } from "../remote-execution-settings.js"
+import { RemoteUsageProvider } from "../remote-usage-dialog.js"
 import { repositoriesQuery } from "../repositories-query.js"
 import {
   RepositoryLiveUpdates,
@@ -282,7 +283,9 @@ function RootComponent() {
   // width on page body only.
   return (
     <div className="min-h-screen w-full">
-      <SettingsChrome />
+      <RemoteUsageProvider>
+        <SettingsChrome />
+      </RemoteUsageProvider>
       {/* Route-driven Session Telemetry overlay (issues #841 / #843); one root
           instance so Pipeline/Repos/Completed open, Back/Forward, and direct
           loads share ownership. */}

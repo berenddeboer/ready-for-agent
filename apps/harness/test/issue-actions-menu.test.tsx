@@ -1014,7 +1014,7 @@ describe("IssueActionsMenu interaction", () => {
           node.querySelector("[aria-label='Implement issue #1']"),
         ).toBeNull()
         expect(
-          [...node.querySelectorAll("span")].filter(
+          [...node.querySelectorAll("button")].filter(
             ({ textContent }) => textContent === "Remote",
           ),
         ).toHaveLength(1)

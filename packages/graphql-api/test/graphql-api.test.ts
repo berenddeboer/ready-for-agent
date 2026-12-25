@@ -448,6 +448,7 @@ const makeRuntime = (
     implementLocally: unused,
     implementRemotely: unused,
     remoteExecutionProblem: unused,
+    remoteUsage: unused,
     implementAllWithAutoMerge: unused,
     queue: unused,
     recoverOrphanedStepRuns: Effect.succeed(0),

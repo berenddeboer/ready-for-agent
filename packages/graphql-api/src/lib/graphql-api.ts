@@ -965,6 +965,18 @@ export const createGraphqlApi = <R>(
               }).pipe(Effect.withSpan("graphql-api.remoteExecutionProblem")),
               context,
             ),
+          remoteUsage: async (
+            _parent: unknown,
+            args: { readonly workItemId: string },
+            context: GraphqlRequestContext,
+          ) =>
+            runGraphql(
+              Effect.gen(function* () {
+                const lifecycle = yield* WorkItemLifecycle
+                return yield* lifecycle.remoteUsage(args.workItemId)
+              }).pipe(Effect.withSpan("graphql-api.remoteUsage")),
+              context,
+            ),
           remoteExecutionOptions: async () => ({
             profiles: await awsProfiles(),
             regions: RemoteExecution.fields.region.literals,

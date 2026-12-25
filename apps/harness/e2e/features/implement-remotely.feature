@@ -8,6 +8,7 @@ Feature: Implement remotely from the issue menu
     When I open the Repos page
     Then only the OpenCode Repository offers Implement remotely, disabled for its missing bootstrap task
     And its earlier remote Work Item has a Remote badge on Repos and Pipeline
+    And the badge shows the MicroVM details and estimated AWS cost
 
   Scenario: A refused remote start shows why and creates no Work Item
     Given Repositories with OpenCode, with Grok Build and with a Linear tracker

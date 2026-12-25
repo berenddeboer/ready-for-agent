@@ -50,6 +50,7 @@ export {
   RemoteCheckout,
   type RemoteCheckoutShape,
 } from "./lib/remote-checkout.js"
+export { microvmRates } from "./lib/remote-usage.js"
 export * from "./lib/remove-worktree.js"
 export * from "./lib/remove-worktree-errors.js"
 export * from "./lib/repair-fallback.js"
