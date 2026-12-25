@@ -90,14 +90,25 @@ export type OpenNonDraftPullRequestCountResult =
   | OpenNonDraftPullRequestCountTlsTrust
   | OpenNonDraftPullRequestCountFailed
 
+/**
+ * The count runs in its own process without an Effect runtime, so it uses the
+ * machine clock by default. In-process callers can replace all three together.
+ */
+export type OpenNonDraftPullRequestCountTiming = {
+  /** Epoch milliseconds, on the same scale as the refresh deadline. */
+  readonly now?: () => number
+  readonly sleepMs?: (ms: number) => Promise<void>
+  /** Calls `abort` after `ms` unless the returned function cancels it. */
+  readonly scheduleAbort?: (abort: () => void, ms: number) => () => void
+}
+
 export type OpenNonDraftPullRequestCountInput = {
   readonly token: string
   readonly owner: string
   readonly name: string
   readonly refreshDeadlineMs?: number | undefined
   readonly fetchImpl?: OpenNonDraftPullRequestCountFetch
-  readonly sleepMs?: (ms: number) => Promise<void>
-}
+} & OpenNonDraftPullRequestCountTiming
 
 type GraphQlPage = {
   readonly data?: {
@@ -151,6 +162,11 @@ const defaultSleep = (ms: number): Promise<void> =>
     setTimeout(resolve, ms)
   })
 
+const defaultScheduleAbort = (abort: () => void, ms: number): (() => void) => {
+  const timer = setTimeout(abort, ms)
+  return () => clearTimeout(timer)
+}
+
 const projectLabel = (owner: string, name: string): string =>
   name === "" ? owner : `${owner}/${name}`
 
@@ -181,6 +197,7 @@ const fetchGraphQlPage = async (
     readonly name: string
     readonly after: string | null
     readonly fetchImpl: OpenNonDraftPullRequestCountFetch
+    readonly now: () => number
     readonly observeSuccessfulThrottle: (throttle: GitHubHelperThrottle) => void
   },
   signal: AbortSignal,
@@ -210,6 +227,7 @@ const fetchGraphQlPage = async (
       statusCode: response.status,
       headers: response.headers,
       message,
+      now: input.now(),
     })
     if (throttle !== undefined) throw new CountThrottledError(throttle)
     throw new CountHttpError(response.status, response.headers, message)
@@ -231,12 +249,14 @@ const fetchGraphQlPage = async (
       statusCode: response.status,
       headers: response.headers,
       message,
+      now: input.now(),
     })
     if (throttle !== undefined) throw new CountThrottledError(throttle)
     throw new Error(message)
   }
   const throttle = githubThrottleFromSuccessfulResponse({
     headers: response.headers,
+    now: input.now(),
   })
   if (throttle !== undefined) input.observeSuccessfulThrottle(throttle)
   return page
@@ -245,7 +265,7 @@ const fetchGraphQlPage = async (
 const withTimeoutAndRetry = async <A>(
   message: string,
   request: (signal: AbortSignal) => Promise<A>,
-  sleepMs: (ms: number) => Promise<void>,
+  timing: Required<OpenNonDraftPullRequestCountTiming>,
   refreshDeadlineMs: number | undefined,
 ): Promise<A> => {
   let attempt = 0
@@ -257,11 +277,14 @@ const withTimeoutAndRetry = async <A>(
     const timeoutMs =
       refreshDeadlineMs === undefined
         ? REQUEST_TIMEOUT_MS
-        : Math.min(REQUEST_TIMEOUT_MS, refreshDeadlineMs - Date.now())
+        : Math.min(REQUEST_TIMEOUT_MS, refreshDeadlineMs - timing.now())
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0)
       throw new Error(message)
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    const cancelAbort = timing.scheduleAbort(
+      () => controller.abort(),
+      timeoutMs,
+    )
     try {
       const value: A = await request(controller.signal)
       return value
@@ -293,14 +316,14 @@ const withTimeoutAndRetry = async <A>(
         statusCode === 403 ||
         attempt >= MAX_RETRIES ||
         (refreshDeadlineMs !== undefined &&
-          Date.now() + RETRY_DELAY_MS >= refreshDeadlineMs)
+          timing.now() + RETRY_DELAY_MS >= refreshDeadlineMs)
       ) {
         throw error
       }
       attempt += 1
-      await sleepMs(RETRY_DELAY_MS)
+      await timing.sleepMs(RETRY_DELAY_MS)
     } finally {
-      clearTimeout(timer)
+      cancelAbort()
     }
   }
   throw lastError ?? new Error(message)
@@ -314,7 +337,11 @@ export const countOpenNonDraftPullRequestsLite = async (
   input: OpenNonDraftPullRequestCountInput,
 ): Promise<OpenNonDraftPullRequestCountResult> => {
   const fetchImpl = input.fetchImpl ?? fetch
-  const sleepMs = input.sleepMs ?? defaultSleep
+  const timing = {
+    now: input.now ?? Date.now,
+    sleepMs: input.sleepMs ?? defaultSleep,
+    scheduleAbort: input.scheduleAbort ?? defaultScheduleAbort,
+  }
   const label = projectLabel(input.owner, input.name)
   let count = 0
   let cursor: string | null = null
@@ -341,11 +368,12 @@ export const countOpenNonDraftPullRequestsLite = async (
               name: input.name,
               after: afterCursor,
               fetchImpl,
+              now: timing.now,
               observeSuccessfulThrottle,
             },
             signal,
           ),
-        sleepMs,
+        timing,
         input.refreshDeadlineMs,
       )
 
@@ -424,8 +452,7 @@ export const runOpenNonDraftPullRequestCountCli = async (
   options?: {
     readonly env?: NodeJS.ProcessEnv
     readonly fetchImpl?: OpenNonDraftPullRequestCountFetch
-    readonly sleepMs?: (ms: number) => Promise<void>
-  },
+  } & OpenNonDraftPullRequestCountTiming,
 ): Promise<OpenNonDraftPullRequestCountCliResult> => {
   try {
     const env = options?.env ?? process.env
@@ -453,7 +480,9 @@ export const runOpenNonDraftPullRequestCountCli = async (
           ? undefined
           : Number(decodeBase64Url(args[3], "refresh deadline")),
       fetchImpl: options?.fetchImpl,
+      now: options?.now,
       sleepMs: options?.sleepMs,
+      scheduleAbort: options?.scheduleAbort,
     })
 
     if (result._tag === "ok") {

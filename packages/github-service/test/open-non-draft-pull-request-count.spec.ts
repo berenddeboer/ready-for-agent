@@ -29,6 +29,177 @@ const jsonResponse = (body: unknown, status = 200): Response =>
     headers: { "Content-Type": "application/json" },
   })
 
+/** Decades before machine time, so a machine clock read changes the result. */
+const virtualNow = Date.UTC(2000, 0, 1)
+
+const countPage = (endCursor: string | null = null): Response =>
+  jsonResponse({
+    data: {
+      repository: {
+        pullRequests: {
+          nodes: [{ isDraft: false }],
+          pageInfo: { endCursor, hasNextPage: endCursor !== null },
+        },
+      },
+    },
+  })
+
+/** One controlled time source for the clock, retry delay and abort timer. */
+const virtualTiming = () => {
+  let time = virtualNow
+  let abortTimer: { readonly at: number; readonly abort: () => void } | null =
+    null
+  const budgets: number[] = []
+  const advance = (ms: number) => {
+    time += ms
+    if (abortTimer !== null && time >= abortTimer.at) {
+      const { abort } = abortTimer
+      abortTimer = null
+      abort()
+    }
+  }
+  return {
+    advance,
+    /** Time allowed for each request, in the order they were sent. */
+    budgets,
+    timing: {
+      now: () => time,
+      sleepMs: async (ms: number) => advance(ms),
+      scheduleAbort: (abort: () => void, ms: number) => {
+        budgets.push(ms)
+        const timer = { at: time + ms, abort }
+        abortTimer = timer
+        return () => {
+          if (abortTimer === timer) abortTimer = null
+        }
+      },
+    },
+  }
+}
+
+describe("refresh deadline", () => {
+  const input = {
+    token: "test-token",
+    owner: "acme",
+    name: "widgets",
+    refreshDeadlineMs: virtualNow + 10_000,
+  }
+  const badGateway = () => new Response("temporary", { status: 502 })
+
+  test.each([
+    { deadline: 10_000, budget: 10_000 },
+    { deadline: 1, budget: 1 },
+    { deadline: 60_000, budget: 30_000 },
+  ])(
+    "a request $deadline ms before the deadline gets $budget ms",
+    async ({ deadline, budget }) => {
+      const { budgets, timing } = virtualTiming()
+      const result = await countOpenNonDraftPullRequestsLite({
+        ...input,
+        ...timing,
+        refreshDeadlineMs: virtualNow + deadline,
+        fetchImpl: async () => countPage(),
+      })
+      expect(result).toEqual({ _tag: "ok", count: 1 })
+      expect(budgets).toEqual([budget])
+    },
+  )
+
+  test.each([0, -1])(
+    "no request is sent %i ms from the deadline",
+    async (remaining) => {
+      let calls = 0
+      const result = await countOpenNonDraftPullRequestsLite({
+        ...input,
+        ...virtualTiming().timing,
+        refreshDeadlineMs: virtualNow + remaining,
+        fetchImpl: async () => {
+          calls += 1
+          return countPage()
+        },
+      })
+      expect(result._tag).toBe("error")
+      expect(calls).toBe(0)
+    },
+  )
+
+  test("a retry runs with the 1 ms left after its delay", async () => {
+    const { advance, budgets, timing } = virtualTiming()
+    const result = await countOpenNonDraftPullRequestsLite({
+      ...input,
+      ...timing,
+      fetchImpl: async () => {
+        if (budgets.length > 1) return countPage()
+        advance(9_499)
+        return badGateway()
+      },
+    })
+    expect(result).toEqual({ _tag: "ok", count: 1 })
+    expect(budgets).toEqual([10_000, 1])
+  })
+
+  test("a retry does not run when its delay reaches the deadline", async () => {
+    const { advance, budgets, timing } = virtualTiming()
+    const result = await countOpenNonDraftPullRequestsLite({
+      ...input,
+      ...timing,
+      sleepMs: async () => {
+        throw new Error("must not wait for a retry that cannot run")
+      },
+      fetchImpl: async () => {
+        advance(9_500)
+        return badGateway()
+      },
+    })
+    expect(result._tag).toBe("error")
+    expect(budgets).toEqual([10_000])
+  })
+
+  test("a late wake-up from the retry delay sends no request", async () => {
+    const { advance, budgets, timing } = virtualTiming()
+    const result = await countOpenNonDraftPullRequestsLite({
+      ...input,
+      ...timing,
+      sleepMs: async () => advance(10_000),
+      fetchImpl: async () => badGateway(),
+    })
+    expect(result._tag).toBe("error")
+    expect(budgets).toEqual([10_000])
+  })
+
+  test("pages share the budget and expiry stops the next page", async () => {
+    const { advance, budgets, timing } = virtualTiming()
+    const result = await countOpenNonDraftPullRequestsLite({
+      ...input,
+      ...timing,
+      fetchImpl: async () => {
+        advance(budgets.length === 1 ? 4_000 : 6_000)
+        return countPage("next")
+      },
+    })
+    expect(result._tag).toBe("error")
+    expect(budgets).toEqual([10_000, 6_000])
+  })
+
+  test("the deadline aborts a pending request without a retry", async () => {
+    const { advance, budgets, timing } = virtualTiming()
+    const result = await countOpenNonDraftPullRequestsLite({
+      ...input,
+      ...timing,
+      fetchImpl: async (_url, init) => {
+        const { signal } = init ?? {}
+        advance(9_999)
+        expect(signal?.aborted).toBe(false)
+        advance(1)
+        expect(signal?.aborted).toBe(true)
+        throw signal?.reason
+      },
+    })
+    expect(result._tag).toBe("error")
+    expect(budgets).toEqual([10_000])
+  })
+})
+
 describe("countOpenNonDraftPullRequestsLite", () => {
   test("counts open non-draft PRs across pages and excludes drafts", async () => {
     const requests: unknown[] = []
@@ -193,11 +364,11 @@ describe("countOpenNonDraftPullRequestsLite", () => {
   test("returns an explicit throttle without retrying a 429 response", async () => {
     let calls = 0
     const sleeps: number[] = []
-    const before = Date.now()
     const result = await countOpenNonDraftPullRequestsLite({
       token: "test-token",
       owner: "acme",
       name: "widgets",
+      now: () => virtualNow,
       sleepMs: async (ms) => {
         sleeps.push(ms)
       },
@@ -213,11 +384,11 @@ describe("countOpenNonDraftPullRequestsLite", () => {
 
     expect(calls).toBe(1)
     expect(sleeps).toEqual([])
-    expect(result._tag).toBe("throttled")
-    if (result._tag === "throttled") {
-      expect(result.retryAt).toBeGreaterThanOrEqual(before + 120_000)
-      expect(result.usedFallback).toBe(false)
-    }
+    expect(result).toEqual({
+      _tag: "throttled",
+      retryAt: virtualNow + 120_000,
+      usedFallback: false,
+    })
   })
 
   test("retries transient failures then succeeds", async () => {
@@ -345,11 +516,12 @@ describe("runOpenNonDraftPullRequestCountCli", () => {
   })
 
   test("preserves final-quota evidence after a successful count", async () => {
-    const resetAt = Math.floor(Date.now() / 1_000) + 3_600
+    const resetAt = virtualNow / 1_000 + 3_600
     const result = await runOpenNonDraftPullRequestCountCli(
       [encode("github"), encode("github.com"), encode("acme/widgets")],
       {
         env: { GITHUB_TOKEN: "test-token" },
+        now: () => virtualNow,
         fetchImpl: async () =>
           new Response(
             JSON.stringify({

@@ -1636,7 +1636,7 @@ describe("Keymaxxer-backed GitHub layer", () => {
       signalCountCoordinatorEntry = resolve
     })
     let countHelperStarts = 0
-    const coordinator = makeGitHubOperationCoordinator()
+    const coordinator = makeGitHubOperationCoordinator({ now: () => 0 })
     const coordinatorLayer = Layer.succeed(GitHubOperationCoordinator, {
       execute: (input) => {
         if (input.origin === "background") {
@@ -2009,7 +2009,7 @@ describe("Keymaxxer-backed GitHub layer", () => {
         const releaseHelper = yield* Deferred.make<void>()
         let ambientTokenResolutions = 0
         let ambientOperations = 0
-        const coordinator = makeGitHubOperationCoordinator()
+        const coordinator = makeGitHubOperationCoordinator({ now: () => 0 })
         const coordinatorLayer = Layer.succeed(
           GitHubOperationCoordinator,
           coordinator,
@@ -2276,7 +2276,7 @@ describe("Keymaxxer-backed GitHub layer", () => {
     "reconstructs a typed GitHub throttle from a full helper control result",
     () =>
       Effect.gen(function* () {
-        const retryAt = Date.now() + 60_000
+        const retryAt = (yield* Clock.currentTimeMillis) + 60_000
         let helperRuns = 0
         const keymaxxerLayer = Layer.succeed(KeymaxxerService, {
           initialize: Effect.void,
@@ -2336,7 +2336,7 @@ describe("Keymaxxer-backed GitHub layer", () => {
               stderr: JSON.stringify({
                 version: 99,
                 kind: "github-throttled",
-                retryAt: Date.now() + 60_000,
+                retryAt: 60_000,
                 usedFallback: false,
                 secret,
               }),
@@ -2388,7 +2388,7 @@ describe("Keymaxxer-backed GitHub layer", () => {
     "closes future Keymaxxer admission after a successful final-quota helper result",
     () =>
       Effect.gen(function* () {
-        const retryAt = Date.now() + 60_000
+        const retryAt = (yield* Clock.currentTimeMillis) + 60_000
         let helperRuns = 0
         const keymaxxerLayer = Layer.succeed(KeymaxxerService, {
           initialize: Effect.void,

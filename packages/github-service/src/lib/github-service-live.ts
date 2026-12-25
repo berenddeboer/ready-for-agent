@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 import {
+  Clock,
   Config,
   Duration,
   Effect,
@@ -145,6 +146,9 @@ export interface GitHubGraphqlClient {
   ) => Promise<FieldsSelection<Mutation, R>>
 }
 
+/** Epoch milliseconds, read when a response or failure is classified. */
+type ReadNow = () => number
+
 type GitHubFetch = (
   input: Parameters<typeof fetch>[0],
   init?: RequestInit,
@@ -230,44 +234,47 @@ const githubRequest = <A>(
   request: (signal: AbortSignal) => Promise<A>,
   options?: { readonly includeHttpMessage: boolean },
 ): Effect.Effect<A, GitHubRequestFailure> =>
-  Effect.tryPromise({
-    try: request,
-    catch: (cause) => {
-      if (isGitHubThrottledError(cause)) return cause
-      const tlsTrust = tlsTrustErrorFromCause(message, cause)
-      if (tlsTrust !== undefined) return tlsTrust
-      const throttle = githubThrottleFromResponse({
-        statusCode: cause instanceof GitHubHttpError ? cause.statusCode : 0,
-        headers:
-          cause instanceof GitHubHttpError ? cause.headers : new Headers(),
-        message: cause instanceof Error ? cause.message : "",
-      })
-      if (throttle !== undefined) return throttle
-      if (isGraphqlRepositoryNotFound(cause)) {
-        return new GitHubApiRepositoryUnavailableError(
-          repositoryFromGraphqlNotFound(cause),
-        )
-      }
-      const code = extractErrorCode(cause)
-      return new GitHubRequestError({
-        message:
-          options?.includeHttpMessage === true &&
-          cause instanceof GitHubHttpError
-            ? cause.message
-            : message,
-        cause,
-        ...(code !== undefined ? { code } : {}),
-        ...(cause instanceof GitHubHttpError
-          ? {
-              statusCode: cause.statusCode,
-              retryable: cause.statusCode >= 500,
-            }
-          : cause instanceof GenqlError
-            ? { retryable: false }
-            : { retryable: true }),
-      })
-    },
-  }).pipe(
+  Clock.clockWith((clock) =>
+    Effect.tryPromise({
+      try: request,
+      catch: (cause) => {
+        if (isGitHubThrottledError(cause)) return cause
+        const tlsTrust = tlsTrustErrorFromCause(message, cause)
+        if (tlsTrust !== undefined) return tlsTrust
+        const throttle = githubThrottleFromResponse({
+          statusCode: cause instanceof GitHubHttpError ? cause.statusCode : 0,
+          headers:
+            cause instanceof GitHubHttpError ? cause.headers : new Headers(),
+          message: cause instanceof Error ? cause.message : "",
+          now: clock.currentTimeMillisUnsafe(),
+        })
+        if (throttle !== undefined) return throttle
+        if (isGraphqlRepositoryNotFound(cause)) {
+          return new GitHubApiRepositoryUnavailableError(
+            repositoryFromGraphqlNotFound(cause),
+          )
+        }
+        const code = extractErrorCode(cause)
+        return new GitHubRequestError({
+          message:
+            options?.includeHttpMessage === true &&
+            cause instanceof GitHubHttpError
+              ? cause.message
+              : message,
+          cause,
+          ...(code !== undefined ? { code } : {}),
+          ...(cause instanceof GitHubHttpError
+            ? {
+                statusCode: cause.statusCode,
+                retryable: cause.statusCode >= 500,
+              }
+            : cause instanceof GenqlError
+              ? { retryable: false }
+              : { retryable: true }),
+        })
+      },
+    }),
+  ).pipe(
     Effect.timeout(REQUEST_TIMEOUT),
     Effect.catchTag("TimeoutError", (cause) =>
       Effect.fail(
@@ -4404,7 +4411,7 @@ const listTerminalChecksViaActions = async (
 }
 
 const makeRerunWorkflowRun =
-  (token: string, fetchImpl: GitHubFetch): RerunWorkflowRun =>
+  (token: string, fetchImpl: GitHubFetch, now: ReadNow): RerunWorkflowRun =>
   async (repository, workflowRunId, signal) => {
     const response = await fetchImpl(
       `${GITHUB_API_URL}/repos/${repository.owner}/${repository.name}/actions/runs/${workflowRunId}/rerun`,
@@ -4422,6 +4429,7 @@ const makeRerunWorkflowRun =
       statusCode: response.status,
       headers: response.headers,
       message: `${response.statusText}: ${body}`,
+      now: now(),
     })
     if (throttle !== undefined) {
       throw throttle
@@ -4459,6 +4467,7 @@ const ciRepairHttpFailure = (
   body: string,
   action: string,
   runId: number,
+  now: ReadNow,
 ): GitHubThrottledError | GitHubHttpError => {
   const detail = githubApiMessage(body, response.statusText).slice(0, 500)
   const message = `GitHub ${action} for workflow run ${runId} failed: HTTP ${response.status}. ${detail}`
@@ -4466,6 +4475,7 @@ const ciRepairHttpFailure = (
     statusCode: response.status,
     headers: response.headers,
     message,
+    now: now(),
   })
   if (throttle !== undefined) return throttle
   return new GitHubHttpError({
@@ -4485,6 +4495,7 @@ const readGitHubCiRepairRun = (
   repository: GitHubRepository,
   runId: number,
   originalAttempt: number,
+  now: ReadNow,
 ) =>
   githubRequest(
     `Could not read GitHub workflow run ${runId}`,
@@ -4500,6 +4511,7 @@ const readGitHubCiRepairRun = (
           await runResponse.text(),
           "read",
           runId,
+          now,
         )
       }
       const run: unknown = await runResponse.json()
@@ -4546,6 +4558,7 @@ const readGitHubCiRepairRun = (
             await jobsResponse.text(),
             "read jobs",
             runId,
+            now,
           )
         }
         const body: unknown = await jobsResponse.json()
@@ -4587,6 +4600,7 @@ const rerunGitHubFailedJobs = (
   fetchImpl: GitHubFetch,
   repository: GitHubRepository,
   runId: number,
+  now: ReadNow,
 ) =>
   githubRequest(
     `Could not retry failed jobs for GitHub run ${runId}`,
@@ -4606,6 +4620,7 @@ const rerunGitHubFailedJobs = (
         await response.text(),
         "failed-job retry",
         runId,
+        now,
       )
     },
     { includeHttpMessage: true },
@@ -4647,7 +4662,7 @@ const mapActiveWorkflow = (value: unknown): CiGateCatalogEntry | null => {
 }
 
 const makeListCiGateCatalog =
-  (token: string, fetchImpl: GitHubFetch): ListCiGateCatalog =>
+  (token: string, fetchImpl: GitHubFetch, now: ReadNow): ListCiGateCatalog =>
   async (repository, signal) => {
     const entries: CiGateCatalogEntry[] = []
     for (let page = 1; ; page += 1) {
@@ -4666,6 +4681,7 @@ const makeListCiGateCatalog =
           statusCode: response.status,
           headers: response.headers,
           message: `${response.statusText}: ${body}`,
+          now: now(),
         })
         if (throttle !== undefined) {
           throw throttle
@@ -4809,12 +4825,14 @@ const jobConclusionFailed = (value: unknown): boolean => {
 const throwGitHubHttpError = async (
   response: Response,
   message: string,
+  now: ReadNow,
 ): Promise<never> => {
   const body = await response.text()
   const throttle = githubThrottleFromResponse({
     statusCode: response.status,
     headers: response.headers,
     message: `${response.statusText}: ${body}`,
+    now: now(),
   })
   if (throttle !== undefined) {
     throw throttle
@@ -4835,6 +4853,7 @@ const annotateFailedJob = async <
   run: Run,
   kind: "pending" | "terminal",
   signal: AbortSignal | undefined,
+  now: ReadNow,
 ): Promise<Run & Pick<CiGateObservedRun, "earlyJobFailure" | "failedJob">> => {
   const [, runId, attempt] = /^(\d+):([1-9]\d*)$/.exec(run.runIdentity) ?? []
   if (runId === undefined || attempt === undefined) return run
@@ -4855,6 +4874,7 @@ const annotateFailedJob = async <
         statusCode: response.status,
         headers: response.headers,
         message: `${response.statusText}: ${body}`,
+        now: now(),
       })
       if (throttle !== undefined) throw throttle
       return run
@@ -4904,6 +4924,7 @@ const fetchWorkflowRunPage = async (
   workflowId: number,
   defaultBranch: string,
   signal: AbortSignal | undefined,
+  now: ReadNow,
 ): Promise<{
   readonly workflowRuns: readonly unknown[]
   readonly notFound: boolean
@@ -4928,6 +4949,7 @@ const fetchWorkflowRunPage = async (
       statusCode: response.status,
       headers: response.headers,
       message: `${response.statusText}: ${body}`,
+      now: now(),
     })
     if (throttle !== undefined) {
       throw throttle
@@ -4981,6 +5003,7 @@ const makeObserveCiGate =
   (
     token: string,
     fetchImpl: GitHubFetch,
+    now: ReadNow,
     observeThrottle?: GitHubThrottleObserver,
   ): ObserveCiGate =>
   async (repository, input, signal) => {
@@ -4995,6 +5018,7 @@ const makeObserveCiGate =
       await throwGitHubHttpError(
         repoResponse,
         `Failed to resolve default branch for ${repository.owner}/${repository.name}: ${repoResponse.statusText}`,
+        now,
       )
     }
     const repoPayload: unknown = await repoResponse.json()
@@ -5037,6 +5061,7 @@ const makeObserveCiGate =
         workflowId,
         defaultBranch,
         signal,
+        now,
       )
       if (page.notFound) {
         observations.push({
@@ -5084,6 +5109,7 @@ const makeObserveCiGate =
               newestPending,
               "pending",
               signal,
+              now,
             )
           } catch (error) {
             if (isGitHubThrottledError(error)) {
@@ -5131,6 +5157,7 @@ const makeObserveCiGate =
             run,
             "terminal",
             metadataSignal,
+            now,
           )
         } catch (error) {
           if (isGitHubThrottledError(error)) observeThrottle?.(error)
@@ -5635,7 +5662,11 @@ const listTerminalCommitStatuses = async (
 }
 
 const makeListTerminalChecksForCommit =
-  (token: string, fetchImpl: GitHubFetch): ListTerminalChecksForCommit =>
+  (
+    token: string,
+    fetchImpl: GitHubFetch,
+    now: ReadNow,
+  ): ListTerminalChecksForCommit =>
   async (repository, headSha, signal) => {
     let checkRuns: readonly TerminalPrStatusCheck[]
     try {
@@ -5653,6 +5684,7 @@ const makeListTerminalChecksForCommit =
           statusCode: cause.statusCode,
           headers: cause.headers,
           message: cause.message,
+          now: now(),
         })
         if (throttle !== undefined) throw throttle
         checkRuns = await listTerminalChecksViaActions(
@@ -5867,17 +5899,23 @@ const makeGitHubGraphqlClient = (
   }
 }
 
+/**
+ * `now` dates throttle evidence inside Promise callbacks, which cannot read the
+ * calling Effect's Clock. Effect callers pass their own Clock.
+ */
 export const makeGitHubServiceFromToken = (
   token: string,
   fetchImpl: GitHubFetch = fetch,
   fs?: FileSystem.FileSystem,
   observeThrottle?: GitHubThrottleObserver,
+  now: ReadNow = Date.now,
 ): GitHubServiceShape => {
   const observingFetch: GitHubFetch = async (input, init) => {
     const response = await fetchImpl(input, init)
     if (response.ok) {
       const throttle = githubThrottleFromSuccessfulResponse({
         headers: response.headers,
+        now: now(),
       })
       if (throttle !== undefined) observeThrottle?.(throttle)
     }
@@ -5885,13 +5923,13 @@ export const makeGitHubServiceFromToken = (
   }
   const service = makeGitHubService(
     makeGitHubGraphqlClient(token, observingFetch),
-    makeListTerminalChecksForCommit(token, observingFetch),
+    makeListTerminalChecksForCommit(token, observingFetch, now),
     makeLoadPrStatusCheckDiagnostics(token, observingFetch, fs),
-    makeRerunWorkflowRun(token, observingFetch),
+    makeRerunWorkflowRun(token, observingFetch, now),
     makeObserveAutomatedReviewEvidence(token, observingFetch),
     makeUploadUserAttachment(token, observingFetch),
-    makeListCiGateCatalog(token, observingFetch),
-    makeObserveCiGate(token, observingFetch, observeThrottle),
+    makeListCiGateCatalog(token, observingFetch, now),
+    makeObserveCiGate(token, observingFetch, now, observeThrottle),
   )
   return Object.assign(service, {
     advanceTodoIssueToInProgress: makeAdvanceTodoIssueToInProgress(
@@ -5909,9 +5947,10 @@ export const makeGitHubServiceFromToken = (
         repository,
         runId,
         originalAttempt,
+        now,
       ),
     rerunFailedJobs: (repository: GitHubRepository, runId: number) =>
-      rerunGitHubFailedJobs(token, observingFetch, repository, runId),
+      rerunGitHubFailedJobs(token, observingFetch, repository, runId, now),
   })
 }
 
@@ -5924,11 +5963,13 @@ export const makeGitHubServiceLive = (
     Effect.gen(function* () {
       const token = yield* Config.Redacted("GITHUB_TOKEN")
       const fs = yield* FileSystem.FileSystem
+      const clock = yield* Clock.Clock
       return makeGitHubServiceFromToken(
         Redacted.value(token),
         fetch,
         fs,
         observeThrottle,
+        () => clock.currentTimeMillisUnsafe(),
       )
     }),
   )

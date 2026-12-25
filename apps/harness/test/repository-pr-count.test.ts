@@ -68,6 +68,7 @@ const harness = async (
   github: Partial<GitHubServiceShape> = {},
   gitlab: Partial<GitLabServiceShape> = {},
   database = DatabaseTest,
+  startTime = 0,
 ) => {
   const provider = await Effect.runPromise(
     GitHubService.pipe(Effect.provide(stubGitHubServiceLayer(github))),
@@ -106,7 +107,13 @@ const harness = async (
       Layer.provideMerge(SqliteQueueServiceLive),
       Layer.provideMerge(database),
       Layer.provideMerge(BunServices.layer),
-      Layer.provideMerge(TestClock.layer()),
+      // Set before other layers start repeating work, which would otherwise
+      // replay every tick up to the start time.
+      Layer.provideMerge(
+        Layer.effectDiscard(TestClock.setTime(startTime)).pipe(
+          Layer.provideMerge(TestClock.layer()),
+        ),
+      ),
     ),
   )
   dispose = () => runtime.dispose()
@@ -204,6 +211,48 @@ test("GitLab attempts survive restart, retain the last success through errors an
   }
 })
 
+test("a refresh gives the count ten seconds from the Clock and saves nothing after that", async () => {
+  // Decades before machine time: a machine clock read would change the budget.
+  const start = Date.UTC(2000, 0, 1)
+  const deadlines: (number | undefined)[] = []
+  const started = Promise.withResolvers<void>()
+  let interrupted = false
+  const { runtime, db, advance, refresh, expectCount } = await harness(
+    {},
+    {
+      countOpenNonDraftPullRequests: (_repository, options) => {
+        deadlines.push(options?.refreshDeadlineMs)
+        started.resolve()
+        return Effect.never.pipe(
+          Effect.onInterrupt(() =>
+            Effect.sync(() => {
+              interrupted = true
+            }),
+          ),
+        )
+      },
+    },
+    DatabaseTest,
+    start,
+  )
+  const { id } = await runtime.runPromise(
+    db.addRepository({
+      ...widgets,
+      forge: "gitlab",
+      forgeHost: "gitlab.example",
+    }),
+  )
+  const pending = refresh(id)
+  await started.promise
+  expect(deadlines).toEqual([start + 10_000])
+  await advance(9_999)
+  expect(interrupted).toBe(false)
+  await advance(1)
+  await pending
+  expect(interrupted).toBe(true)
+  await expectCount(null)
+})
+
 test.each([0, 1])(
   "healthy GitHub counts finish when Issue polls are %i seconds apart",
   async (gapSeconds) => {
@@ -272,7 +321,7 @@ test.each([0, 1])(
 )
 
 test("a pending GitHub count lets GitLab poll and preserves the GitHub retry deadline", async () => {
-  const retryAt = Date.now() + 120_000
+  const retryAt = 120_000
   const calls: string[] = []
   const { runtime, db, advance } = await harness(
     {
@@ -441,7 +490,7 @@ test("GitHub retries share the deadline, release the coordinator and preserve th
       if (calls === 3) return Effect.never
       return Effect.fail(
         new GitHubThrottledError({
-          retryAt: Date.now() + 60_000,
+          retryAt: 240_000,
           usedFallback: false,
         }),
       )
