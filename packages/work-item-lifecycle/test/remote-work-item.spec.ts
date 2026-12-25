@@ -332,7 +332,7 @@ describe("Implement Remotely with local capacity full", () => {
         expect(script.launches).toEqual([])
 
         // A failed bootstrap leaves the same Work Item to retry remotely.
-        script.launchFailure = "mise run bootstrap failed on the MicroVM."
+        script.launchFailure = "mise bootstrap failed on the MicroVM."
         expect(yield* runNext(created.id)).toMatchObject({
           state: "create_worktree",
           worktreePath: null,

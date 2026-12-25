@@ -14,6 +14,10 @@ export const makeMicrovmAws = async (
     Bun.file(path(name))
       .text()
       .catch(() => "")
+  const started = (at: Date) => writeFile(path("started"), at.toISOString())
+  const ends = (at: Date) => writeFile(path("ended"), at.toISOString())
+  await started(startedAt)
+  await ends(new Date("2026-12-24T01:00:00Z"))
   await writeFile(path("state"), "RUNNING")
   await writeFile(
     path("cli"),
@@ -28,8 +32,8 @@ become() {
 case "$2" in
   get-microvm)
     ended=
-    [ "$state" != TERMINATED ] || ended=',"terminatedAt":"2026-12-24T01:00:00Z"'
-    echo "{\\"state\\":\\"$state\\",\\"startedAt\\":\\"${startedAt.toISOString()}\\"$ended}" ;;
+    [ "$state" != TERMINATED ] || ended=",\\"terminatedAt\\":\\"$(cat '${path("ended")}')\\""
+    echo "{\\"state\\":\\"$state\\",\\"startedAt\\":\\"$(cat '${path("started")}')\\"$ended}" ;;
   suspend-microvm) become RUNNING suspend SUSPENDED ;;
   resume-microvm) become SUSPENDED resume RUNNING ;;
   terminate-microvm)
@@ -46,6 +50,10 @@ esac
     binary: path("cli"),
     state: () => read("state"),
     become: (state: string) => writeFile(path("state"), state),
+    /** When AWS says the MicroVM started. */
+    started,
+    /** When AWS says the MicroVM ended, once it has. */
+    ends,
     calls: () => read("calls"),
     /** How often an action was requested. */
     count: async (action: string) =>

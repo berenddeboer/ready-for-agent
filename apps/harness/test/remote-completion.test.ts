@@ -9,7 +9,7 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { BunServices } from "@effect/platform-bun"
-import { Effect, Fiber, Layer, Schema } from "effect"
+import { Deferred, Effect, Fiber, Layer, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import {
@@ -25,8 +25,10 @@ import {
 } from "@ready-for-agent/keymaxxer-service"
 import { SqliteQueueServiceLive } from "@ready-for-agent/sqlite-queue-service"
 import {
+  LOCAL_WORK,
   LifecycleStepsLive,
   STEP_RUN_REASON,
+  SharedCapacityGate,
   SharedCapacityGateLive,
   WorkItemId,
   WorkItemLifecycle,
@@ -70,6 +72,8 @@ type World = {
   agentFailure: AgentBackendExitError | null
   checks: { externalId: string; name: string; outcome: "green" | "red" }[]
   createFailure: string | null
+  /** The next launch ends its MicroVM with this error, once. */
+  bootstrapFailure: { message: string; startedAt: Date; endedAt: Date } | null
   /** The MicroVM's Machine is connected. */
   online: boolean
   launches: number
@@ -125,6 +129,7 @@ const withWorld = async (test: (world: World) => Promise<void>) => {
       agentFailure: null,
       checks: [],
       createFailure: null,
+      bootstrapFailure: null,
       online: true,
       launches: 0,
       feedback: false,
@@ -252,6 +257,20 @@ const makeLayer = (world: World, baseUrl: string) => {
         checkouts: {
           launch: async ({ settings, branch, saveAttempt }) => {
             world.launches += 1
+            const failure = world.bootstrapFailure
+            if (failure) {
+              world.bootstrapFailure = null
+              const attempt = { id: machineOf(world), settings, vmId }
+              const started = { startedAt: failure.startedAt.toISOString() }
+              await saveAttempt?.({ ...attempt, ...started, state: "RUNNING" })
+              await saveAttempt?.({
+                ...attempt,
+                ...started,
+                state: "TERMINATED",
+                terminatedAt: failure.endedAt.toISOString(),
+              })
+              throw new Error(failure.message)
+            }
             await rm(world.repo, { recursive: true, force: true })
             await world.aws.become("RUNNING")
             git(world.host, "clone", "-q", world.remote, world.repo)
@@ -515,15 +534,20 @@ const intervals = Effect.gen(function* () {
   ])
 })
 
+/** Wait until the state of the latest MicroVM is recorded. */
+const waitForVm = (state: string) =>
+  Effect.gen(function* () {
+    for (let tries = 0; tries < 500; tries++) {
+      if ((yield* vmState).at(-1) === state) return
+      yield* Effect.promise(() => Bun.sleep(10))
+    }
+    throw new Error(`The MicroVM is not ${state}.`)
+  })
+
 /** Let time pass while the Work Item waits, until the MicroVM is suspended. */
-const waitUntilSuspended = Effect.gen(function* () {
-  yield* TestClock.adjust("1 minute")
-  for (let tries = 0; tries < 500; tries++) {
-    if ((yield* vmState)[0] === "SUSPENDED") return
-    yield* Effect.promise(() => Bun.sleep(10))
-  }
-  throw new Error("The MicroVM is still running.")
-})
+const waitUntilSuspended = TestClock.adjust("1 minute").pipe(
+  Effect.andThen(waitForVm("SUSPENDED")),
+)
 
 /** Run queued Step Runs until one that watches the checks is queued. */
 const drainToWatch = (workItemId: string) =>
@@ -1563,6 +1587,198 @@ test("Reset interrupts the agent, ends the MicroVM and keeps only its usage", ()
           ),
         ).toEqual([{ work_item_id: null, vm_id: vmId, state: "TERMINATED" }])
         expect(yield* intervals).toEqual([["running", 0, 60]])
+      }),
+    )
+  }))
+
+test("delivers one pull request through every setback on a full machine, and prices it", () =>
+  withWorld((world) => {
+    const at = (minutes: number) => new Date(startedAt + minutes * minute)
+    world.pending = true
+    world.agent.unshift([
+      "failing checks",
+      async () => {
+        await commitInCheckout(world, `repair ${world.launches}\n`)
+        world.pending = true
+        return reply("PROCESSED")
+      },
+    ])
+    return runWorkItem(world, "always", (id) =>
+      Effect.gen(function* () {
+        const lifecycle = yield* WorkItemLifecycle
+        const db = yield* DbService
+        const gate = yield* SharedCapacityGate
+        const pollFor = (minutes: number) =>
+          Effect.gen(function* () {
+            for (let polls = 0; polls < minutes; polls++) {
+              yield* TestClock.adjust("1 minute")
+              yield* lifecycle.runStep(yield* drainToWatch(id))
+            }
+          })
+        const checksFinish = (check: World["checks"][number]) => {
+          world.pending = false
+          world.checks = [check]
+        }
+
+        // Local work takes the whole machine, and more of it waits.
+        yield* db.updateConfig({
+          ...(yield* db.getConfig),
+          maxConcurrentWorkItems: 1,
+        })
+        const release = Deferred.makeUnsafe<void>()
+        const local: string[] = []
+        const localWork = (name: string) =>
+          gate
+            .withCapacity(
+              LOCAL_WORK,
+              Effect.sync(() => local.push(name)).pipe(
+                Effect.andThen(Deferred.await(release)),
+              ),
+            )
+            .pipe(Effect.forkDetach)
+        const running = yield* localWork("running")
+        const waiting = yield* localWork("waiting")
+        yield* TestClock.adjust("2 minutes")
+        expect(local).toEqual(["running"])
+
+        // 0-2: the first MicroVM does not get through its bootstrap.
+        world.bootstrapFailure = {
+          message: "mise bootstrap failed on the MicroVM.",
+          startedAt: at(0),
+          endedAt: at(2),
+        }
+        const unprepared = yield* drain(id)
+        expect(unprepared.state).toBe("create_worktree")
+        expect(unprepared.stepRuns.at(-1)).toMatchObject({
+          status: "failed",
+          reasonMessage: "mise bootstrap failed on the MicroVM.",
+        })
+        expect(world.prompts).toEqual([])
+
+        // 2-14: Retry implements, validates and publishes. The MicroVM sleeps
+        // through the checks and wakes to repair one.
+        yield* Effect.promise(() => world.aws.started(at(2)))
+        yield* lifecycle.retry(id)
+        yield* lifecycle.runStep(yield* drainToWatch(id))
+        const { stepRuns } = yield* lifecycle.getWorkItem(id)
+        const validated = stepRuns
+          .filter(({ status }) => status === "succeeded")
+          .map(({ step }) => step)
+        expect(validated).toEqual(
+          expect.arrayContaining([
+            "implement",
+            "pre_commit",
+            "review",
+            "create_pr",
+          ]),
+        )
+        yield* waitUntilSuspended
+        yield* pollFor(10)
+        expect(yield* awsCount(world, "resume-microvm")).toBe(0)
+        checksFinish(red)
+        yield* lifecycle.runStep(yield* drainToWatch(id))
+        yield* drainToWatch(id)
+        expect(yield* awsCount(world, "resume-microvm")).toBe(1)
+        yield* waitUntilSuspended
+
+        // 14-62: its lifetime ends while the checks still run.
+        yield* expire(world)
+        yield* TestClock.setTime(at(62).getTime())
+        yield* waitForVm("TERMINATED")
+        checksFinish({ ...red, externalId: "3" })
+        const lost = yield* drain(id)
+        expect(lost.stepRuns.at(-1)).toMatchObject({
+          step: "investigate_pr_status_checks",
+          status: "failed",
+          reasonCode: STEP_RUN_REASON.remoteCheckoutLost,
+        })
+        yield* expectNoAutonomousReplacement(world, id)
+
+        // 65-70: only the operator's Retry pays for a replacement.
+        yield* TestClock.setTime(at(65).getTime())
+        yield* Effect.promise(() => world.aws.started(at(65)))
+        yield* lifecycle.retry(id)
+        // The pull request is still red, both before a replacement is launched
+        // and once it is ready to repair.
+        yield* lifecycle.runStep(yield* drainToWatch(id))
+        expect(world.launches).toBe(2)
+        yield* lifecycle.runStep(yield* drainToWatch(id))
+        expect(world.launches).toBe(3)
+        yield* drainToWatch(id)
+        yield* waitUntilSuspended
+        yield* pollFor(4)
+        checksFinish(green)
+        yield* Effect.promise(() => world.aws.ends(at(70)))
+        const completed = yield* drain(id)
+        expect(completed).toMatchObject({
+          state: "complete",
+          pullRequestNumber: 7,
+          sessionId: "ses_remote",
+        })
+        expect(world.github).toEqual(["create draft", "mark ready", "merge"])
+        expect(
+          git(
+            world.remote,
+            "log",
+            "--format=%s",
+            `main..${pushedBranch(world)}`,
+          ),
+        ).toBe("fix: answer\nfix: answer\nfeat: answer")
+        expect(yield* Effect.promise(world.aws.state)).toBe("TERMINATED")
+
+        expect(yield* intervals).toEqual([
+          ["running", 0, 2],
+          ["running", 2, 3],
+          ["suspended", 3, 13],
+          ["running", 13, 14],
+          ["suspended", 14, 62],
+          ["running", 65, 66],
+          ["suspended", 66, 70],
+        ])
+        // Sydney ARM64 with 2 vCPUs and 4 GB costs US$0.254952 per hour.
+        const usd = (minutes: number) => (minutes / 60) * 0.254952
+        const spent = {
+          runningMs: 5 * minute,
+          suspendedMs: 62 * minute,
+          estimatedCostUsd: expect.closeTo(usd(5), 10),
+          grossSavingsUsd: expect.closeTo(usd(62), 10),
+        }
+        const usage = yield* lifecycle.remoteUsage(id)
+        expect(usage).toMatchObject(spent)
+        expect(
+          usage.attempts.map(({ state, runningMs }) => [state, runningMs]),
+        ).toEqual([
+          ["TERMINATED", 2 * minute],
+          ["TERMINATED", 2 * minute],
+          ["TERMINATED", minute],
+        ])
+        const statistics = (from: number | null, to: number) =>
+          lifecycle.remoteStatistics({
+            fromMs: from === null ? null : at(from).getTime(),
+            toMs: at(to).getTime(),
+          })
+        expect(yield* statistics(null, 71)).toMatchObject({
+          ...spent,
+          microvmCount: 3,
+          completedCount: 1,
+          averageCostUsd: expect.closeTo(usd(5), 10),
+        })
+        // Before the completion, only the second MicroVM was in use.
+        expect(yield* statistics(13, 62)).toMatchObject({
+          microvmCount: 1,
+          runningMs: minute,
+          suspendedMs: 48 * minute,
+          estimatedCostUsd: expect.closeTo(usd(1), 10),
+          completedCount: 0,
+          averageCostUsd: null,
+        })
+
+        // None of it used or gave away local capacity.
+        expect(local).toEqual(["running"])
+        yield* Deferred.succeed(release, undefined)
+        yield* Fiber.join(running)
+        yield* Fiber.join(waiting)
+        expect(local).toEqual(["running", "waiting"])
       }),
     )
   }))

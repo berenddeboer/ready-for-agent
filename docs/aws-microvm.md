@@ -202,8 +202,23 @@ Launch requires the Repository's GitHub token in Keymaxxer. The host also needs
 `curl` and AWS CLI v2. The GitHub default branch must contain a root `mise.toml`
 with a `bootstrap` task. The Harness clones that branch's commit into a fresh
 checkout, creates the ordinary implementation branch or continues the pushed one,
-and runs `mise install`
-then `mise run bootstrap`. The token retains its GitHub expiry.
+and runs `mise bootstrap`. That installs the system packages, then the tools,
+then runs the `bootstrap` task. The token retains its GitHub expiry.
+
+The worker image is a minimal Amazon Linux 2023 with little more than Git, curl,
+Bun and mise. Declare whatever else the Repository needs in its `mise.toml`:
+
+```toml
+[bootstrap.packages]
+"dnf:libatomic" = "latest" # Node 26 does not start without it
+"dnf:zip" = "latest"
+
+[tasks.bootstrap]
+run = "bun install --frozen-lockfile"
+```
+
+mise skips `dnf` packages on machines without `dnf`. The worker has no Docker, so
+tests that start containers cannot run there.
 
 Select the **Remote** badge to see each MicroVM's state, running and suspended
 time, remaining lifetime and estimated baseline compute cost in US dollars, with
@@ -570,7 +585,8 @@ without an execution role, so `iam:PassRole` is not needed either.
 }
 ```
 
-- **Launch:** `GetMicrovmImage` and `GetMicrovmImageVersion` check the image,
+- **Launch:** `sts:GetCallerIdentity`, which needs no permission, gives the
+  account in the image ARN. `GetMicrovmImage` and `GetMicrovmImageVersion` check the image,
   `RunMicrovm` starts it and `PassNetworkConnector` attaches internet egress
   and AWS HTTP ingress.
 - **Connection:** `CreateMicrovmAuthToken` issues the token for the MicroVM's

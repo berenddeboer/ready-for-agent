@@ -29,6 +29,7 @@ export class MicrovmEnded extends Error {}
 async function aws(
   binary: string,
   settings: RemoteExecution,
+  service: "lambda-microvms" | "sts",
   action: string,
   ...args: string[]
 ) {
@@ -36,7 +37,7 @@ async function aws(
     const cli = Bun.spawn(
       [
         binary,
-        "lambda-microvms",
+        service,
         action,
         ...args,
         `--profile=${settings.profile}`,
@@ -174,8 +175,7 @@ const setupFailures = new Map([
     "mise-config",
     "The GitHub default branch must contain a root mise.toml declaring a bootstrap task.",
   ],
-  ["mise-install", "mise install failed on the MicroVM."],
-  ["mise-bootstrap", "mise run bootstrap failed on the MicroVM."],
+  ["mise-bootstrap", "mise bootstrap failed on the MicroVM."],
   ["worker-setup", "The MicroVM could not initialize the checkout."],
 ])
 
@@ -272,7 +272,7 @@ async function openRecorded({
     saveAttempt,
   )
   const call = (action: string, ...args: string[]) =>
-    aws(awsBinary, attempt.settings, action, ...args)
+    aws(awsBinary, attempt.settings, "lambda-microvms", action, ...args)
   const get = async () => {
     const vm = await call("get-microvm", "--microvm-identifier", attempt.vmId)
     return { vm, state: await recorder.observe(attempt.vmId, vm) }
@@ -635,15 +635,20 @@ export async function launchRemoteCheckout({
 
   const imageName = `ready-for-agent-${settings.architecture.toLowerCase().replace("_", "-")}-${settings.memoryMiB}`
   const call = (action: string, ...args: string[]) =>
-    aws(awsBinary, settings, action, ...args)
-  const image = await call("get-microvm-image", "--image-identifier", imageName)
-  const { imageArn, latestActiveImageVersion: version } = image
+    aws(awsBinary, settings, "lambda-microvms", action, ...args)
   const prefix = `arn:aws:lambda:${settings.region}:`
+  const { Account } = await aws(
+    awsBinary,
+    settings,
+    "sts",
+    "get-caller-identity",
+  )
+  // AWS only finds an image by its ARN, not by its name.
+  const imageArn = `${prefix}${Account}:microvm-image:${imageName}`
+  const image = await call("get-microvm-image", "--image-identifier", imageArn)
+  const version = image.latestActiveImageVersion
   if (
-    typeof imageArn !== "string" ||
-    !imageArn.startsWith(prefix) ||
-    !/^\d{12}:microvm-image:/.test(imageArn.slice(prefix.length)) ||
-    !imageArn.endsWith(`:microvm-image:${imageName}`) ||
+    image.imageArn !== imageArn ||
     typeof version !== "string" ||
     !/^\d+(?:\.\d+)*$/.test(version)
   )

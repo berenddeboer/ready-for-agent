@@ -63,7 +63,7 @@ function removableImage(aws: Aws, target: SandboxTarget) {
       "lambda-microvms",
       "get-microvm-image",
       "--image-identifier",
-      target.image,
+      imageArn(target),
     )
     if (!image.missing && image.state !== "DELETED")
       throw refuse(

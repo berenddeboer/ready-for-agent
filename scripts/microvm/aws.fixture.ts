@@ -29,6 +29,14 @@ const stacks = () =>
     .map(readJson)
 const imageArn = (image: string) =>
   `arn:aws:lambda:${region}:${account}:microvm-image:${image}`
+/** AWS looks images up by ARN and refuses their names. */
+const requestedImage = () => {
+  const identifier = option("image-identifier")
+  const image = identifier.split(":").at(-1) ?? ""
+  if (identifier !== imageArn(image))
+    fail("ValidationException", `Invalid ARN format: ${identifier}`)
+  return image
+}
 function fail(Code: string, Message = "synthetic-secret"): never {
   process.stderr.write(JSON.stringify({ Code, Message }))
   process.exit(254)
@@ -48,7 +56,7 @@ switch (action) {
     break
   }
   case "get-microvm-image": {
-    const image = option("image-identifier")
+    const image = requestedImage()
     if (!existsSync(`stack-${image}`)) fail("ResourceNotFoundException")
     send({
       imageArn: imageArn(image),
@@ -60,7 +68,7 @@ switch (action) {
     break
   }
   case "get-microvm-image-version": {
-    const inputs = readJson(`stack-${option("image-identifier")}.inputs`)
+    const inputs = readJson(`stack-${requestedImage()}.inputs`)
     const parameter = (key: string) =>
       inputs.args
         .find((arg: string) => arg.startsWith(`${key}=`))
