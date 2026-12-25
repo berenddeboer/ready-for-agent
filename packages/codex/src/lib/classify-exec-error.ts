@@ -174,7 +174,8 @@ const classifyStructured = (
  */
 export const classifyCodexExecFailure = (input: {
   readonly error: unknown
-  readonly now?: number
+  /** Epoch ms that relative retry delays count from. */
+  readonly now: number
 }): CodexExecFailureClassification => {
   const record = isRecord(input.error) ? input.error : undefined
   const message =
@@ -200,7 +201,7 @@ export const classifyCodexExecFailure = (input: {
     classification === "retryable_provider_error" && record !== undefined
       ? extractProviderRetryAt({
           data: record,
-          now: input.now ?? Date.now(),
+          now: input.now,
         })
       : undefined
   return {

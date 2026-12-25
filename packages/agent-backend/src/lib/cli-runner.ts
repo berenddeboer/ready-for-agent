@@ -1,4 +1,4 @@
-import { Deferred, Duration, Effect, Ref, Result, Stream } from "effect"
+import { Clock, Deferred, Duration, Effect, Ref, Result, Stream } from "effect"
 import type { PlatformError } from "effect/PlatformError"
 import { ChildProcess, type ChildProcessSpawner } from "effect/process"
 import type { ChildProcessHandle } from "effect/process/ChildProcessSpawner"
@@ -133,7 +133,8 @@ export type RunCliTurnInput = {
   readonly onSessionId?: OnSessionId
   readonly onTerminalReply?: StartTurnInput["onTerminalReply"]
   readonly trackInvocation?: TrackOwnedInvocation
-  readonly parseLine: (line: string) => CliLineEvent
+  /** `now` is the Effect Clock time (epoch ms) when the line was read. */
+  readonly parseLine: (line: string, now: number) => CliLineEvent
   readonly observerLabel?: string
   /** Agent Model for this turn, copied onto a failing exit when known. */
   readonly model?: string
@@ -378,7 +379,10 @@ export const runCliTurn = (
                   return acc
                 }
 
-                const event = input.parseLine(line)
+                const event = input.parseLine(
+                  line,
+                  yield* Clock.currentTimeMillis,
+                )
                 const sessionId = event.sessionId ?? acc.sessionId
                 // Only the adapter's validated terminal event can supply a
                 // reply. Don't wait for process termination or pipe drainage.

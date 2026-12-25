@@ -1,5 +1,5 @@
 import { homedir } from "node:os"
-import { Deferred, Duration, Effect, Layer, Ref, Stream } from "effect"
+import { Clock, Deferred, Duration, Effect, Layer, Ref, Stream } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import {
   AGENT_BACKEND_IDS,
@@ -35,6 +35,7 @@ import {
   shouldUsePromptStdin,
   withOpenCodeServer,
 } from "./build-args.js"
+import { settleModelCatalog } from "./catalog-settle.js"
 import { makeOpencodeEnvironment } from "./environment.js"
 import type { OpencodeConfigError } from "./errors.js"
 import {
@@ -51,7 +52,6 @@ import {
 } from "./opencode-db-path.js"
 import { readRegisteredEndpoint } from "./opencode-v2-client.js"
 import { classifyOpencodeReadError } from "./opencode-v2-compatibility.js"
-import type { OpencodeV2Reader } from "./opencode-v2-read.js"
 import { startTemporaryOpenCodeServer } from "./owned-server.js"
 import { parseAssistantTextFromLine } from "./parse-assistant-text.js"
 import { parseCommandTaskResultFromLine } from "./parse-command-task-result.js"
@@ -68,12 +68,7 @@ import {
   parseProviderRetryAtFromLine,
   parseV2ErrorMessageFromLine,
 } from "./parse-error-classification.js"
-import {
-  OPENCODE_CATALOG_EMPTY_MESSAGE,
-  OPENCODE_CATALOG_MALFORMED_MESSAGE,
-  parseOpencodeModelCatalog,
-  providerConfigActive,
-} from "./parse-model-catalog.js"
+import { OPENCODE_CATALOG_MALFORMED_MESSAGE } from "./parse-model-catalog.js"
 import { parseSessionIdFromLine } from "./parse-session-id.js"
 import { runStoppableTurn } from "./plain-prompt-stop.js"
 import {
@@ -102,6 +97,7 @@ import {
   type OpencodeStartupProbe,
   connectStartupReader,
   makeOpencodeStartupProbe,
+  makeStartupReaderResolver,
   observeOpencodeStartupActivity,
 } from "./startup-activity.js"
 import type { OpencodeLayerOptions } from "./types.js"
@@ -109,7 +105,6 @@ import type { OpencodeLayerOptions } from "./types.js"
 const DEFAULT_TIMEOUT = Duration.minutes(30)
 const DEFAULT_BINARY = "opencode"
 const CATALOG_SETTLE_TIMEOUT_MS = 5_000
-const CATALOG_SETTLE_POLL_MS = 150
 
 const OPENCODE_V2_REQUIRED_MESSAGE =
   "OpenCode 2 is required. This CLI is not OpenCode 2. Install OpenCode 2, then Recheck Agent Backend."
@@ -305,49 +300,21 @@ export const Opencode = {
                 }),
                 (server) => Effect.promise(() => server.dispose()),
               )
-              const deadline = Date.now() + settleWindowMs
-              let empty = false
-              const read = (path: "/api/plugin" | "/api/model") =>
-                runCliCapture({
-                  spawner,
-                  backend: OPENCODE_BACKEND,
-                  binary,
-                  args: withOpenCodeServer(
-                    buildModelCatalogApiArgs({ directory: input.cwd, path }),
-                    server.baseUrl,
-                  ),
-                  cwd: input.cwd,
-                  env: { ...env, OPENCODE_PASSWORD: server.password },
-                  timeout: Duration.millis(Math.max(1, deadline - Date.now())),
-                }).pipe(
-                  // Expiry in a final retry must preserve an observed empty catalog.
-                  Effect.mapError((error) =>
-                    empty && error instanceof AgentBackendTimeoutError
-                      ? new AgentBackendConfigError({
-                          message: OPENCODE_CATALOG_EMPTY_MESSAGE,
-                        })
-                      : error,
-                  ),
-                )
-
-              // OpenCode publishes the plugin inventory after registration.
-              // Even identical nonempty model snapshots can precede this.
-              while (Date.now() < deadline) {
-                const active = providerConfigActive(
-                  (yield* read("/api/plugin")).stdout,
-                )
-                if (active) {
-                  const models = yield* read("/api/model")
-                  const catalog = parseOpencodeModelCatalog(models.stdout)
-                  if (catalog.kind !== "empty") return catalog
-                  empty = true
-                }
-                yield* Effect.sleep(Duration.millis(CATALOG_SETTLE_POLL_MS))
-              }
-              return yield* new AgentBackendConfigError({
-                message: empty
-                  ? OPENCODE_CATALOG_EMPTY_MESSAGE
-                  : "OpenCode provider configuration did not become ready. Recheck Agent Backend.",
+              return yield* settleModelCatalog({
+                settleWindowMs,
+                read: (path, timeout) =>
+                  runCliCapture({
+                    spawner,
+                    backend: OPENCODE_BACKEND,
+                    binary,
+                    args: withOpenCodeServer(
+                      buildModelCatalogApiArgs({ directory: input.cwd, path }),
+                      server.baseUrl,
+                    ),
+                    cwd: input.cwd,
+                    env: { ...env, OPENCODE_PASSWORD: server.password },
+                    timeout,
+                  }),
               })
             }),
           )
@@ -363,40 +330,15 @@ export const Opencode = {
           }
         })
 
-        // Cache a discovered reader so startup polls do not rediscover on every
-        // tick. Misses retry with backoff so a service that is still starting
-        // can disarm the window later, without hammering discovery.
-        let cachedStartupReader: OpencodeV2Reader | undefined
-        let lastStartupReaderAttemptMs = 0
-        const STARTUP_READER_RETRY_MS = 2_000
-
-        const resolveStartupReader =
-          async (): Promise<OpencodeV2Reader | null> => {
-            if (cachedStartupReader !== undefined) {
-              return cachedStartupReader
-            }
-            const now = Date.now()
-            if (
-              lastStartupReaderAttemptMs > 0 &&
-              now - lastStartupReaderAttemptMs < STARTUP_READER_RETRY_MS
-            ) {
-              return null
-            }
-            lastStartupReaderAttemptMs = now
-            const reader = await connectStartupReader({
-              ...(readerServer === undefined ? {} : { server: readerServer }),
-            })
-            if (reader !== null) {
-              cachedStartupReader = reader
-            }
-            return reader
-          }
-
         const startupProbe: OpencodeStartupProbe =
           options.startupActivityProbe ??
           makeOpencodeStartupProbe({
             ...(readerServer === undefined ? {} : { server: readerServer }),
-            resolveReader: resolveStartupReader,
+            resolveReader: makeStartupReaderResolver(() =>
+              connectStartupReader({
+                ...(readerServer === undefined ? {} : { server: readerServer }),
+              }),
+            ),
           })
 
         const turnEnvironment = (cwd: string): Record<string, string> => ({
@@ -805,6 +747,8 @@ export const Opencode = {
           }
           // Snapshot just before spawn so only post-spawn task/child activity
           // disarms the startup window (not historical review attempts).
+          // Compared with timestamps OpenCode itself writes, so this is the
+          // machine's time rather than the Effect Clock.
           const startedAfterMs = Date.now()
           const knownSessionId = input.sessionId
           const queuePrompt =
@@ -1167,12 +1111,12 @@ export const Opencode = {
                     }
                   : {}),
                 observerLabel: "OpenCode",
-                parseLine: (line) => {
+                parseLine: (line, now) => {
                   const sessionId = parseSessionIdFromLine(line)
                   const errorClassification =
                     parseErrorClassificationFromLine(line)
                   const errorMessage = parseV2ErrorMessageFromLine(line)
-                  const retryAt = parseProviderRetryAtFromLine(line)
+                  const retryAt = parseProviderRetryAtFromLine(line, now)
                   const parsed = {
                     ...(sessionId !== undefined ? { sessionId } : {}),
                     ...(errorClassification !== undefined
@@ -1260,6 +1204,7 @@ export const Opencode = {
                     cwd: input.cwd,
                     sessionId: streamed.sessionId,
                     model: input.model,
+                    now: yield* Clock.currentTimeMillis,
                   })
                 }
                 return { sessionId: streamed.sessionId, ...outcome.reply }

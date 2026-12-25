@@ -1,10 +1,12 @@
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import type { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
-import { Cause, Effect, ManagedRuntime, Option } from "effect"
+import { Cause, Effect, Fiber, ManagedRuntime, Option } from "effect"
+import { TestClock } from "effect/testing"
 import {
   KeymaxxerService,
   type KeymaxxerToolClient,
   type KeymaxxerUpstreamClient,
+  type SidecarFetch,
   closeStreamableHttpClient,
   parseSidecarUrl,
   sidecarKeymaxxerLayer,
@@ -247,6 +249,84 @@ describe("sidecar-backed Keymaxxer layer", () => {
     } finally {
       await facade.stop()
     }
+  })
+
+  const initializeWith = (fetch: SidecarFetch) =>
+    Effect.gen(function* () {
+      const keymaxxer = yield* KeymaxxerService
+      yield* keymaxxer.initialize
+    }).pipe(
+      Effect.provide(
+        sidecarKeymaxxerLayer("http://127.0.0.1:6057/capability/mcp", {
+          fetch,
+        }),
+      ),
+    )
+
+  /** Let real promise callbacks run between steps of virtual time. */
+  const advance = (steps: number) =>
+    Effect.gen(function* () {
+      for (let step = 0; step < steps; step++) {
+        yield* Effect.promise(() => Bun.sleep(0))
+        yield* TestClock.adjust("100 millis")
+      }
+      yield* Effect.promise(() => Bun.sleep(0))
+    })
+
+  test("retries a refused startup probe every 100 ms for five seconds", async () => {
+    let attempts = 0
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const starting = yield* initializeWith(async () => {
+          attempts += 1
+          throw new Error("connection refused")
+        }).pipe(Effect.flip, Effect.forkChild)
+        yield* advance(49)
+        expect(attempts).toBe(50)
+        expect(starting.pollUnsafe()).toBeUndefined()
+        yield* advance(1)
+        expect(yield* Fiber.join(starting)).toMatchObject({
+          _tag: "KeymaxxerError",
+          operation: "initialize",
+        })
+        expect(attempts).toBe(51)
+      }).pipe(Effect.provide(TestClock.layer())),
+    )
+  })
+
+  test("aborts a startup probe that never answers when the window closes", async () => {
+    let signal: AbortSignal | null | undefined
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const starting = yield* initializeWith((_, init) => {
+          signal = init?.signal
+          return new Promise(() => {})
+        }).pipe(Effect.flip, Effect.forkChild)
+        yield* TestClock.adjust("4999 millis")
+        expect(signal?.aborted).toBe(false)
+        yield* TestClock.adjust("1 millis")
+        expect((yield* Fiber.join(starting)).operation).toBe("initialize")
+        expect(signal?.aborted).toBe(true)
+      }).pipe(Effect.provide(TestClock.layer())),
+    )
+  })
+
+  test("interrupting startup aborts the probe in flight", async () => {
+    let signal: AbortSignal | null | undefined
+    const probing = Promise.withResolvers<void>()
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const starting = yield* initializeWith((_, init) => {
+          signal = init?.signal
+          probing.resolve()
+          return new Promise(() => {})
+        }).pipe(Effect.forkChild)
+        yield* Effect.promise(() => probing.promise)
+        expect(signal?.aborted).toBe(false)
+        yield* Fiber.interrupt(starting)
+        expect(signal?.aborted).toBe(true)
+      }),
+    )
   })
 
   test("fails closed on invalid capability URL", async () => {

@@ -1,6 +1,6 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
-import { Effect, Layer } from "effect"
+import { Clock, Effect, Layer } from "effect"
 import {
   type KeymaxxerToolClient,
   makeKeymaxxerClientService,
@@ -80,6 +80,7 @@ export const sidecarKeymaxxerLayer = (
     KeymaxxerService,
     Effect.gen(function* () {
       const parsed = yield* parseSidecarUrlEffect(value)
+      const startedAt = yield* Clock.currentTimeMillis
       const managed = yield* Effect.acquireRelease(
         Effect.sync(() =>
           makeKeymaxxerClientService({
@@ -87,7 +88,7 @@ export const sidecarKeymaxxerLayer = (
               options.createClient ??
               (() => createStreamableHttpClient(parsed.url)),
             failureMessage: () => "Keymaxxer sidecar request failed",
-            initialize: waitForTcp(parsed, options),
+            initialize: waitForTcp(parsed, options, startedAt),
           }),
         ),
         (managed) => managed.close,
@@ -99,35 +100,43 @@ export const sidecarKeymaxxerLayer = (
 const waitForTcp = (
   parsed: ParsedSidecarUrl,
   options: SidecarLayerOptions,
+  startedAt: number,
 ): Effect.Effect<void, KeymaxxerError> => {
   const fetchImplementation = options.fetch ?? globalThis.fetch
   const retryDelayMs = options.retryDelayMs ?? 100
   const startupTimeoutMs = options.startupTimeoutMs ?? 5_000
-  const startedAt = Date.now()
+  const requestFailed = () =>
+    keymaxxerError("initialize", "Keymaxxer sidecar request failed")
+  const remainingMs = Clock.currentTimeMillis.pipe(
+    Effect.map((now) => startupTimeoutMs - (now - startedAt)),
+  )
 
   const attempt = (): Effect.Effect<void, KeymaxxerError> =>
-    Effect.tryPromise({
-      try: async () => {
-        const remainingMs = Math.max(
-          1,
-          startupTimeoutMs - (Date.now() - startedAt),
-        )
+    remainingMs.pipe(
+      Effect.flatMap((remaining) =>
         // Any HTTP response proves TCP listen; wrong path is intentionally 404.
-        await fetchImplementation(`http://${parsed.hostname}:${parsed.port}/`, {
-          signal: AbortSignal.timeout(remainingMs),
-        })
-      },
-      catch: () =>
-        keymaxxerError("initialize", "Keymaxxer sidecar request failed"),
-    }).pipe(
-      Effect.catchIf(
-        () => true,
-        (error): Effect.Effect<void, KeymaxxerError> =>
-          Date.now() - startedAt >= startupTimeoutMs
-            ? Effect.fail(error)
-            : Effect.sleep(`${retryDelayMs} millis`).pipe(
-                Effect.flatMap(attempt),
-              ),
+        Effect.tryPromise({
+          try: (signal) =>
+            fetchImplementation(`http://${parsed.hostname}:${parsed.port}/`, {
+              signal,
+            }),
+          catch: requestFailed,
+        }).pipe(
+          Effect.timeoutOrElse({
+            duration: Math.max(1, remaining),
+            orElse: () => Effect.fail(requestFailed()),
+          }),
+        ),
+      ),
+      Effect.asVoid,
+      Effect.catch((error) =>
+        remainingMs.pipe(
+          Effect.flatMap((remaining) =>
+            remaining <= 0
+              ? Effect.fail(error)
+              : Effect.sleep(retryDelayMs).pipe(Effect.flatMap(attempt)),
+          ),
+        ),
       ),
       Effect.withSpan("KeymaxxerService.waitForTcp"),
     )

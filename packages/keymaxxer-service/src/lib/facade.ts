@@ -46,6 +46,11 @@ export type FacadeHandle = {
 export type StartFacadeOptions = {
   readonly port?: number
   readonly host?: string
+  /**
+   * Epoch ms compared with a caller's deadline. The facade is a Promise-based
+   * server in its own process, with no Effect runtime, so it reads the machine
+   * clock unless a test supplies one.
+   */
   readonly now?: () => number
   readonly environment?: Partial<Record<string, string | undefined>>
   readonly keymaxxerCommand?: { command: string; args: string[] }

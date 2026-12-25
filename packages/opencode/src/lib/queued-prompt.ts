@@ -1,5 +1,5 @@
 import { ClientError, OpenCode } from "@opencode/client"
-import { Cause, Duration, Effect, Exit, Option, Schedule } from "effect"
+import { Cause, Clock, Duration, Effect, Exit, Option, Schedule } from "effect"
 import {
   AgentBackendConfigError,
   AgentBackendMalformedOutputError,
@@ -460,6 +460,7 @@ export const runQueuedPrompt = (input: {
           cwd: input.cwd,
           sessionId: sessionID,
           model: input.model,
+          now: yield* Clock.currentTimeMillis,
         })
       }
       return yield* new AgentBackendMalformedOutputError({

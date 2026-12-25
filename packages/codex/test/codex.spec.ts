@@ -3,6 +3,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { BunServices } from "@effect/platform-bun"
 import { Deferred, Effect, Exit, Fiber, Layer } from "effect"
+import { TestClock } from "effect/testing"
 import {
   AgentBackend,
   AgentBackendConfigError,
@@ -994,7 +995,7 @@ describe("Codex AgentBackend adapter (Agent Turns)", () => {
   })
 
   it("keeps a trustworthy retry deadline for a structured rate limit", async () => {
-    const before = Date.now()
+    const now = Date.parse("2026-08-15T12:00:00.000Z")
     await withExecutable(
       [
         `printf '%s\\n' '{"type":"thread.started","thread_id":"rate-thread"}'`,
@@ -1003,14 +1004,17 @@ describe("Codex AgentBackend adapter (Agent Turns)", () => {
       ].join("\n"),
       async (binary) => {
         const error = await Effect.runPromise(
-          startTurn(binary, "2 seconds").pipe(Effect.flip),
+          TestClock.setTime(now).pipe(
+            Effect.andThen(startTurn(binary, "2 seconds")),
+            Effect.flip,
+            Effect.provide(TestClock.layer()),
+          ),
         )
         expect(error).toBeInstanceOf(AgentBackendExitError)
         if (error instanceof AgentBackendExitError) {
           expect(error.classification).toBe("retryable_provider_error")
           expect(error.providerCode).toBe("rate_limit_exceeded")
-          expect(error.retryAt).toBeGreaterThanOrEqual(before + 29_000)
-          expect(error.retryAt).toBeLessThanOrEqual(Date.now() + 31_000)
+          expect(error.retryAt).toBe(now + 30_000)
         }
       },
     )
