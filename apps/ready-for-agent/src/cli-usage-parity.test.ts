@@ -22,6 +22,7 @@ const PUBLIC_COMMANDS = [
   "set-model",
   "status",
   "jump",
+  "sandbox",
   "skills",
 ] as const
 
@@ -546,6 +547,7 @@ describe("operator CLI Usage contract", () => {
       "set-model": "write",
       status: "read",
       jump: "destructive",
+      sandbox: "read",
       skills: "read",
     })
 

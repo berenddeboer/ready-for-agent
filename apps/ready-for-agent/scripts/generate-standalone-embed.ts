@@ -2,6 +2,7 @@
 import { mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs"
 import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import { workerArchive } from "../../../scripts/microvm/archive.ts"
 import {
   assertClientDistMatchesProductVersion,
   readLauncherVersion,
@@ -91,6 +92,9 @@ export const embeddedShellHtmlPath: string = ${shellImport} as unknown as string
 `
 
 writeFileSync(assetsOut, assetsContent)
+
+// `sandbox deploy` uploads this. Building it needs the source and Bun.
+writeFileSync(join(outDir, "worker.zip"), await (await workerArchive()).bytes())
 
 const { version } = writeReadyForAgentVersionFiles(productVersion)
 

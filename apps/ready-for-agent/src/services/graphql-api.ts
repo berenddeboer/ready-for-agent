@@ -18,6 +18,7 @@ import {
   HARNESS_VERSION_MISMATCH_CODE,
   describeGraphqlFailure,
 } from "../graphql-error.ts"
+import type { SandboxSettings } from "../sandbox/target.ts"
 import { ApplicationConfig } from "./application-config.ts"
 
 const jsonMediaType = (contentType: string | null): string | undefined => {
@@ -399,6 +400,11 @@ export class GraphqlApi extends Context.Service<
     readonly workItemBySessionId: (
       sessionId: string,
     ) => Effect.Effect<SessionWorkItemLookup, GraphqlRequestFailed>
+    /** The saved Remote execution settings, or null when not configured. */
+    readonly remoteExecution: Effect.Effect<
+      SandboxSettings | null,
+      GraphqlRequestFailed
+    >
   }
 >()("ready-for-agent/GraphqlApi") {
   static readonly layer = Layer.effect(
@@ -1182,7 +1188,26 @@ export class GraphqlApi extends Context.Service<
         },
       )
 
+      const remoteExecution = Effect.tryPromise({
+        try: () =>
+          executeGraphql(async () => {
+            const { config } = await client.query({
+              config: {
+                remoteExecution: {
+                  profile: true,
+                  region: true,
+                  architecture: true,
+                  memoryMiB: true,
+                },
+              },
+            })
+            return config.remoteExecution ?? null
+          }),
+        catch: mapFailure,
+      }).pipe(Effect.withSpan("GraphqlApi.remoteExecution"))
+
       return {
+        remoteExecution,
         addRepository,
         listRepositories,
         intakeCandidates,

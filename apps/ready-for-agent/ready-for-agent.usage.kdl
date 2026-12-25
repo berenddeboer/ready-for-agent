@@ -6,7 +6,7 @@ name "Ready for Agent"
 bin "ready-for-agent"
 license "MIT"
 repository "https://github.com/berenddeboer/ready-for-agent"
-about "Ready for Agent operator binary (start Harness, add repositories, intake, retry, set-model, Kanban status, jump, skills). Default invocation is write (same as start)."
+about "Ready for Agent operator binary (start Harness, add repositories, intake, retry, set-model, Kanban status, jump, sandbox, skills). Default invocation is write (same as start)."
 long_about #"""
 Default invocation (`ready-for-agent`) starts the Harness. It is classified write, matching `start`.
 
@@ -22,7 +22,7 @@ ALLOWED_HOSTS
   Comma-separated additional allowed hostnames for the dev server. The --allowed-hosts flag wins when given.
 
 READY_FOR_AGENT_GRAPHQL_URL
-  GraphQL endpoint for finite commands (add, candidates, intake, retry, set-model, status, jump). Defaults to http://127.0.0.1:6056/graphql. Does not start the Harness. `skills` is offline and does not use this variable.
+  GraphQL endpoint for finite commands (add, candidates, intake, retry, set-model, status, jump, sandbox). Defaults to http://127.0.0.1:6056/graphql. Does not start the Harness. `skills` is offline and does not use this variable.
 """#
 
 flag "-h --help" help="Show help information" global=#true
@@ -106,6 +106,28 @@ cmd "status" help="Print the current six-lane Kanban status as versioned JSON (o
 cmd "jump" help="Continue a Work Item Session (Interactive Session Continuation). In tmux, Jump starts your interactive shell in the worktree, lets that shell's normal startup run, then replaces the shell with the agent from the shell's PATH. Outside tmux, Jump keeps the invoking terminal's environment and PATH. Enable direnv, mise, or similar tools in your own shell startup if you use them; Jump does not configure them. Tmux can still supply variables from the server, and Jump does not remove that baseline. Shell startup that reads terminal input, replaces the shell, or activates the environment asynchronously is unsupported." effect="destructive" {
   arg "<session-id>" help="Opaque backend Session ID to continue"
   example "ready-for-agent jump 85312e9f-9c57-42ef-9757-b2512cee57cd" header="Jump" help="Continue the Work Item Session in the current terminal or tmux. In tmux the worktree shell starts first."
+}
+
+cmd "sandbox" help="Manage the AWS Lambda MicroVM image for remote execution, using the settings saved in the Harness (requires AWS CLI v2)" effect="read" subcommand_required=#true {
+  example "ready-for-agent sandbox status" header="Check the image" help="Show whether the image for the saved settings is ready"
+  cmd "status" help="Show whether the MicroVM image for the saved Remote execution settings is ready, absent, building, failed or inaccessible. Read-only" effect="read" {
+    flag "--profile <name>" help="AWS profile for this operation only. Must belong to the saved profile's account. Default: the profile saved in Harness Settings"
+    flag "--account <id>" help="Stop unless the profile belongs to this 12-digit AWS account ID"
+    example "ready-for-agent sandbox status" header="Sandbox status" help="Check the image with the saved profile"
+  }
+  cmd "deploy" help="Create or update the AWS build resources and the MicroVM image for the saved Remote execution settings, and wait for the build. Never launches a MicroVM" effect="write" {
+    flag "--profile <name>" help="AWS profile for this operation only. Must belong to the saved profile's account. Default: the profile saved in Harness Settings"
+    flag "--account <id>" help="Stop unless the profile belongs to this 12-digit AWS account ID"
+    example "ready-for-agent sandbox deploy" header="Deploy" help="Deploy with the saved settings and profile"
+    example "ready-for-agent sandbox deploy --profile build-admin" header="Deploy with an administrative profile" help="Use another profile of the same account, once"
+  }
+  cmd "destroy" help="Remove the MicroVM image for the saved Remote execution settings after confirmation. Refuses while a MicroVM uses it, including a suspended one" effect="destructive" {
+    flag "--profile <name>" help="AWS profile for this operation only. Must belong to the saved profile's account. Default: the profile saved in Harness Settings"
+    flag "--account <id>" help="Stop unless the profile belongs to this 12-digit AWS account ID"
+    flag "--build-resources" help="Also remove the region's shared build resources, if no other image needs them"
+    example "ready-for-agent sandbox destroy --profile build-admin" header="Destroy" help="Show what would be removed and ask for confirmation"
+    example "ready-for-agent sandbox destroy --profile build-admin --build-resources" header="Remove everything" help="Also remove the shared bucket, role and build logs when unused"
+  }
 }
 
 cmd "skills" help="Discover version-matched agent skills bundled with this CLI (offline; aliases skills list)" effect="read" {
