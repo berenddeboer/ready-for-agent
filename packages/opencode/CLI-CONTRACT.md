@@ -269,7 +269,9 @@ directory and names in `plugins` of `OPENCODE_CONFIG_CONTENT`. A turn whose
 directory is `machine:~/path` uses the HTTP API before `run --session`:
 
 - `POST /api/session` creates the Session in a neutral host directory, with the
-  checkout in its metadata.
+  checkout in its metadata. A continued Session first gets its checkout through
+  `PATCH /api/session/{id}`, so that it can move to a new Machine when its
+  MicroVM was replaced.
 - `POST /api/rpc/{pluginID}/enter` makes the plugin call
   the built-in `cd` tool, which is the only way to set a Machine directory. The
   turn starts only when that succeeds.

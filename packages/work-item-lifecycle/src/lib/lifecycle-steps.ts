@@ -240,6 +240,14 @@ export interface LifecycleStepsShape {
   readonly requireRemoteCheckout?: (
     repositoryId: string,
   ) => Effect.Effect<void, RemoteExecutionUnavailableError>
+  /** Connects to a remote checkout, or fails when that is not possible. */
+  readonly requireRemoteConnection?: (
+    directory: string,
+  ) => Effect.Effect<void, LifecycleStepError>
+  /** What Retry can recover once a Work Item's remote checkout is lost. */
+  readonly describeRemoteRecovery?: (
+    context: LifecycleStepContext,
+  ) => Effect.Effect<string>
   readonly createWorktree: (
     context: LifecycleStepContext,
   ) => Effect.Effect<CreateWorktreeResult, LifecycleStepError>

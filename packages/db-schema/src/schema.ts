@@ -591,9 +591,8 @@ export const remoteCheckoutAttempt = snakeCase.table(
   {
     /** Also the AWS client token and the OpenCode Machine name. */
     id: text().primaryKey(),
-    workItemId: text()
-      .notNull()
-      .references(() => workItem.id, { onDelete: "cascade" }),
+    /** Null once Reset erased the Work Item; the usage still counts. */
+    workItemId: text().references(() => workItem.id, { onDelete: "set null" }),
     /** JSON remote execution settings used for this launch. */
     settings: text().notNull(),
     /** Null until AWS confirms an identity. */

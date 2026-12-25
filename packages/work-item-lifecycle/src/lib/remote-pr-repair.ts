@@ -33,9 +33,10 @@ export const withRemotePrCheckout = <A, E, R>(
     const remote = yield* RemoteCheckout
     const requireConnected = remote.run({ directory, command: "true" }).pipe(
       Effect.mapError(
-        ({ message }) =>
+        (cause) =>
           new LifecycleStepFailedError({
-            message: `${message} ${WITHOUT_CHECKOUT}`,
+            message: `${cause.message} ${WITHOUT_CHECKOUT}`,
+            cause,
           }),
       ),
     )

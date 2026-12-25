@@ -146,10 +146,7 @@ const setupFailures = new Map([
     "clone",
     "Git clone failed. Check repository access and MicroVM internet egress.",
   ],
-  [
-    "branch",
-    "Could not create the implementation branch from the GitHub default branch.",
-  ],
+  ["branch", "Could not check out the implementation branch from GitHub."],
   [
     "mise-config",
     "The GitHub default branch must contain a root mise.toml declaring a bootstrap task.",

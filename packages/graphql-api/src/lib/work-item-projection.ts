@@ -359,7 +359,8 @@ export const workItemCanRetry = (workItem: WorkItemRecord): boolean => {
 export const workItemCanAutonomousRetry = (workItem: WorkItemRecord): boolean =>
   workItemCanRetry(workItem) &&
   !workItem.paused &&
-  !isInterruptedWithPausedReason(workItem)
+  !isInterruptedWithPausedReason(workItem) &&
+  latestStepRun(workItem)?.reasonCode !== STEP_RUN_REASON.remoteCheckoutLost
 
 export const workItemStatus = (
   workItem: WorkItemRecord,

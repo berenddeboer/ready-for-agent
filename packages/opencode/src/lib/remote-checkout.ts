@@ -159,7 +159,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 /** Errors never include the response: it can hold prompts or credentials. */
 const request = (
   server: RemoteCheckoutServer,
-  method: "GET" | "POST" | "DELETE",
+  method: "GET" | "POST" | "PATCH" | "DELETE",
   path: string,
   body?: unknown,
 ) =>
@@ -252,6 +252,19 @@ export const createRemoteSession = (
     ],
   }).pipe(Effect.as(id))
 }
+
+/**
+ * Assign an existing session to a checkout. It keeps its history when a new
+ * Machine replaces a lost one.
+ */
+export const assignRemoteSession = (
+  server: RemoteCheckoutServer,
+  directory: string,
+  sessionID: string,
+) =>
+  request(server, "PATCH", `/api/session/${encodeURIComponent(sessionID)}`, {
+    metadata: { [CHECKOUT_KEY]: directory },
+  })
 
 /** Put the session in its checkout, or fail before any turn starts. */
 export const enterRemoteCheckout = (

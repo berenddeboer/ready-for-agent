@@ -363,6 +363,47 @@ const loadOpenDecisionRequest = (context: LifecycleStepContext) =>
       : null
   })
 
+/**
+ * Tell a continued Session that its files are gone. The Session remembers
+ * edits that a replaced remote checkout does not have.
+ */
+const checkoutReplacedNotice = (context: LifecycleStepContext) =>
+  Effect.gen(function* () {
+    if (!context.remote || priorSessionId(context) === null) return []
+    const sql = yield* SqlClient.SqlClient
+    const lost = yield* sql
+      .unsafe(
+        `SELECT 1 FROM step_run
+         WHERE work_item_id = ? AND status = 'failed' AND reason_code = ?
+           AND rowid > COALESCE((
+             SELECT MAX(rowid) FROM step_run
+             WHERE work_item_id = ? AND step = 'implement'
+               AND status = 'succeeded'
+           ), 0)
+         LIMIT 1`,
+        [
+          context.workItemId,
+          STEP_RUN_REASON.remoteCheckoutLost,
+          context.workItemId,
+        ],
+      )
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new LifecycleStepFailedError({
+              message:
+                "Could not read the checkout history. Retry Implement when the database is available.",
+              cause,
+            }),
+        ),
+      )
+    return lost.length === 0
+      ? []
+      : [
+          "The machine this Session worked on was lost and replaced with a fresh clone. Files and commits that were not pushed to GitHub before that no longer exist, whatever this Session remembers. Inspect the checkout and its Git log first, then redo the missing work. Keep anything already redone in this checkout.",
+        ]
+  })
+
 const implementTurnSettings = (
   {
     model,
@@ -561,16 +602,21 @@ const runImplementTurn = ({
     )
     const continuing =
       existingSessionId !== null && retry?.reason !== "initial_not_submitted"
+    const replaced = yield* checkoutReplacedNotice(context)
     const prompt =
       continuation && continuing
-        ? continuationPrompt(
-            context,
-            continuation,
-            yield* ensureScopeHandoff(context, worktreePath),
-            pendingInputs,
-            decision?.request,
-          )
+        ? [
+            ...replaced,
+            continuationPrompt(
+              context,
+              continuation,
+              yield* ensureScopeHandoff(context, worktreePath),
+              pendingInputs,
+              decision?.request,
+            ),
+          ].join("\n\n")
         : [
+            ...replaced,
             ...(retry && existingSessionId === null
               ? [
                   "The previous session is unavailable. Recover from the existing worktree and scope notes; preserve completed work and finish only outstanding tasks.",

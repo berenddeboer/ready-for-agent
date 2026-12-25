@@ -76,6 +76,7 @@ export const STEP_RUN_REASONS = [
   "pr_merged",
   "pr_status_checks_unresolved",
   "provider_recovery_exhausted",
+  "remote_checkout_lost",
   "reset",
   "review_accepted",
   "review_applying_findings",
@@ -149,6 +150,8 @@ export const STEP_RUN_REASON = {
   prStatusChecksUnresolved: "pr_status_checks_unresolved",
   /** Automatic Provider Recovery stopped because elapsed waiting from the episode start exceeded the configured maximum. The Session and worktree are retained for explicit Retry. */
   providerRecoveryExhausted: "provider_recovery_exhausted",
+  /** The Step Run needed the remote checkout of an Implement Remotely Work Item, but its machine has ended, so unpushed work is lost. Session history and pushed commits remain. Only an explicit Retry may replace the checkout; Autonomous Retry does not. */
+  remoteCheckoutLost: "remote_checkout_lost",
   /** The Step Run was cancelled because the operator reset the Work Item. */
   reset: "reset",
   /** A successful Review that accepted low-severity remediation without a full rerun. */
@@ -210,6 +213,7 @@ export const STEP_RUN_REASON_DEFINITIONS = {
   pr_merged: "Confirmed Work Item PR merge outcome, used when a Step Run is cancelled because the PR merged before it finished, or a successful Step Run advances to local cleanup after Issue revalidation finds the Issue closed or missing and the owned PR already merged.",
   pr_status_checks_unresolved: "Watch PR Status Checks stopped because the status-check observation did not resolve.",
   provider_recovery_exhausted: "Automatic Provider Recovery stopped because elapsed waiting from the episode start exceeded the configured maximum. The Session and worktree are retained for explicit Retry.",
+  remote_checkout_lost: "The Step Run needed the remote checkout of an Implement Remotely Work Item, but its machine has ended, so unpushed work is lost. Session history and pushed commits remain. Only an explicit Retry may replace the checkout; Autonomous Retry does not.",
   reset: "The Step Run was cancelled because the operator reset the Work Item.",
   review_accepted: "A successful Review that accepted low-severity remediation without a full rerun.",
   review_applying_findings: "Mid-run: Review is applying findings with the build model.",
@@ -326,6 +330,12 @@ export const LIFECYCLE_TRANSITIONS = [
     to: "close_issue",
     guard: "refresh_observed_merged_work_item_pr",
     reasonCode: "pr_merged",
+  },
+  {
+    from: "assess_changes",
+    to: "create_worktree",
+    guard: "retry_remote_checkout_lost_without_pr",
+    reasonCode: "remote_checkout_lost",
   },
   {
     from: "assess_changes",
@@ -455,6 +465,12 @@ export const LIFECYCLE_TRANSITIONS = [
   },
   {
     from: "commit",
+    to: "create_worktree",
+    guard: "retry_remote_checkout_lost_without_pr",
+    reasonCode: "remote_checkout_lost",
+  },
+  {
+    from: "commit",
     to: "failed",
     guard: "issue_revalidation_failed",
     reasonCode: "handler_failed",
@@ -506,6 +522,12 @@ export const LIFECYCLE_TRANSITIONS = [
     to: "close_issue",
     guard: "refresh_observed_merged_work_item_pr",
     reasonCode: "pr_merged",
+  },
+  {
+    from: "create_pr",
+    to: "create_worktree",
+    guard: "retry_remote_checkout_lost_without_pr",
+    reasonCode: "remote_checkout_lost",
   },
   {
     from: "create_pr",
@@ -604,6 +626,12 @@ export const LIFECYCLE_TRANSITIONS = [
     reasonCode: "native",
   },
   {
+    from: "create_worktree",
+    to: "watch_pr_status_checks",
+    guard: "remote_checkout_replaced_with_pr",
+    reasonCode: "remote_checkout_lost",
+  },
+  {
     from: "decide_pr_merge",
     to: "abandoned",
     guard: "operator_abandon",
@@ -620,6 +648,12 @@ export const LIFECYCLE_TRANSITIONS = [
     to: "close_issue",
     guard: "refresh_observed_merged_work_item_pr",
     reasonCode: "pr_merged",
+  },
+  {
+    from: "decide_pr_merge",
+    to: "create_worktree",
+    guard: "retried_step_needs_lost_remote_checkout",
+    reasonCode: "remote_checkout_lost",
   },
   {
     from: "decide_pr_merge",
@@ -668,6 +702,12 @@ export const LIFECYCLE_TRANSITIONS = [
     to: "needs_human",
     guard: "refresh_observed_unowned_issue_closing_pull_request",
     reasonCode: "native",
+  },
+  {
+    from: "decide_pr_merge",
+    to: "watch_pr_status_checks",
+    guard: "retry_remote_checkout_lost_with_pr",
+    reasonCode: "remote_checkout_lost",
   },
   {
     from: "failed",
@@ -746,6 +786,12 @@ export const LIFECYCLE_TRANSITIONS = [
     to: "close_issue",
     guard: "refresh_observed_merged_work_item_pr",
     reasonCode: "pr_merged",
+  },
+  {
+    from: "implement",
+    to: "create_worktree",
+    guard: "retry_remote_checkout_lost_without_pr",
+    reasonCode: "remote_checkout_lost",
   },
   {
     from: "implement",
@@ -845,6 +891,12 @@ export const LIFECYCLE_TRANSITIONS = [
   },
   {
     from: "investigate_pr_status_checks",
+    to: "create_worktree",
+    guard: "retried_step_needs_lost_remote_checkout",
+    reasonCode: "remote_checkout_lost",
+  },
+  {
+    from: "investigate_pr_status_checks",
     to: "failed",
     guard: "issue_revalidation_failed_without_owned_pr_stop",
     reasonCode: "handler_failed",
@@ -896,6 +948,12 @@ export const LIFECYCLE_TRANSITIONS = [
     to: "watch_pr_status_checks",
     guard: "replacement_checks_triggered",
     reasonCode: "native",
+  },
+  {
+    from: "investigate_pr_status_checks",
+    to: "watch_pr_status_checks",
+    guard: "retry_remote_checkout_lost_with_pr",
+    reasonCode: "remote_checkout_lost",
   },
   {
     from: "local_cleanup",
@@ -1181,6 +1239,12 @@ export const LIFECYCLE_TRANSITIONS = [
   },
   {
     from: "pre_commit",
+    to: "create_worktree",
+    guard: "retry_remote_checkout_lost_without_pr",
+    reasonCode: "remote_checkout_lost",
+  },
+  {
+    from: "pre_commit",
     to: "failed",
     guard: "issue_revalidation_failed",
     reasonCode: "handler_failed",
@@ -1235,6 +1299,12 @@ export const LIFECYCLE_TRANSITIONS = [
   },
   {
     from: "resolve_pr_merge_conflict",
+    to: "create_worktree",
+    guard: "retried_step_needs_lost_remote_checkout",
+    reasonCode: "remote_checkout_lost",
+  },
+  {
+    from: "resolve_pr_merge_conflict",
     to: "failed",
     guard: "issue_revalidation_failed_without_owned_pr_stop",
     reasonCode: "handler_failed",
@@ -1276,6 +1346,12 @@ export const LIFECYCLE_TRANSITIONS = [
     reasonCode: "native",
   },
   {
+    from: "resolve_pr_merge_conflict",
+    to: "watch_pr_status_checks",
+    guard: "retry_remote_checkout_lost_with_pr",
+    reasonCode: "remote_checkout_lost",
+  },
+  {
     from: "review",
     to: "abandoned",
     guard: "operator_abandon",
@@ -1310,6 +1386,12 @@ export const LIFECYCLE_TRANSITIONS = [
     to: "commit",
     guard: "review_deferred",
     reasonCode: "review_deferred",
+  },
+  {
+    from: "review",
+    to: "create_worktree",
+    guard: "retry_remote_checkout_lost_without_pr",
+    reasonCode: "remote_checkout_lost",
   },
   {
     from: "review",

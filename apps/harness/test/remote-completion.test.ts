@@ -9,7 +9,7 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { BunServices } from "@effect/platform-bun"
-import { Effect, Layer, Schema } from "effect"
+import { Effect, Fiber, Layer, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import {
@@ -26,6 +26,7 @@ import {
 import { SqliteQueueServiceLive } from "@ready-for-agent/sqlite-queue-service"
 import {
   LifecycleStepsLive,
+  STEP_RUN_REASON,
   SharedCapacityGateLive,
   WorkItemId,
   WorkItemLifecycle,
@@ -71,6 +72,7 @@ type World = {
   createFailure: string | null
   /** The MicroVM's Machine is connected. */
   online: boolean
+  launches: number
   /** GitHub is still running checks. */
   pending: boolean
   /** Automated review feedback on the pull request. */
@@ -124,6 +126,7 @@ const withWorld = async (test: (world: World) => Promise<void>) => {
       checks: [],
       createFailure: null,
       online: true,
+      launches: 0,
       feedback: false,
       pending: false,
       aws,
@@ -133,6 +136,10 @@ const withWorld = async (test: (world: World) => Promise<void>) => {
     await rm(root, { recursive: true, force: true })
   }
 }
+
+/** Each MicroVM is another Machine. */
+const machineOf = (world: World) =>
+  world.launches < 2 ? machine : `${machine}-${world.launches}`
 
 /** OpenCode's shell API, with a shell that knows nothing of the operator. */
 const serveMachine = (world: World) => {
@@ -149,14 +156,14 @@ const serveMachine = (world: World) => {
         return Response.json({
           data: [
             {
-              id: machine,
+              id: machineOf(world),
               status: { type: world.online ? "online" : "offline" },
             },
           ],
         })
       if (url.pathname === "/api/shell") {
         const body: { command: string; cwd: string } = await request.json()
-        expect(body.cwd).toBe(`${machine}:~/repo`)
+        expect(body.cwd).toBe(`${machineOf(world)}:~/repo`)
         const child = Bun.spawn(["sh", "-c", body.command], {
           cwd: repo,
           env: {
@@ -244,17 +251,27 @@ const makeLayer = (world: World, baseUrl: string) => {
       remoteWorkItemCheckoutLayer({
         checkouts: {
           launch: async ({ settings, branch, saveAttempt }) => {
+            world.launches += 1
+            await rm(world.repo, { recursive: true, force: true })
+            await world.aws.become("RUNNING")
             git(world.host, "clone", "-q", world.remote, world.repo)
-            git(world.repo, "switch", "-q", "--no-track", "-c", branch)
-            await saveAttempt?.({
-              id: machine,
-              settings,
-              vmId,
-              state: "RUNNING",
-            })
+            // Like the worker image, continue from what was pushed.
+            const pushed = git(
+              world.repo,
+              "for-each-ref",
+              "--format=%(refname)",
+              `refs/remotes/origin/${branch}`,
+            )
+            git(
+              world.repo,
+              ...["switch", "-q", "--no-track", "-c", branch],
+              ...(pushed === "" ? [] : [pushed]),
+            )
+            const id = machineOf(world)
+            await saveAttempt?.({ id, settings, vmId, state: "RUNNING" })
             return {
               id: vmId,
-              directory: `${machine}:~/repo`,
+              directory: `${id}:~/repo`,
               connection: connect(),
               dispose: async () => undefined,
             }
@@ -999,20 +1016,21 @@ for (const problem of ["check", "conflict"] as const) {
       return runWorkItem(world, "always", (id) =>
         Effect.gen(function* () {
           const lifecycle = yield* WorkItemLifecycle
-          const lost = (reason: string) => ({
+          expect((yield* drain(id)).stepRuns.at(-1)).toMatchObject({
             status: "failed",
             reasonMessage: expect.stringMatching(
-              `${reason}.*fix the pull request on GitHub yourself`,
+              "is not connected.*fix the pull request on GitHub yourself",
             ),
           })
-          expect((yield* drain(id)).stepRuns.at(-1)).toMatchObject(
-            lost("is not connected"),
-          )
           const turns = world.prompts.length
           yield* lifecycle.retry(id)
-          expect((yield* drain(id)).stepRuns.at(-1)).toMatchObject(
-            lost("has ended.*not pushed are lost"),
-          )
+          expect((yield* drain(id)).stepRuns.at(-1)).toMatchObject({
+            status: "failed",
+            reasonCode: STEP_RUN_REASON.remoteCheckoutLost,
+            reasonMessage: expect.stringMatching(
+              "has ended.*not pushed are lost.*recover the pushed branch rfa/.*if the pull request still needs one",
+            ),
+          })
           expect(world.prompts).toHaveLength(turns)
 
           // A person's repair needs no MicroVM to continue.
@@ -1027,6 +1045,7 @@ for (const problem of ["check", "conflict"] as const) {
           yield* lifecycle.retry(id)
           expect((yield* drain(id)).state).toBe("complete")
           expect(world.prompts).toHaveLength(turns)
+          expect(world.launches).toBe(1)
         }),
       )
     }))
@@ -1294,3 +1313,256 @@ for (const [name, { begin, enter, leave }] of Object.entries(waits))
         }),
       )
     }))
+
+/** The MicroVM reaches the end of its lifetime, with everything on it. */
+const expire = (world: World) =>
+  Effect.promise(async () => {
+    world.online = false
+    await world.aws.become("TERMINATED")
+    await rm(world.repo, { recursive: true, force: true })
+  })
+
+/** Run queued Step Runs until the given step is queued. */
+const drainTo = (workItemId: string, step: string) =>
+  Effect.gen(function* () {
+    const lifecycle = yield* WorkItemLifecycle
+    for (let steps = 0; steps < 30; steps++) {
+      const { stepRuns } = yield* lifecycle.getWorkItem(workItemId)
+      const queued = stepRuns.find(({ status }) => status === "queued")
+      if (!queued) break
+      if (queued.step === step) return queued.id
+      yield* lifecycle.runStep(queued.id)
+    }
+    throw new Error(`${step} was not reached.`)
+  })
+
+/** An automatic Retry must not spend money on a new MicroVM. */
+const expectNoAutonomousReplacement = (world: World, id: string) =>
+  Effect.gen(function* () {
+    const launches = world.launches
+    const refused = yield* (yield* WorkItemLifecycle)
+      .retry(id, { autonomous: { maxRetries: 3 } })
+      .pipe(Effect.flip)
+    expect(refused).toMatchObject({
+      _tag: "RetryNotEligibleError",
+      reason: STEP_RUN_REASON.remoteCheckoutLost,
+    })
+    expect(world.launches).toBe(launches)
+  })
+
+test("starts over in the same Session when the MicroVM ended before a push", () =>
+  withWorld((world) => {
+    world.checks = [green]
+    return runWorkItem(world, "always", (id) =>
+      Effect.gen(function* () {
+        const lifecycle = yield* WorkItemLifecycle
+        yield* drainTo(id, "assess_changes")
+        yield* expire(world)
+        const lost = yield* drain(id)
+        expect(lost).toMatchObject({
+          state: "assess_changes",
+          sessionId: "ses_remote",
+        })
+        expect(lost.stepRuns.at(-1)).toMatchObject({
+          status: "failed",
+          reasonCode: STEP_RUN_REASON.remoteCheckoutLost,
+          reasonMessage: expect.stringMatching(
+            "not pushed are lost.*never pushed, so implementation must start over",
+          ),
+        })
+        expect(world.launches).toBe(1)
+        yield* expectNoAutonomousReplacement(world, id)
+
+        yield* lifecycle.retry(id)
+        const completed = yield* drain(id)
+        expect(completed).toMatchObject({
+          state: "complete",
+          sessionId: "ses_remote",
+        })
+        expect(world.launches).toBe(2)
+        // The history of the lost checkout stays.
+        expect(
+          completed.stepRuns.slice(0, lost.stepRuns.length).map(({ id }) => id),
+        ).toEqual(lost.stepRuns.map(({ id }) => id))
+        const turns = world.prompts.filter(({ prompt }) =>
+          prompt.includes("Implement "),
+        )
+        const notice = "was lost and replaced with a fresh clone"
+        expect(turns.map(({ prompt }) => prompt.includes(notice))).toEqual([
+          false,
+          true,
+        ])
+        expect(turns[1]?.cwd).toBe(`${machine}-2:~/repo`)
+        expect(world.github).toEqual(["create draft", "mark ready", "merge"])
+        expect(yield* vmState).toEqual(["TERMINATED", "TERMINATED"])
+      }),
+    )
+  }))
+
+test("continues from the pushed branch when the MicroVM ended before a pull request", () =>
+  withWorld((world) => {
+    world.checks = [green]
+    world.createFailure = "GitHub is unavailable"
+    return runWorkItem(world, "always", (id) =>
+      Effect.gen(function* () {
+        const lifecycle = yield* WorkItemLifecycle
+        yield* drain(id)
+        const branch = pushedBranch(world)
+        const pushed = git(world.remote, "rev-parse", branch)
+        world.createFailure = null
+        yield* expire(world)
+        yield* lifecycle.retry(id)
+        const lost = yield* drain(id)
+        expect(lost.stepRuns.at(-1)).toMatchObject({
+          step: "create_pr",
+          status: "failed",
+          reasonCode: STEP_RUN_REASON.remoteCheckoutLost,
+          reasonMessage: expect.stringContaining(
+            `Retry can recover the pushed branch ${branch} at ${pushed.slice(0, 9)}`,
+          ),
+        })
+
+        // Nothing is left to do: the pushed work is the implementation.
+        let found = ""
+        world.agent.splice(-1, 1, [
+          "Implement ",
+          async () => {
+            found = await Bun.file(join(world.repo, "answer")).text()
+            return "It was already done."
+          },
+        ])
+        yield* lifecycle.retry(id)
+        const completed = yield* drain(id)
+        expect(completed.stepRuns.at(-1)?.reasonMessage).toBeNull()
+        expect(completed.state).toBe("complete")
+        expect(found).toBe("right\n")
+        expect(world.launches).toBe(2)
+        expect(git(world.remote, "rev-parse", branch)).toBe(pushed)
+        expect(pushedBranch(world)).toBe(branch)
+        expect(count(world.github, "merge")).toBe(1)
+      }),
+    )
+  }))
+
+test("replaces the MicroVM of a pull request only to repair it", () =>
+  withWorld((world) => {
+    world.checks = [red]
+    world.agent.unshift([
+      "failing checks",
+      async () => {
+        await commitInCheckout(world, "repaired\n")
+        world.checks = [green]
+        return reply("PROCESSED")
+      },
+    ])
+    return runWorkItem(world, "always", (id) =>
+      Effect.gen(function* () {
+        const lifecycle = yield* WorkItemLifecycle
+        yield* drainTo(id, "investigate_pr_status_checks")
+        yield* expire(world)
+        expect((yield* drain(id)).stepRuns.at(-1)?.reasonCode).toBe(
+          STEP_RUN_REASON.remoteCheckoutLost,
+        )
+        yield* expectNoAutonomousReplacement(world, id)
+
+        yield* lifecycle.retry(id)
+        const completed = yield* drain(id)
+        expect(completed.state).toBe("complete")
+        expect(world.launches).toBe(2)
+        expect(world.github).toEqual(["create draft", "mark ready", "merge"])
+        expect(
+          completed.stepRuns.filter(({ step }) => step === "implement"),
+        ).toHaveLength(1)
+        expect(
+          git(
+            world.remote,
+            "log",
+            "--format=%s",
+            `main..${pushedBranch(world)}`,
+          ),
+        ).toBe("fix: answer\nfeat: answer")
+      }),
+    )
+  }))
+
+test("abandons only once the MicroVM is gone, and keeps the history", () =>
+  withWorld((world) => {
+    world.agentFailure = agentFailure()
+    return runWorkItem(world, "always", (id) =>
+      Effect.gen(function* () {
+        const lifecycle = yield* WorkItemLifecycle
+        const failed = yield* drain(id)
+        expect(failed.state).toBe("implement")
+        yield* Effect.promise(() => world.aws.stuck(true))
+        for (let tries = 0; tries < 2; tries++) {
+          const error = yield* lifecycle.abandon(id).pipe(Effect.flip)
+          expect(error).toMatchObject({
+            _tag: "AbandonCleanupError",
+            message: expect.stringMatching(
+              `not abandoned.*Could not confirm termination of MicroVM ${vmId}`,
+            ),
+          })
+          expect((yield* lifecycle.getWorkItem(id)).state).toBe("implement")
+        }
+
+        yield* Effect.promise(() => world.aws.stuck(false))
+        yield* lifecycle.abandon(id)
+        expect(yield* vmState).toEqual(["TERMINATED"])
+        expect(yield* Effect.promise(world.aws.state)).toBe("TERMINATED")
+        const abandoned = yield* lifecycle.getWorkItem(id)
+        expect(abandoned.state).toBe("abandoned")
+        expect(abandoned.stepRuns.map(({ id }) => id)).toEqual(
+          failed.stepRuns.map(({ id }) => id),
+        )
+      }),
+    )
+  }))
+
+test("Reset interrupts the agent, ends the MicroVM and keeps only its usage", () =>
+  withWorld((world) => {
+    const working = Promise.withResolvers<void>()
+    world.agent.splice(-1, 1, [
+      "Implement ",
+      () => {
+        working.resolve()
+        return new Promise<string>(() => undefined)
+      },
+    ])
+    return runWorkItem(world, "always", (id) =>
+      Effect.gen(function* () {
+        const lifecycle = yield* WorkItemLifecycle
+        const sql = yield* SqlClient.SqlClient
+        const stepRunId = yield* drainTo(id, "implement")
+        const running = yield* lifecycle
+          .runStep(stepRunId)
+          .pipe(Effect.forkDetach)
+        yield* Effect.promise(() => working.promise)
+
+        yield* Effect.promise(() => world.aws.stuck(true))
+        for (let tries = 0; tries < 2; tries++) {
+          const error = yield* lifecycle.reset(id).pipe(Effect.flip)
+          expect(error).toMatchObject({
+            _tag: "ResetCleanupError",
+            message: expect.stringMatching(
+              `kept the Work Item.*Could not confirm termination of MicroVM ${vmId}`,
+            ),
+          })
+        }
+        yield* Fiber.join(running)
+        expect((yield* lifecycle.getWorkItem(id)).state).toBe("implement")
+
+        yield* Effect.promise(() => world.aws.stuck(false))
+        yield* lifecycle.reset(id)
+        expect((yield* lifecycle.getWorkItem(id).pipe(Effect.flip))._tag).toBe(
+          "WorkItemNotFoundError",
+        )
+        expect(yield* Effect.promise(world.aws.state)).toBe("TERMINATED")
+        expect(
+          yield* sql.unsafe(
+            "SELECT work_item_id, vm_id, state FROM remote_checkout_attempt",
+          ),
+        ).toEqual([{ work_item_id: null, vm_id: vmId, state: "TERMINATED" }])
+        expect(yield* intervals).toEqual([["running", 0, 60]])
+      }),
+    )
+  }))

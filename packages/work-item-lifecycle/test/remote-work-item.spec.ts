@@ -66,6 +66,8 @@ type Script = {
   readonly launches: string[]
   readonly terminated: string[]
   launchFailure: string | null
+  /** The MicroVM ended, instead of only being disconnected. */
+  lost: boolean
   /** Skips the agent turn, to test only its capacity. */
   remoteImplement: boolean
 }
@@ -126,14 +128,17 @@ const makeLayer = (script: Script) => {
         hold: (_directory, effect) => effect,
         // Connected for the launch, then lost.
         run: ({ command }) =>
-          command.endsWith("git rev-parse HEAD")
+          command.startsWith("git config user.name")
             ? Effect.succeed({
                 exitCode: 0,
                 stdout: `${startingCommitOid}\n`,
                 stderr: "",
               })
             : Effect.fail(
-                new LifecycleStepFailedError({ message: notConnected }),
+                new LifecycleStepFailedError({
+                  message: notConnected,
+                  ...(script.lost ? { remoteCheckoutLost: true as const } : {}),
+                }),
               ),
         terminate: (workItemId) =>
           Effect.sync(() => {
@@ -181,6 +186,7 @@ const scenario = async <A, E>(
     launches: [],
     terminated: [],
     launchFailure: null,
+    lost: false,
     remoteImplement: false,
   }
   try {
@@ -348,6 +354,18 @@ describe("Implement Remotely with local capacity full", () => {
           expect(blocked.status).toBe("failed")
           expect(blocked.reasonMessage).toContain(notConnected)
         }
+        // Recovery from a lost MicroVM takes no local capacity either.
+        script.lost = true
+        yield* lifecycle.retry(created.id)
+        yield* runNext(created.id)
+        expect((yield* latest(created.id)).reasonCode).toBe(
+          STEP_RUN_REASON.remoteCheckoutLost,
+        )
+        expect(script.launches).toHaveLength(2)
+        yield* lifecycle.retry(created.id)
+        expect((yield* runNext(created.id)).state).toBe("install_dependencies")
+        expect((yield* runNext(created.id)).state).toBe("implement")
+        expect(script.launches).toHaveLength(3)
         const placement = yield* sql.unsafe(
           "SELECT remote FROM work_item WHERE id = ?",
           [created.id],
@@ -356,7 +374,9 @@ describe("Implement Remotely with local capacity full", () => {
 
         const terminations = script.terminated.length
         yield* lifecycle.reset(created.id)
-        expect(script.terminated.slice(terminations)).toEqual([created.id])
+        expect(new Set(script.terminated.slice(terminations))).toEqual(
+          new Set([created.id]),
+        )
 
         // The wait of each local item is the one it had before.
         const after = yield* Effect.forEach(waiters, latest)
@@ -405,6 +425,8 @@ describe("Lifecycle Steps of a remote Work Item", () => {
   /** Remote-aware steps, and members that take no Work Item checkout. */
   const handled = new Set([
     "requireRemoteCheckout",
+    "requireRemoteConnection",
+    "describeRemoteRecovery",
     "createWorktree",
     "installDependencies",
     "localCleanup",
