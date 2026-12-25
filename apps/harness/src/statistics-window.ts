@@ -23,10 +23,7 @@ export function parseStatisticsWindow(raw: unknown): StatisticsWindow {
 }
 
 /** Local calendar boundaries; current periods end now, past periods are complete. */
-export function statisticsWindowBounds(
-  window: StatisticsWindow,
-  now = new Date(),
-) {
+export function statisticsWindowBounds(window: StatisticsWindow, now: Date) {
   const to = now.toISOString()
   switch (window) {
     case "all":

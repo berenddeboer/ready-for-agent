@@ -126,13 +126,13 @@ export const committedPullRequestsCountQuery = (from: string, to: string) => ({
 
 export function CommittedPullRequestsDashboard() {
   const [bounds, setBounds] = useState(() =>
-    localCommittedPullRequestDayBounds(),
+    localCommittedPullRequestDayBounds(new Date()),
   )
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined
     const syncBounds = () => {
-      const next = localCommittedPullRequestDayBounds()
+      const next = localCommittedPullRequestDayBounds(new Date())
       setBounds((current) =>
         current.todayFrom === next.todayFrom && current.todayTo === next.todayTo
           ? current
@@ -143,7 +143,7 @@ export function CommittedPullRequestsDashboard() {
       timer = setTimeout(() => {
         syncBounds()
         scheduleMidnightRollover()
-      }, msUntilNextLocalMidnight())
+      }, msUntilNextLocalMidnight(new Date()))
     }
     const onVisibility = () => {
       if (document.visibilityState === "visible") syncBounds()

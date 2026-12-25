@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Duration, Effect, Layer, ManagedRuntime, Stream } from "effect"
+import { TestClock } from "effect/testing"
 import {
   AGENT_MODEL_CATALOG_FRESHNESS_MS,
   ActiveAgentBackend,
@@ -91,6 +92,9 @@ import { workItemCanRetry } from "../src/lib/work-item-projection.js"
 import { afterEach, describe, expect, test } from "bun:test"
 
 const unused = () => Effect.die("not used")
+
+/** Observation instant for time-windowed projections. */
+const NOW_MS = Date.parse("2026-08-12T12:00:00.000Z")
 
 const repository = makeRepositoryRecord({
   id: "repo-01J00000000000000000000000",
@@ -597,6 +601,7 @@ const makeRuntime = (
       }),
       localGit,
       directoryPicker,
+      TestClock.layer(),
     ),
   )
 }
@@ -611,19 +616,6 @@ const graphqlRequest = (body: unknown, origin?: string, signal?: AbortSignal) =>
     body: JSON.stringify(body),
     ...(signal === undefined ? {} : { signal }),
   })
-
-const waitUntil = async (
-  predicate: () => boolean,
-  timeoutMs = 2_000,
-): Promise<void> => {
-  const deadline = Date.now() + timeoutMs
-  while (!predicate()) {
-    if (Date.now() >= deadline) {
-      throw new Error(`Timed out after ${timeoutMs}ms waiting for condition`)
-    }
-    await Bun.sleep(5)
-  }
-}
 
 const addRepositoryRequest = (origin?: string) =>
   graphqlRequest(
@@ -2259,7 +2251,8 @@ describe("GraphQL API", () => {
       {
         findSecret: () => Effect.succeed(tokenName),
         addSecret: (input) =>
-          Effect.sleep("10 millis").pipe(
+          // Real time, so the second HTTP request arrives during the setup.
+          TestClock.withLive(Effect.sleep("10 millis")).pipe(
             Effect.map(() => {
               addCalls += 1
               addedInput = input
@@ -4845,14 +4838,12 @@ describe("GraphQL API", () => {
       {
         findSecret: () => Effect.succeed(tokenName),
         addSecret: (input) =>
-          Effect.sleep("10 millis").pipe(
-            Effect.map(() => {
-              addCalls += 1
-              addedInput = input
-              tokenName = "RENAMED_GITLAB_TOKEN"
-              return true
-            }),
-          ),
+          Effect.sync(() => {
+            addCalls += 1
+            addedInput = input
+            tokenName = "RENAMED_GITLAB_TOKEN"
+            return true
+          }),
       },
       {
         ensureKeyed: (_queue, key) =>
@@ -4917,14 +4908,12 @@ describe("GraphQL API", () => {
       {
         findSecret: () => Effect.succeed(tokenName),
         addSecret: (input) =>
-          Effect.sleep("10 millis").pipe(
-            Effect.map(() => {
-              addCalls += 1
-              addedInput = input
-              tokenName = "RENAMED_AZURE_DEVOPS_TOKEN"
-              return true
-            }),
-          ),
+          Effect.sync(() => {
+            addCalls += 1
+            addedInput = input
+            tokenName = "RENAMED_AZURE_DEVOPS_TOKEN"
+            return true
+          }),
       },
       {
         ensureKeyed: (_queue, key) =>
@@ -8870,7 +8859,7 @@ describe("GraphQL API", () => {
   })
 
   test("filters Completed Work Items to rolling last 24 hours without a fixed limit", async () => {
-    const nowMs = Date.now()
+    const nowMs = NOW_MS
     const hourMs = 60 * 60 * 1000
     const completedRecent = Array.from({ length: 18 }, (_, index) => {
       const readyAt = nowMs - index * 10 * 60 * 1000
@@ -8931,6 +8920,8 @@ describe("GraphQL API", () => {
       },
     )
 
+    await runtime.runPromise(TestClock.setTime(NOW_MS))
+
     const response = await createGraphqlApi(runtime).fetch(
       graphqlRequest({
         query: `query WorkItems($repositoryId: ID!, $listKind: WorkItemsListKind) {
@@ -8969,7 +8960,7 @@ describe("GraphQL API", () => {
   })
 
   test("paginates historical completedWorkItems across repositories without the 24h window", async () => {
-    const nowMs = Date.now()
+    const nowMs = NOW_MS
     const hourMs = 60 * 60 * 1000
     const completed = Array.from({ length: 25 }, (_, index) => {
       const readyAt = nowMs - index * hourMs
@@ -9441,7 +9432,7 @@ describe("GraphQL API", () => {
   })
 
   test("keeps complete and abandoned Work Items in COMPLETED when Issue is absent", async () => {
-    const nowMs = Date.now()
+    const nowMs = NOW_MS
     const completeOrphan = {
       ...workItem,
       id: makeWorkItemId(),
@@ -9486,6 +9477,8 @@ describe("GraphQL API", () => {
           Effect.succeed([completeOrphan, abandonedOrphan, failedOrphan]),
       },
     )
+
+    await runtime.runPromise(TestClock.setTime(NOW_MS))
 
     const response = await createGraphqlApi(runtime).fetch(
       graphqlRequest({
@@ -11057,7 +11050,7 @@ describe("GraphQL API", () => {
       id: "wi-abort-first",
       issueNumber: 40,
     } as WorkItemRecord
-    let secondStarted = false
+    const secondStarted = Promise.withResolvers<void>()
     let secondCompleted = false
     let implementCalls = 0
 
@@ -11076,7 +11069,7 @@ describe("GraphQL API", () => {
             if (nativeId === "40") {
               return createdFirst
             }
-            secondStarted = true
+            secondStarted.resolve()
             yield* Effect.sleep("30 seconds")
             secondCompleted = true
             return workItem
@@ -11103,7 +11096,7 @@ describe("GraphQL API", () => {
       ),
     )
 
-    await waitUntil(() => secondStarted)
+    await secondStarted.promise
     // First Work Item already created before the second candidate blocks.
     expect(implementCalls).toBe(2)
     controller.abort()
@@ -11111,7 +11104,7 @@ describe("GraphQL API", () => {
     await expect(fetchPromise).rejects.toMatchObject({
       name: "AbortError",
     })
-    await Bun.sleep(50)
+    await runtime.runPromise(TestClock.adjust("30 seconds"))
     expect(secondCompleted).toBe(false)
   })
 
@@ -12333,6 +12326,7 @@ describe("GraphQL API", () => {
 
   test("activates GitLab polling via ambient after vault metadata timeout", async () => {
     let ensured = false
+    const lookupStarted = Promise.withResolvers<void>()
     await runtime.dispose()
     runtime = makeRuntime(
       {
@@ -12341,7 +12335,11 @@ describe("GraphQL API", () => {
       },
       {
         findSecret: ({ provider }) =>
-          provider === "gitlab" ? Effect.never : Effect.succeed(null),
+          provider === "gitlab"
+            ? Effect.sync(() => lookupStarted.resolve()).pipe(
+                Effect.andThen(Effect.never),
+              )
+            : Effect.succeed(null),
       },
       {
         ensureKeyed: () => {
@@ -12359,8 +12357,7 @@ describe("GraphQL API", () => {
       },
     )
 
-    const started = Date.now()
-    const response = await createGraphqlApi(runtime, {
+    const fetching = createGraphqlApi(runtime, {
       keymaxxerMetadataTimeout: Duration.millis(50),
     }).fetch(
       graphqlRequest({
@@ -12378,13 +12375,16 @@ describe("GraphQL API", () => {
         },
       }),
     )
-    const elapsedMs = Date.now() - started
+    await lookupStarted.promise
+    await runtime.runPromise(TestClock.adjust("49 millis"))
+    expect(ensured).toBe(false)
+    await runtime.runPromise(TestClock.adjust("1 millis"))
+    const response = await fetching
 
     expect(await response.json()).toEqual({
       data: { addRepository: { id: repository.id } },
     })
     expect(ensured).toBe(true)
-    expect(elapsedMs).toBeLessThan(2_000)
   })
 
   test("rejects refresh for an unknown repository without enqueueing", async () => {
@@ -13737,9 +13737,9 @@ describe("GraphQL API", () => {
   test("HTTP abort interrupts the running resolver Effect and runs cleanup", async () => {
     // Issue #974: GraphQL request cancellation must interrupt Effect execution
     // rather than leaving the fiber detached after the client disconnects.
-    let started = false
+    const started = Promise.withResolvers<void>()
     let completed = false
-    let cleanedUp = false
+    const cleanedUp = Promise.withResolvers<void>()
     await runtime.dispose()
     runtime = makeRuntime(
       {},
@@ -13748,14 +13748,14 @@ describe("GraphQL API", () => {
       {
         implementNow: () =>
           Effect.gen(function* () {
-            started = true
+            started.resolve()
             yield* Effect.sleep("30 seconds")
             completed = true
             return workItem
           }).pipe(
             Effect.ensuring(
               Effect.sync(() => {
-                cleanedUp = true
+                cleanedUp.resolve()
               }),
             ),
           ),
@@ -13781,23 +13781,22 @@ describe("GraphQL API", () => {
       ),
     )
 
-    await waitUntil(() => started)
+    await started.promise
     controller.abort()
 
     await expect(fetchPromise).rejects.toMatchObject({
       name: "AbortError",
     })
-    await waitUntil(() => cleanedUp)
+    await cleanedUp.promise
     expect(completed).toBe(false)
     // Detached continuation must not finish after the abort settles.
-    await Bun.sleep(50)
+    await runtime.runPromise(TestClock.adjust("30 seconds"))
     expect(completed).toBe(false)
-    expect(cleanedUp).toBe(true)
   })
 
   test("HTTP abort is not domain result data and later requests keep normal behavior", async () => {
     let implementCalls = 0
-    let firstStarted = false
+    const firstStarted = Promise.withResolvers<void>()
     await runtime.dispose()
     runtime = makeRuntime(
       {},
@@ -13808,7 +13807,7 @@ describe("GraphQL API", () => {
           Effect.gen(function* () {
             implementCalls += 1
             if (implementCalls === 1) {
-              firstStarted = true
+              firstStarted.resolve()
               yield* Effect.sleep("30 seconds")
             }
             return workItem
@@ -13835,7 +13834,7 @@ describe("GraphQL API", () => {
         controller.signal,
       ),
     )
-    await waitUntil(() => firstStarted)
+    await firstStarted.promise
     controller.abort()
     await expect(aborted).rejects.toMatchObject({ name: "AbortError" })
 
@@ -14066,7 +14065,7 @@ describe("GraphQL API", () => {
   })
 
   test("kanbanStatus classifies lanes, windows, ordering, and repository filter", async () => {
-    const now = Date.now()
+    const now = NOW_MS
     const otherRepo = makeRepositoryRecord({
       id: "repo-01J00000000000000000000001",
       projectPath: "acme/other",
@@ -14148,7 +14147,6 @@ describe("GraphQL API", () => {
       issueNumber: 14,
       state: "complete" as const,
       createdAt: new Date(now - 100_000),
-      // Far outside the rolling 24h window regardless of wall-clock skew in tests.
       stateReadyAt: new Date(now - 7 * 24 * 60 * 60 * 1000),
       stepRuns: [],
     } as WorkItemRecord
@@ -14248,6 +14246,8 @@ describe("GraphQL API", () => {
           Effect.succeed(byRepo.get(repositoryId) ?? []),
       },
     )
+
+    await runtime.runPromise(TestClock.setTime(NOW_MS))
 
     const allResponse = await createGraphqlApi(runtime).fetch(
       graphqlRequest({
@@ -14361,6 +14361,66 @@ describe("GraphQL API", () => {
         .flatMap((lane) => lane.workItems)
         .every((row) => row.workItem.id !== "wi-failed"),
     ).toBe(true)
+  })
+
+  test("Completed windows follow the Effect Clock on the board and in lists", async () => {
+    const windowMs = 24 * 60 * 60 * 1000
+    const completed = {
+      ...workItem,
+      state: "complete" as const,
+      createdAt: new Date(NOW_MS - windowMs - 60_000),
+      updatedAt: new Date(NOW_MS - windowMs),
+      stateReadyAt: new Date(NOW_MS - windowMs),
+      stepRuns: [],
+    }
+    await runtime.dispose()
+    runtime = makeRuntime(
+      {
+        listRepositories: Effect.succeed([repository]),
+        listIssues: () => Effect.succeed([]),
+      },
+      {},
+      {},
+      { listWorkItemsForRepository: () => Effect.succeed([completed]) },
+    )
+    const api = createGraphqlApi(runtime)
+    const readAt = async (nowMs: number) => {
+      await runtime.runPromise(TestClock.setTime(nowMs))
+      const response = await api.fetch(
+        graphqlRequest({
+          query: `query Completed($repositoryId: ID!) {
+            workItems(repositoryId: $repositoryId, listKind: COMPLETED) { id }
+            kanbanStatus { lanes { id workItems { workItem { id } } } }
+          }`,
+          variables: { repositoryId: repository.id },
+        }),
+      )
+      const { data } = (await response.json()) as {
+        data: {
+          workItems: readonly { id: string }[]
+          kanbanStatus: {
+            lanes: readonly {
+              id: string
+              workItems: readonly { workItem: { id: string } }[]
+            }[]
+          }
+        }
+      }
+      return {
+        list: data.workItems.map((item) => item.id),
+        board: data.kanbanStatus.lanes.flatMap((lane) =>
+          lane.workItems.map((row) => [lane.id, row.workItem.id]),
+        ),
+      }
+    }
+
+    const atBoundary = await readAt(NOW_MS)
+    expect(atBoundary).toEqual({
+      list: [completed.id],
+      board: [["MERGED", completed.id]],
+    })
+    expect(await readAt(NOW_MS)).toEqual(atBoundary)
+    expect(await readAt(NOW_MS + 1)).toEqual({ list: [], board: [] })
   })
 
   test("kanbanStatus returns REPOSITORY_NOT_FOUND for unknown repositoryId", async () => {

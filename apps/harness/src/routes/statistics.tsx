@@ -71,6 +71,7 @@ function StatisticsPage() {
       window: search.window,
       agentBackend: search.agentBackend,
       model: search.model,
+      now: new Date(),
     }),
   )
   const tasks = useMemo(

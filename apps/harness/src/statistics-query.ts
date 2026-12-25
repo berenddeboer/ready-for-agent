@@ -15,9 +15,11 @@ export function timingHistoryQuery(input: {
   readonly window: StatisticsWindow
   readonly agentBackend: string
   readonly model: string
+  /** Observation instant for the completion window, in browser-local time. */
+  readonly now: Date
 }) {
   const unknownModel = input.model === UNKNOWN_MODEL_FILTER
-  const bounds = statisticsWindowBounds(input.window)
+  const bounds = statisticsWindowBounds(input.window, input.now)
   return {
     queryKey: timingHistoryQueryKey(input),
     staleTime: 60_000,

@@ -8,6 +8,7 @@ import {
   Semaphore,
 } from "effect"
 import { SqlClient } from "effect/sql"
+import { TestClock } from "effect/testing"
 import {
   ActiveAgentBackend,
   type AgentBackendId,
@@ -433,6 +434,7 @@ describe("Repository CI Gate observation", () => {
       available: Effect.succeed(false),
       pick: Effect.succeed(null),
     }),
+    TestClock.layer(),
   )
 
   let runtime = ManagedRuntime.make(runtimeLayer)
@@ -2388,14 +2390,15 @@ describe("Repository CI Gate observation", () => {
   test("a closed gate keeps the active incident and windows resolved history", async () => {
     const repository = await addRepository()
     await saveSelection(repository.id, ["161335"])
-    const now = Date.now()
+    const now = Date.parse("2026-08-12T12:00:00.000Z")
+    await runtime.runPromise(TestClock.setTime(now))
     const day = 24 * 60 * 60 * 1000
     const openedAt = new Date(now - 30 * day)
     const recentResolvedAt = new Date(now - 2 * day)
     const insideResolvedAt = new Date(now - 6 * day)
     const outsideResolvedAt = new Date(now - 8 * day)
-    const justInsideResolvedAt = new Date(now - 7 * day + 60_000)
-    const justOutsideResolvedAt = new Date(now - 7 * day - 60_000)
+    const justInsideResolvedAt = new Date(now - 7 * day)
+    const justOutsideResolvedAt = new Date(now - 7 * day - 1)
     const incident = (
       id: string,
       status: "open" | "resolved",
@@ -2601,7 +2604,9 @@ describe("Repository CI Gate observation", () => {
 
   test("latest resolved stays available when it is older than the history window", async () => {
     const repository = await addRepository()
-    const resolvedAt = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000)
+    const now = Date.parse("2026-08-12T12:00:00.000Z")
+    await runtime.runPromise(TestClock.setTime(now))
+    const resolvedAt = new Date(now - 8 * 24 * 60 * 60 * 1000)
     await runtime.runPromise(
       Effect.gen(function* () {
         const db = yield* DbService

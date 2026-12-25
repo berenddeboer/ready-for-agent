@@ -186,6 +186,26 @@ describe("buildKanbanSourceSet", () => {
     ).toEqual(Array.from({ length: KANBAN_FAILED_LIMIT }, (_, i) => `f${i}`))
   })
 
+  test("keeps completed work through exactly 24h and projects a fixed instant consistently", () => {
+    const completed = item({
+      id: "boundary",
+      state: "complete",
+      status: "complete",
+      stateReadyAt: new Date(NOW_MS),
+    })
+    const project = (nowMs: number) =>
+      projectKanbanLanes(buildKanbanSourceSet([completed], nowMs))
+    const atBoundary = project(NOW_MS + JOBS_COMPLETED_WINDOW_MS)
+
+    expect(atBoundary.find((lane) => lane.id === "MERGED")?.count).toBe(1)
+    expect(project(NOW_MS + JOBS_COMPLETED_WINDOW_MS)).toEqual(atBoundary)
+    expect(
+      project(NOW_MS + JOBS_COMPLETED_WINDOW_MS + 1).find(
+        (lane) => lane.id === "MERGED",
+      )?.count,
+    ).toBe(0)
+  })
+
   test("deduplicates by Work Item id", () => {
     const shared = item({
       id: "shared",

@@ -4,7 +4,7 @@ import {
   localCommittedPullRequestDayBounds,
   msUntilNextLocalMidnight,
 } from "../src/local-day-bounds.ts"
-import { describe, expect, test } from "bun:test"
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 
 const homeSource = () =>
   readFileSync(join(import.meta.dir, "../src/pipeline-page.tsx"), "utf8")
@@ -234,6 +234,47 @@ describe("localCommittedPullRequestDayBounds", () => {
     expect(bounds.yesterdayFrom).toBe(
       new Date(2026, 10, 1, 0, 0, 0, 0).toISOString(),
     )
+  })
+})
+
+describe("local-day boundaries in a fixed browser timezone", () => {
+  const previousTimezone = process.env.TZ
+  beforeAll(() => {
+    process.env.TZ = "America/Los_Angeles"
+  })
+  afterAll(() => {
+    if (previousTimezone === undefined) delete process.env.TZ
+    else process.env.TZ = previousTimezone
+  })
+
+  test("the day rolls over at local midnight, not UTC midnight", () => {
+    const lastMs = new Date("2026-07-23T06:59:59.999Z")
+    const before = localCommittedPullRequestDayBounds(lastMs)
+    expect(before.todayFrom).toBe("2026-07-22T07:00:00.000Z")
+    expect(before.todayTo).toBe("2026-07-23T07:00:00.000Z")
+    expect(msUntilNextLocalMidnight(lastMs)).toBe(1)
+
+    const midnight = new Date("2026-07-23T07:00:00.000Z")
+    const after = localCommittedPullRequestDayBounds(midnight)
+    expect(after.todayFrom).toBe(before.todayTo)
+    expect(after.yesterdayFrom).toBe(before.todayFrom)
+    expect(msUntilNextLocalMidnight(midnight)).toBe(24 * 3_600_000)
+  })
+
+  test("daylight-saving days last 23 and 25 hours", () => {
+    const springForward = new Date("2026-03-08T08:00:00.000Z")
+    expect(localCommittedPullRequestDayBounds(springForward)).toMatchObject({
+      todayFrom: "2026-03-08T08:00:00.000Z",
+      todayTo: "2026-03-09T07:00:00.000Z",
+    })
+    expect(msUntilNextLocalMidnight(springForward)).toBe(23 * 3_600_000)
+
+    const fallBack = new Date("2026-11-01T07:00:00.000Z")
+    expect(localCommittedPullRequestDayBounds(fallBack)).toMatchObject({
+      todayFrom: "2026-11-01T07:00:00.000Z",
+      todayTo: "2026-11-02T08:00:00.000Z",
+    })
+    expect(msUntilNextLocalMidnight(fallBack)).toBe(25 * 3_600_000)
   })
 })
 

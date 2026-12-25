@@ -1,5 +1,5 @@
 /** Local calendar-day bounds as ISO instants for the PR dashboard query. */
-export const localCommittedPullRequestDayBounds = (now = new Date()) => {
+export const localCommittedPullRequestDayBounds = (now: Date) => {
   const startOfToday = new Date(now)
   startOfToday.setHours(0, 0, 0, 0)
   const startOfTomorrow = new Date(startOfToday)
@@ -30,7 +30,7 @@ export const localCommittedPullRequestDayBounds = (now = new Date()) => {
 }
 
 /** Milliseconds until the next local midnight (at least 1ms). */
-export const msUntilNextLocalMidnight = (now = new Date()) => {
+export const msUntilNextLocalMidnight = (now: Date) => {
   const startOfTomorrow = new Date(now)
   startOfTomorrow.setHours(0, 0, 0, 0)
   startOfTomorrow.setDate(startOfTomorrow.getDate() + 1)
