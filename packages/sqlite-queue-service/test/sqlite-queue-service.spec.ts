@@ -1,5 +1,6 @@
 import { DateTime, Duration, Effect, Layer, Option } from "effect"
 import { SqlClient } from "effect/sql"
+import { TestClock } from "effect/testing"
 import { DatabaseTest } from "@ready-for-agent/db/test"
 import {
   ClaimError,
@@ -8,6 +9,8 @@ import {
 } from "@ready-for-agent/queue-service"
 import { SqliteQueueServiceLive } from "../src/lib/sqlite-queue-service.js"
 import { describe, expect, it } from "bun:test"
+
+const START_TIME = Date.UTC(2000, 0, 1)
 
 const JOB_ID_PATTERN = /^qjob-[0-9A-HJKMNP-TV-Z]{26}$/
 
@@ -21,7 +24,13 @@ describe("SqliteQueueService", () => {
   const runTest = <A, E>(
     test: Effect.Effect<A, E, TestRequirements>,
   ): Promise<A> => {
-    return Effect.runPromise(Effect.provide(test, TestLayer))
+    return Effect.runPromise(
+      TestClock.setTime(START_TIME).pipe(
+        Effect.andThen(test),
+        Effect.provide(TestLayer),
+        Effect.provide(TestClock.layer()),
+      ),
+    )
   }
 
   describe("enqueue", () => {
@@ -160,22 +169,32 @@ describe("SqliteQueueService", () => {
 
           const job1 = yield* queue.rawClaim(
             "attempts-queue",
-            Duration.millis(1),
+            Duration.millis(10),
           )
           expect(Option.isSome(job1)).toBe(true)
           if (Option.isSome(job1)) {
             expect(job1.value.attempts).toBe(1)
+            expect(DateTime.toEpochMillis(job1.value.lockedUntil)).toBe(
+              START_TIME + 10,
+            )
           }
 
-          yield* Effect.sleep(Duration.millis(10))
+          yield* TestClock.adjust(Duration.millis(9))
+          expect(Option.isNone(yield* queue.rawClaim("attempts-queue"))).toBe(
+            true,
+          )
+          yield* TestClock.adjust(Duration.millis(1))
 
           const job2 = yield* queue.rawClaim(
             "attempts-queue",
-            Duration.millis(1),
+            Duration.millis(10),
           )
           expect(Option.isSome(job2)).toBe(true)
           if (Option.isSome(job2)) {
             expect(job2.value.attempts).toBe(2)
+            expect(DateTime.toEpochMillis(job2.value.lockedUntil)).toBe(
+              START_TIME + 20,
+            )
           }
         }),
       ))
@@ -184,7 +203,7 @@ describe("SqliteQueueService", () => {
       runTest(
         Effect.gen(function* () {
           const queue = yield* QueueService
-          const queueName = `retry-order-queue-${Date.now()}`
+          const queueName = "retry-order-queue"
 
           yield* queue.enqueue(queueName, { task: "retried" })
 
@@ -217,14 +236,16 @@ describe("SqliteQueueService", () => {
       runTest(
         Effect.gen(function* () {
           const queue = yield* QueueService
-          const queueName = `max-retry-queue-${Date.now()}`
+          const queueName = "max-retry-queue"
 
           yield* queue.enqueue(queueName, { task: "test" })
 
           for (let i = 0; i < 5; i++) {
-            const job = yield* queue.rawClaim(queueName, Duration.millis(1))
+            const job = yield* queue.rawClaim(queueName, Duration.millis(10))
             expect(Option.isSome(job)).toBe(true)
-            yield* Effect.sleep(Duration.millis(10))
+            yield* TestClock.adjust(Duration.millis(9))
+            expect(Option.isNone(yield* queue.rawClaim(queueName))).toBe(true)
+            yield* TestClock.adjust(Duration.millis(1))
           }
 
           const job6 = yield* queue.rawClaim(queueName)
@@ -237,8 +258,7 @@ describe("SqliteQueueService", () => {
         Effect.gen(function* () {
           const queue = yield* QueueService
           const sql = yield* SqlClient.SqlClient
-          const queueName = `corrupt-payload-queue-${Date.now()}`
-          const now = Date.now()
+          const queueName = "corrupt-payload-queue"
           yield* sql.unsafe(
             `INSERT INTO job_queue (id, queue, job_payload, job_retry_limit, available_at, locked_until, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, NULL, ?, ?)`,
@@ -247,9 +267,9 @@ describe("SqliteQueueService", () => {
               queueName,
               "{not-json",
               5,
-              now,
-              now,
-              now,
+              START_TIME,
+              START_TIME,
+              START_TIME,
             ],
           )
 
@@ -349,12 +369,20 @@ describe("SqliteQueueService", () => {
 
           expect(Option.isSome(job)).toBe(true)
           if (Option.isSome(job)) {
+            yield* TestClock.adjust(Duration.millis(40))
             yield* queue.extendVisibility(job.value.jobId, Duration.seconds(10))
 
-            yield* Effect.sleep(Duration.millis(60))
+            yield* TestClock.setTime(START_TIME + 10_039)
+            expect(Option.isNone(yield* queue.rawClaim("extend-queue"))).toBe(
+              true,
+            )
 
-            const job2 = yield* queue.rawClaim("extend-queue")
-            expect(Option.isNone(job2)).toBe(true)
+            yield* TestClock.setTime(START_TIME + 10_040)
+            const reclaimed = yield* queue.rawClaim("extend-queue")
+            expect(Option.isSome(reclaimed)).toBe(true)
+            if (Option.isSome(reclaimed)) {
+              expect(reclaimed.value.jobId).toBe(job.value.jobId)
+            }
           }
         }),
       ))
@@ -378,7 +406,7 @@ describe("SqliteQueueService", () => {
       runTest(
         Effect.gen(function* () {
           const queue = yield* QueueService
-          const queueName = `stats-queue-${Date.now()}`
+          const queueName = "stats-queue"
 
           yield* queue.enqueue(queueName, { task: "pending1" })
           yield* queue.enqueue(queueName, { task: "pending2" })
@@ -398,18 +426,20 @@ describe("SqliteQueueService", () => {
       runTest(
         Effect.gen(function* () {
           const queue = yield* QueueService
-          const queueName = `dead-letter-queue-${Date.now()}`
+          const queueName = "dead-letter-queue"
 
           yield* queue.enqueue(queueName, { task: "test" })
 
           for (let i = 0; i < 5; i++) {
-            yield* queue.rawClaim(queueName, Duration.millis(1))
-            yield* Effect.sleep(Duration.millis(10))
+            expect((yield* queue.getStats(queueName)).deadLetter).toBe(0)
+            const job = yield* queue.rawClaim(queueName, Duration.millis(10))
+            expect(Option.isSome(job)).toBe(true)
+            yield* TestClock.adjust(Duration.millis(10))
           }
 
           const stats = yield* queue.getStats(queueName)
 
-          expect(stats.deadLetter).toBe(1)
+          expect(stats).toEqual({ pending: 0, processing: 0, deadLetter: 1 })
         }),
       ))
   })
@@ -437,7 +467,7 @@ describe("SqliteQueueService", () => {
             if (Option.isSome(job)) {
               jobs.push(job.value.jobId)
             }
-            yield* Effect.sleep(Duration.millis(5))
+            yield* TestClock.adjust(Duration.millis(5))
           }
           expect(jobs.length).toBe(10)
         }),
@@ -691,10 +721,9 @@ describe("SqliteQueueService", () => {
           expect(entries[0]!.attempts).toBe(0)
           expect(entries[0]!.lockedUntil).toBeNull()
 
-          const availableAtMs = DateTime.toEpochMillis(entries[0]!.availableAt)
-          const now = Date.now()
-          expect(availableAtMs).toBeGreaterThan(now + 100_000)
-          expect(availableAtMs).toBeLessThanOrEqual(now + 125_000)
+          expect(DateTime.toEpochMillis(entries[0]!.availableAt)).toBe(
+            START_TIME + 120_000,
+          )
         }),
       ))
 
@@ -713,7 +742,7 @@ describe("SqliteQueueService", () => {
           expect(claimed.value.key).toBeNull()
           expect(claimed.value.attempts).toBe(1)
 
-          const retryAt = DateTime.makeUnsafe(Date.now() + 120_000)
+          const retryAt = DateTime.makeUnsafe(START_TIME + 120_000)
           yield* queue.postpone(claimed.value.jobId, retryAt)
 
           expect(
@@ -732,10 +761,19 @@ describe("SqliteQueueService", () => {
               id: jobId,
               key: null,
               job_attempts: 0,
-              available_at: DateTime.toEpochMillis(retryAt),
+              available_at: START_TIME + 120_000,
               locked_until: null,
             },
           ])
+
+          yield* TestClock.setTime(START_TIME + 119_999)
+          expect(
+            Option.isNone(yield* queue.rawClaim("manual-postpone-queue")),
+          ).toBe(true)
+          yield* TestClock.setTime(START_TIME + 120_000)
+          expect(
+            Option.isSome(yield* queue.rawClaim("manual-postpone-queue")),
+          ).toBe(true)
         }),
       ))
 
@@ -754,7 +792,11 @@ describe("SqliteQueueService", () => {
           if (Option.isNone(claimed)) return
 
           yield* queue.postponeKeyed(claimed.value.jobId, Duration.millis(30))
-          yield* Effect.sleep(Duration.millis(50))
+          yield* TestClock.adjust(Duration.millis(29))
+          expect(
+            Option.isNone(yield* queue.rawClaim("delay-claim-queue")),
+          ).toBe(true)
+          yield* TestClock.adjust(Duration.millis(1))
 
           const reclaimed = yield* queue.rawClaim("delay-claim-queue")
           expect(Option.isSome(reclaimed)).toBe(true)
