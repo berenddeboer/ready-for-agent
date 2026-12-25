@@ -1,4 +1,4 @@
-import { Effect, FileSystem } from "effect"
+import { Clock, Effect, FileSystem } from "effect"
 import { SqlClient } from "effect/sql"
 import {
   AgentBackend,
@@ -421,14 +421,15 @@ const implementTurnSettings = (
   ...(trackImplementStop && { trackImplementStop }),
   ...(checkpointImplementReply && {
     onTerminalReply: (reply: AgentTurnResult) =>
-      checkpointImplementReply(
-        reply.sessionId,
-        {
-          ...reply,
-          completedAt: reply.completedAt ?? Date.now(),
-        },
-        "terminal",
-      ).pipe(
+      Effect.gen(function* () {
+        const completedAt =
+          reply.completedAt ?? (yield* Clock.currentTimeMillis)
+        yield* checkpointImplementReply(
+          reply.sessionId,
+          { ...reply, completedAt },
+          "terminal",
+        )
+      }).pipe(
         // The normal return path retries the checkpoint with a fingerprint.
         Effect.catch(() =>
           Effect.logWarning(

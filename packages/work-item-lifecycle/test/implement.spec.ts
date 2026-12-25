@@ -1335,6 +1335,8 @@ describe("implement", () => {
   ] as const)("keeps a GitHub retry in the repair session: %s", (scenario) =>
     withTemp(async (root) => {
       const sessionId = "ses_ci_repair_existing"
+      // Past the six-hour retry window of a request made at time 0.
+      const now = Duration.toMillis("1 day")
       const prompts: string[] = []
       let snapshot: GitHubCiRepairRun = {
         attempt: 1,
@@ -1355,6 +1357,7 @@ describe("implement", () => {
       ).trim()
       await run(
         Effect.gen(function* () {
+          yield* TestClock.setTime(now)
           const repository = yield* seedRepository(root)
           const context = baseContext(root, {
             repositoryId: repository.id,
@@ -1461,7 +1464,7 @@ describe("implement", () => {
             const claimed = scenario === "interrupted_before_dispatch"
             if (claimed) {
               // The process stopped after claiming the POST, but before sending it.
-              yield* saveRetry("submitted", Date.now())
+              yield* saveRetry("submitted", now)
               expect(yield* implement(resumed)).toMatchObject({
                 _tag: "retry_pending",
                 note: expect.stringContaining(
@@ -1645,7 +1648,7 @@ describe("implement", () => {
             })
           }
           expect(reads).toBeGreaterThan(lateReplacement ? 1 : 2)
-        }),
+        }).pipe(Effect.provide(TestClock.layer())),
         stubOpencode({
           startTurn: ({ prompt }) =>
             Effect.sync(() => {
@@ -1681,7 +1684,7 @@ describe("implement", () => {
               return throttleRead
                 ? Effect.fail(
                     new GitHubThrottledError({
-                      retryAt: Date.now() + 1000,
+                      retryAt: now + 1000,
                       usedFallback: false,
                     }),
                   )
@@ -2636,13 +2639,57 @@ describe("implement", () => {
       expect((error as ImplementOpenCodeError).message).toContain("Session ID")
     }))
 
+  it.each([
+    { name: "generates a missing completion time", expected: 2_000_000 },
+    {
+      name: "keeps the provider's completion time",
+      completedAt: 1_234,
+      expected: 1_234,
+    },
+  ])("$name in the terminal checkpoint", ({ completedAt, expected }) =>
+    withTemp(async (root) => {
+      const saved: (number | undefined)[] = []
+      await run(
+        Effect.gen(function* () {
+          const repository = yield* seedRepository(root)
+          yield* TestClock.setTime(2_000_000)
+          yield* implement(
+            baseContext(root, {
+              repositoryId: repository.id,
+              checkpointImplementReply: (_sessionId, reply, stage) =>
+                Effect.sync(() => {
+                  if (stage === "terminal") saved.push(reply?.completedAt)
+                }),
+            }),
+          )
+        }).pipe(Effect.provide(TestClock.layer())),
+        stubOpencode({
+          startTurn: (input) =>
+            Effect.gen(function* () {
+              const reply = {
+                sessionId: "ses_terminal",
+                assistantText: "",
+                ...(completedAt !== undefined && { completedAt }),
+              }
+              yield* input.onTerminalReply!(reply)
+              return reply
+            }),
+        }),
+      )
+      expect(saved).toEqual([expected])
+    }),
+  )
+
   it("persists session_id mid-run before OpenCode completes", () =>
     withTemp(async (root) => {
       const workItemId = makeWorkItemId()
+      const observed = Deferred.makeUnsafe<void>()
+      const finish = Deferred.makeUnsafe<void>()
       const midRunSessionId = await run(
         Effect.gen(function* () {
           const repository = yield* seedRepository(root)
           yield* seedWorkItem(workItemId, repository.id)
+          yield* TestClock.setTime(2_000_000)
 
           const fiber = yield* Effect.forkChild(
             implement(
@@ -2653,25 +2700,25 @@ describe("implement", () => {
             ),
           )
 
-          let midSessionId: string | null = null
-          for (let attempt = 0; attempt < 50; attempt += 1) {
-            const sessionId = yield* readSessionId(workItemId)
-            if (sessionId !== null && sessionId !== "") {
-              midSessionId = sessionId
-              break
-            }
-            yield* Effect.sleep("20 millis")
-          }
-
+          yield* Deferred.await(observed)
+          const midSessionId = yield* readSessionId(workItemId)
+          const sql = yield* SqlClient.SqlClient
+          expect(
+            yield* sql.unsafe("SELECT updated_at FROM work_item WHERE id = ?", [
+              workItemId,
+            ]),
+          ).toEqual([{ updated_at: 2_000_000 }])
+          yield* Deferred.succeed(finish, undefined)
           const finalSessionId = yield* Fiber.join(fiber)
           return { midSessionId, finalSessionId }
-        }),
+        }).pipe(Effect.provide(TestClock.layer())),
         stubOpencode({
           startTurn: (input) =>
             Effect.gen(function* () {
               expect(input.onSessionId).toBeDefined()
               yield* input.onSessionId!("ses_mid_build")
-              yield* Effect.sleep("150 millis")
+              yield* Deferred.succeed(observed, undefined)
+              yield* Deferred.await(finish)
               return {
                 sessionId: "ses_mid_build",
                 assistantText: "",

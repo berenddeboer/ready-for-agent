@@ -853,7 +853,7 @@ const markReviewPhase = (
     }
     const sql = yield* SqlClient.SqlClient
     const db = yield* DbService
-    const now = Date.now()
+    const now = yield* Clock.currentTimeMillis
     yield* sql.unsafe(
       `UPDATE step_run
      SET reason_code = ?,

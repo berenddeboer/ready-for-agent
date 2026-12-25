@@ -1,4 +1,5 @@
-import { Duration, Effect, Layer } from "effect"
+import { Duration, Effect, Fiber, Layer } from "effect"
+import { TestClock } from "effect/testing"
 import { AZURE_DEVOPS_VAULT_METADATA_BUDGET_SECONDS } from "@ready-for-agent/azure-devops-service"
 import { GITLAB_VAULT_METADATA_BUDGET_SECONDS } from "@ready-for-agent/gitlab-service"
 import {
@@ -31,6 +32,16 @@ const vaultEnabled = Layer.succeed(KeymaxxerService, {
   addSecret: () => Effect.succeed(true),
   runWithSecrets: () => Effect.succeed({ exitCode: 0, stdout: "", stderr: "" }),
 } satisfies KeymaxxerServiceShape)
+
+/** Runs a lookup that hangs until its 40 ms vault budget ends. */
+const atBudget = <A, E, R>(lookup: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const fiber = yield* Effect.forkChild(lookup)
+    yield* TestClock.adjust("39 millis")
+    expect(fiber.pollUnsafe()).toBeUndefined()
+    yield* TestClock.adjust("1 millis")
+    return yield* Fiber.join(fiber)
+  })
 
 describe("isAgentTurnKeymaxxerEffective", () => {
   it("requires both capability and enablement", () => {
@@ -268,15 +279,16 @@ describe("resolveAgentTurnForgeAuth", () => {
     expect(Duration.toMillis(AGENT_TURN_GITLAB_VAULT_METADATA_BUDGET)).toBe(
       GITLAB_VAULT_METADATA_BUDGET_SECONDS * 1000,
     )
-    const started = Date.now()
     const auth = await Effect.runPromise(
-      resolveAgentTurnForgeAuth(
-        {
-          forge: "gitlab",
-          forgeHost: "git.drupalcode.org",
-          projectPath: "project/oauth_client",
-        },
-        { gitlabVaultMetadataBudget: Duration.millis(40) },
+      atBudget(
+        resolveAgentTurnForgeAuth(
+          {
+            forge: "gitlab",
+            forgeHost: "git.drupalcode.org",
+            projectPath: "project/oauth_client",
+          },
+          { gitlabVaultMetadataBudget: Duration.millis(40) },
+        ),
       ).pipe(
         Effect.provide(
           Layer.mergeAll(
@@ -290,12 +302,12 @@ describe("resolveAgentTurnForgeAuth", () => {
                 Effect.succeed({ exitCode: 0, stdout: "", stderr: "" }),
             } satisfies KeymaxxerServiceShape),
             stubActiveAgentBackendLayer(),
+            TestClock.layer(),
           ),
         ),
       ),
     )
     expect(auth).toEqual({ _tag: "ambient" })
-    expect(Date.now() - started).toBeLessThan(2_000)
   })
 
   it("uses the Repository-scoped Azure DevOps credential when Keymaxxer is effective", async () => {
@@ -369,15 +381,16 @@ describe("resolveAgentTurnForgeAuth", () => {
     expect(
       Duration.toMillis(AGENT_TURN_AZURE_DEVOPS_VAULT_METADATA_BUDGET),
     ).toBe(AZURE_DEVOPS_VAULT_METADATA_BUDGET_SECONDS * 1000)
-    const started = Date.now()
     const auth = await Effect.runPromise(
-      resolveAgentTurnForgeAuth(
-        {
-          forge: "azure-devops",
-          forgeHost: "dev.azure.com",
-          projectPath: "acme/widgets",
-        },
-        { azureDevOpsVaultMetadataBudget: Duration.millis(40) },
+      atBudget(
+        resolveAgentTurnForgeAuth(
+          {
+            forge: "azure-devops",
+            forgeHost: "dev.azure.com",
+            projectPath: "acme/widgets",
+          },
+          { azureDevOpsVaultMetadataBudget: Duration.millis(40) },
+        ),
       ).pipe(
         Effect.provide(
           Layer.mergeAll(
@@ -391,12 +404,12 @@ describe("resolveAgentTurnForgeAuth", () => {
                 Effect.succeed({ exitCode: 0, stdout: "", stderr: "" }),
             } satisfies KeymaxxerServiceShape),
             stubActiveAgentBackendLayer(),
+            TestClock.layer(),
           ),
         ),
       ),
     )
     expect(auth).toEqual({ _tag: "ambient" })
-    expect(Date.now() - started).toBeLessThan(2_000)
   })
 })
 

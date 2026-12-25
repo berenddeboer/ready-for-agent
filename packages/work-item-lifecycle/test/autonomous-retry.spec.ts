@@ -3,6 +3,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Effect, Layer, Option, Result } from "effect"
 import { SqlClient } from "effect/sql"
+import { TestClock } from "effect/testing"
 import { DatabaseTest, makeFileDatabaseTest } from "@ready-for-agent/db/test"
 import { DbService, DbServiceLive } from "@ready-for-agent/db-service"
 import { QueueService } from "@ready-for-agent/queue-service"
@@ -390,13 +391,14 @@ describe("Autonomous Retry Budget", () => {
     }
   })
 
-  it("defers Autonomous Retry when a future provider hold is persisted", () =>
+  it("defers Autonomous Retry until a persisted provider hold expires", () =>
     runWithSteps(
       failingCreateWorktree(),
       Effect.gen(function* () {
+        yield* TestClock.setTime(1_000_000)
         const lifecycle = yield* WorkItemLifecycle
         const created = yield* failInitialCreateWorktree
-        const retryAt = Date.now() + 60_000
+        const retryAt = 1_060_000
         const sql = yield* SqlClient.SqlClient
         yield* sql.unsafe(
           `UPDATE step_run
@@ -410,47 +412,24 @@ describe("Autonomous Retry Budget", () => {
             created.stepRuns[0]!.id,
           ],
         )
+        const retry = lifecycle.retry(created.id, {
+          autonomous: { maxRetries: 3 },
+        })
 
-        const deferred = yield* Effect.flip(
-          lifecycle.retry(created.id, { autonomous: { maxRetries: 3 } }),
-        )
+        yield* TestClock.setTime(retryAt - 1)
+        const deferred = yield* Effect.flip(retry)
         expect(deferred).toBeInstanceOf(AutonomousRetryDeferredError)
         if (deferred instanceof AutonomousRetryDeferredError) {
-          expect(deferred.retryAt).toBe(
-            Date.parse(new Date(retryAt).toISOString()),
-          )
+          expect(deferred.retryAt).toBe(retryAt)
         }
         const after = yield* lifecycle.getWorkItem(created.id)
         expect(after.stepRuns).toHaveLength(1)
         expect(yield* countPermits(created.id)).toBe(0)
-      }),
-    ))
 
-  it("retries after an expired provider hold", () =>
-    runWithSteps(
-      failingCreateWorktree(),
-      Effect.gen(function* () {
-        const lifecycle = yield* WorkItemLifecycle
-        const created = yield* failInitialCreateWorktree
-        const sql = yield* SqlClient.SqlClient
-        yield* sql.unsafe(
-          `UPDATE step_run
-           SET reason_detail = ?
-           WHERE id = ?`,
-          [
-            JSON.stringify({
-              causeChain: [],
-              retryAt: new Date(Date.now() - 1_000).toISOString(),
-            }),
-            created.stepRuns[0]!.id,
-          ],
-        )
-        const retried = yield* lifecycle.retry(created.id, {
-          autonomous: { maxRetries: 3 },
-        })
-        expect(retried.stepRuns).toHaveLength(2)
+        yield* TestClock.setTime(retryAt)
+        expect((yield* retry).stepRuns).toHaveLength(2)
         expect(yield* countPermits(created.id)).toBe(1)
-      }),
+      }).pipe(Effect.provide(TestClock.layer())),
     ))
 
   it("follows the ordinary budget when retry-time data is absent", () =>

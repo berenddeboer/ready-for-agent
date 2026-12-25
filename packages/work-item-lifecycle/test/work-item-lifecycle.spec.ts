@@ -12,6 +12,7 @@ import { join } from "node:path"
 import { BunServices } from "@effect/platform-bun"
 import {
   Cause,
+  Clock,
   Deferred,
   Duration,
   Effect,
@@ -1790,7 +1791,7 @@ describe("WorkItemLifecycle", () => {
       ))
 
     it("lists Work Items for an Issue in creation order", () =>
-      runTest(
+      runWithTestClock(
         Effect.gen(function* () {
           const lifecycle = yield* WorkItemLifecycle
           const { repository, issue } = yield* seedActionableIssue
@@ -1801,7 +1802,7 @@ describe("WorkItemLifecycle", () => {
           )
 
           yield* lifecycle.abandon(first.id)
-          yield* Effect.sleep("2 millis")
+          yield* TestClock.adjust("2 millis")
 
           const second = yield* lifecycle.implementNow(
             repository.id,
@@ -8824,7 +8825,7 @@ describe("WorkItemLifecycle", () => {
           )
 
           yield* db.deleteIssue(repository.id, issue.issueNumber)
-          yield* Effect.sleep("5 millis")
+          yield* TestClock.adjust("5 millis")
 
           const result = yield* claimAndRunPending
           expect(createCalls).toBe(1)
@@ -8849,7 +8850,7 @@ describe("WorkItemLifecycle", () => {
           const final = yield* lifecycle.getWorkItem(created.id)
           expect(final.state).toBe("failed")
           expect(final.stepRuns[0]!.status).toBe("succeeded")
-        }),
+        }).pipe(Effect.provide(TestClock.layer())),
       )
     })
 
@@ -9034,20 +9035,30 @@ describe("WorkItemLifecycle", () => {
               expect(closeRun.reasonMessage).toBe(testCase.message)
 
               const listed = [afterAssess.workItem, failedClose.workItem]
+              const listedAt = failedClose.workItem.stateReadyAt.getTime()
               expect(
-                filterWorkItemsByListKind(listed, "working").map(
-                  (item) => item.state,
-                ),
+                filterWorkItemsByListKind(
+                  listed,
+                  "working",
+                  undefined,
+                  listedAt,
+                ).map((item) => item.state),
               ).toEqual(["close_issue"])
               expect(
-                filterWorkItemsByListKind(listed, "failed").map(
-                  (item) => item.state,
-                ),
+                filterWorkItemsByListKind(
+                  listed,
+                  "failed",
+                  undefined,
+                  listedAt,
+                ).map((item) => item.state),
               ).toEqual(["failed"])
               expect(
-                filterWorkItemsByListKind(listed, "completed").map(
-                  (item) => item.state,
-                ),
+                filterWorkItemsByListKind(
+                  listed,
+                  "completed",
+                  undefined,
+                  listedAt,
+                ).map((item) => item.state),
               ).toEqual([])
 
               if (testCase.failureCode === "issue_not_found") {
@@ -9171,7 +9182,7 @@ describe("WorkItemLifecycle", () => {
         createWorktree: () =>
           Effect.gen(function* () {
             createCalls += 1
-            yield* Effect.sleep("20 millis")
+            yield* TestClock.adjust("20 millis")
             return {
               worktreePath: "/tmp/worktrees/concurrent",
               startingCommitOid: "abc123",
@@ -9203,7 +9214,7 @@ describe("WorkItemLifecycle", () => {
           const workItem = yield* lifecycle.getWorkItem(created.id)
           expect(workItem.state).toBe("install_dependencies")
           expect(workItem.stepRuns).toHaveLength(2)
-        }),
+        }).pipe(Effect.provide(TestClock.layer())),
       )
     })
 
@@ -9736,7 +9747,7 @@ describe("WorkItemLifecycle", () => {
         ...successfulSteps,
         createWorktree: () =>
           Effect.gen(function* () {
-            yield* Effect.sleep("200 millis")
+            yield* TestClock.adjust("200 millis")
             return {
               worktreePath: "/tmp/worktrees/too-slow",
               startingCommitOid: "abc123",
@@ -9776,6 +9787,7 @@ describe("WorkItemLifecycle", () => {
         Layer.provideMerge(DbServiceLive),
         Layer.provideMerge(SqliteQueueServiceLive),
         Layer.provideMerge(DatabaseTest),
+        Layer.provideMerge(TestClock.layer()),
       )
 
       return Effect.runPromise(
@@ -9954,7 +9966,7 @@ describe("WorkItemLifecycle", () => {
     })
 
     it("accepts retry after an Interrupted latest attempt for the pending step", () =>
-      runTest(
+      runWithTestClock(
         Effect.gen(function* () {
           const lifecycle = yield* WorkItemLifecycle
           const sql = yield* SqlClient.SqlClient
@@ -9978,7 +9990,7 @@ describe("WorkItemLifecycle", () => {
              WHERE id = ?`,
             [now, now, now, stepRunId],
           )
-          yield* Effect.sleep("2 millis")
+          yield* TestClock.adjust("2 millis")
 
           const retried = yield* lifecycle.retry(created.id)
           expect(retried.state).toBe("create_worktree")
@@ -10990,7 +11002,7 @@ describe("WorkItemLifecycle", () => {
               `SELECT id FROM step_run WHERE status = 'running' LIMIT 1`,
             )) as readonly { readonly id: string }[]
             const stepRunId = rows[0]!.id
-            const waitStart = Date.now()
+            const waitStart = yield* Clock.currentTimeMillis
             yield* sql.unsafe(
               `UPDATE step_run
                SET session_wait_started_at = ?,
@@ -11006,9 +11018,9 @@ describe("WorkItemLifecycle", () => {
                 stepRunId,
               ],
             )
-            // Wall time well past maxDuration (20ms) while wait freezes the clock.
-            yield* Effect.sleep("80 millis")
-            const waitEnd = Date.now()
+            // Virtual time well past maxDuration (20ms) while wait freezes the clock.
+            yield* TestClock.adjust("80 millis")
+            const waitEnd = yield* Clock.currentTimeMillis
             yield* sql.unsafe(
               `UPDATE step_run
                SET session_wait_ms = session_wait_ms + ?,
@@ -11058,6 +11070,7 @@ describe("WorkItemLifecycle", () => {
         Layer.provideMerge(DbServiceLive),
         Layer.provideMerge(SqliteQueueServiceLive),
         Layer.provideMerge(DatabaseTest),
+        Layer.provideMerge(TestClock.layer()),
       )
 
       return Effect.runPromise(
@@ -11095,7 +11108,7 @@ describe("WorkItemLifecycle", () => {
               `SELECT id FROM step_run WHERE status = 'running' LIMIT 1`,
             )) as readonly { readonly id: string }[]
             const stepRunId = rows[0]!.id
-            const waitStart = Date.now()
+            const waitStart = yield* Clock.currentTimeMillis
             yield* sql.unsafe(
               `UPDATE step_run
                SET session_wait_started_at = ?,
@@ -11109,8 +11122,8 @@ describe("WorkItemLifecycle", () => {
                 stepRunId,
               ],
             )
-            yield* Effect.sleep("40 millis")
-            const waitEnd = Date.now()
+            yield* TestClock.adjust("40 millis")
+            const waitEnd = yield* Clock.currentTimeMillis
             yield* sql.unsafe(
               `UPDATE step_run
                SET session_wait_ms = session_wait_ms + ?,
@@ -11121,7 +11134,7 @@ describe("WorkItemLifecycle", () => {
               [waitEnd - waitStart, waitEnd, stepRunId],
             )
             // Productive overrun after the wait.
-            yield* Effect.sleep("80 millis")
+            yield* TestClock.adjust("80 millis")
             return {
               worktreePath: "/tmp/worktrees/productive-overrun",
               startingCommitOid: "abc123",
@@ -11161,6 +11174,7 @@ describe("WorkItemLifecycle", () => {
         Layer.provideMerge(DbServiceLive),
         Layer.provideMerge(SqliteQueueServiceLive),
         Layer.provideMerge(DatabaseTest),
+        Layer.provideMerge(TestClock.layer()),
       )
 
       return Effect.runPromise(
@@ -11190,15 +11204,13 @@ describe("WorkItemLifecycle", () => {
     })
 
     it("records Interrupted when the handler is fiber-interrupted before an outcome is established", () => {
+      const started = Deferred.makeUnsafe<void>()
       const hangForever: LifecycleStepsShape = {
         ...successfulSteps,
         createWorktree: () =>
           Effect.gen(function* () {
-            yield* Effect.sleep("10 seconds")
-            return {
-              worktreePath: "/tmp/worktrees/never",
-              startingCommitOid: "abc123",
-            }
+            yield* Deferred.succeed(started, undefined)
+            return yield* Effect.never
           }),
       }
 
@@ -11216,7 +11228,7 @@ describe("WorkItemLifecycle", () => {
           const stepRunId = created.stepRuns[0]!.id
 
           const fiber = yield* Effect.forkChild(lifecycle.runStep(stepRunId))
-          yield* Effect.sleep("30 millis")
+          yield* Deferred.await(started)
           yield* Fiber.interrupt(fiber)
 
           const final = yield* lifecycle.getWorkItem(created.id)
@@ -13046,6 +13058,8 @@ describe("WorkItemLifecycle", () => {
               }
               yield* runJob
               const failed = yield* lifecycle.getWorkItem(created.id)
+              // Recovery compares this provider time with real file timestamps,
+              // which cannot be virtual.
               completedAt = Date.now()
               expect(failed.stepRuns.at(-1)).toMatchObject({
                 step: "implement",
@@ -13212,6 +13226,8 @@ describe("WorkItemLifecycle", () => {
               ])
               const saved = (yield* pending)[0]?.pending_implement_stop
               if (legacy || untracked) yield* TestClock.setTime(3000)
+              if (scenario.startsWith("crash"))
+                yield* TestClock.setTime(completedAt)
               if (untracked) expect(saved).toBeNull()
               else {
                 expect(saved).toContain(target.sessionId)
@@ -13416,6 +13432,7 @@ describe("WorkItemLifecycle", () => {
       const diagnostics =
         "GitHub replacement attempt 2 finished with conclusion success"
       const prompts: string[] = []
+      let completedAt = 0
       let restarted = false
       const agent = AgentBackend.of({
         inspect: () => Effect.die("Unexpected inspection"),
@@ -13442,8 +13459,8 @@ describe("WorkItemLifecycle", () => {
               )
               const afterWrite =
                 Math.floor(Math.max(scope.ctimeMs, scope.mtimeMs)) + 1
-              if (Date.now() < afterWrite)
-                yield* Effect.promise(() => Bun.sleep(new Date(afterWrite)))
+              completedAt = afterWrite
+              yield* TestClock.setTime(completedAt)
               yield* input.onTerminalReply({
                 sessionId,
                 assistantText: "Verified.",
@@ -13562,6 +13579,14 @@ describe("WorkItemLifecycle", () => {
         const id = await Effect.runPromise(
           Effect.gen(function* () {
             const lifecycle = yield* WorkItemLifecycle
+            if (early) {
+              // The reply is compared with real file timestamps. Start just
+              // before it so that the Step Run stays within its time budget.
+              const { ctimeMs } = yield* Effect.promise(() =>
+                stat(worktreePath),
+              )
+              yield* TestClock.setTime(Math.floor(ctimeMs))
+            }
             const { repository, issue } = yield* seedActionableIssue
             const created = yield* lifecycle.implementNow(
               repository.id,
@@ -13614,6 +13639,8 @@ describe("WorkItemLifecycle", () => {
           }).pipe(Effect.provide(layer())),
         )
         restarted = true
+        // Let the file system clock pass the reply before the later edit.
+        if (early && stale) await Bun.sleep(20)
         if (scenario === "symlink stale") {
           await rm(join(worktreePath, "link"))
           await symlink("another-missing-target", join(worktreePath, "link"))
@@ -13622,6 +13649,7 @@ describe("WorkItemLifecycle", () => {
         await Effect.runPromise(
           Effect.gen(function* () {
             const lifecycle = yield* WorkItemLifecycle
+            if (early) yield* TestClock.setTime(completedAt)
             const retry = Effect.gen(function* () {
               // Interrupted CI observations already have a scheduled retry.
               if (!observation) yield* lifecycle.retry(id)
@@ -13981,29 +14009,27 @@ describe("WorkItemLifecycle", () => {
       ))
 
     it("does not publish when create fails before persistence", () =>
-      runTest(
+      runWithTestClock(
         Effect.gen(function* () {
           const lifecycle = yield* WorkItemLifecycle
           const db = yield* DbService
           const { repository } = yield* seedActionableIssue
 
-          const changes = db.workItemChanges.pipe(
+          const published = yield* db.workItemChanges.pipe(
             Stream.take(1),
             Stream.runCollect,
+            Effect.forkChild,
           )
+          yield* TestClock.adjust("50 millis")
 
           const error = yield* Effect.flip(
             lifecycle.implementNow(repository.id, "999999"),
           )
           expect(error).toBeInstanceOf(IssueNotFoundError)
 
-          const raced = yield* Effect.race(
-            changes.pipe(Effect.as("published" as const)),
-            Effect.sleep(Duration.millis(50)).pipe(
-              Effect.as("silent" as const),
-            ),
-          )
-          expect(raced).toBe("silent")
+          yield* TestClock.adjust("50 millis")
+          expect(published.pollUnsafe()).toBeUndefined()
+          yield* Fiber.interrupt(published)
 
           const workItems = yield* lifecycle.listWorkItemsForRepository(
             repository.id,
@@ -14090,7 +14116,12 @@ describe("WorkItemLifecycle", () => {
           const job = yield* queue.rawClaim(WORK_ITEM_LIFECYCLE_QUEUE)
           expect(Option.isNone(job)).toBe(true)
 
-          const working = filterWorkItemsByListKind([created], "working")
+          const working = filterWorkItemsByListKind(
+            [created],
+            "working",
+            undefined,
+            created.stateReadyAt.getTime(),
+          )
           expect(working).toHaveLength(1)
         }),
       ))

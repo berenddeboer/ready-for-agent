@@ -1,4 +1,4 @@
-import { Effect } from "effect"
+import { Clock, Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import { DbService } from "@ready-for-agent/db-service"
 
@@ -16,7 +16,7 @@ export const persistSessionIdMidRun = (
        WHERE id = ?
          AND (session_id IS NULL OR session_id = '' OR session_id = ?)
        RETURNING id`,
-      [sessionId, Date.now(), workItemId, sessionId],
+      [sessionId, yield* Clock.currentTimeMillis, workItemId, sessionId],
     )
     if (rows[0]) {
       yield* db.notifyWorkItemsChanged(repositoryId)

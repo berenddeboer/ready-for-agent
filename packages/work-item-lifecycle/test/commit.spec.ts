@@ -9,8 +9,9 @@ import {
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { BunServices } from "@effect/platform-bun"
-import { Duration, Effect, Fiber, Layer } from "effect"
+import { Clock, Duration, Effect, Fiber, Layer } from "effect"
 import { SqlClient } from "effect/sql"
+import { TestClock } from "effect/testing"
 import {
   AgentBackend,
   AgentBackendExitError,
@@ -170,7 +171,7 @@ const seedWorkItem = (input: {
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
-    const now = Date.now()
+    const now = yield* Clock.currentTimeMillis
     yield* sql.unsafe(
       `INSERT INTO work_item (
          id, repository_id, issue_number, state, state_ready_at, worktree_path,
@@ -273,7 +274,7 @@ const persistCopyOnWorkItem = (
       `UPDATE work_item
        SET publication_title = ?, publication_body = ?, updated_at = ?
        WHERE id = ?`,
-      [copy.title, copy.body, Date.now(), workItemId],
+      [copy.title, copy.body, yield* Clock.currentTimeMillis, workItemId],
     )
   })
 
@@ -283,7 +284,7 @@ const seedCommitStepRun = (input: {
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
-    const now = Date.now()
+    const now = yield* Clock.currentTimeMillis
     yield* sql.unsafe(
       `INSERT INTO step_run (
          id, work_item_id, step, status, queue_job_id, queued_at,
@@ -301,13 +302,14 @@ type StepRunSnapshot = {
   readonly reason_code: string | null
   readonly reason_message: string | null
   readonly started_at: number | null
+  readonly updated_at: number
 } | null
 
 const readStepRunSnapshot = (stepRunId: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
     const rows = (yield* sql.unsafe(
-      `SELECT id, status, reason_code, reason_message, started_at
+      `SELECT id, status, reason_code, reason_message, started_at, updated_at
        FROM step_run WHERE id = ?`,
       [stepRunId],
     )) as readonly NonNullable<StepRunSnapshot>[]
@@ -2317,17 +2319,18 @@ exit 1
         let phaseDuringCopy: StepRunSnapshot = null
         let phaseDuringHooks: StepRunSnapshot = null
         let repairTurns = 0
-        let startedAt: number | null = null
 
         const result = await Effect.runPromise(
           Effect.gen(function* () {
+            yield* TestClock.setTime(1_000_000)
             const repository = yield* seedRepository(root)
             yield* seedWorkItem({
               workItemId,
               repositoryId: repository.id,
               issueNumber: 91,
             })
-            startedAt = yield* seedCommitStepRun({ stepRunId, workItemId })
+            yield* seedCommitStepRun({ stepRunId, workItemId })
+            yield* TestClock.setTime(2_000_000)
             const fiber = yield* commit(
               baseContext(root, {
                 workItemId,
@@ -2345,6 +2348,18 @@ exit 1
             )
             yield* waitForPath(hookStarted)
             phaseDuringHooks = yield* readStepRunSnapshot(stepRunId)
+            const sql = yield* SqlClient.SqlClient
+            expect(
+              yield* sql.unsafe(
+                "SELECT publication_title, updated_at FROM work_item WHERE id = ?",
+                [workItemId],
+              ),
+            ).toEqual([
+              {
+                publication_title: "feat: implement widgets",
+                updated_at: 3_000_000,
+              },
+            ])
             yield* Effect.tryPromise({
               try: () => writeFile(hookRelease, "ok\n"),
               catch: (cause) =>
@@ -2358,6 +2373,7 @@ exit 1
                   Effect.gen(function* () {
                     if (isPublicationCopyPrompt(input.prompt)) {
                       phaseDuringCopy = yield* readStepRunSnapshot(stepRunId)
+                      yield* TestClock.setTime(3_000_000)
                       return {
                         sessionId: input.sessionId,
                         assistantText: publicationResultLine(
@@ -2377,6 +2393,7 @@ exit 1
             Effect.provide(DbServiceLive),
             Effect.provide(DatabaseTest),
             Effect.provide(PlatformLayer),
+            Effect.provide(TestClock.layer()),
           ),
         )
 
@@ -2385,14 +2402,16 @@ exit 1
           status: "running",
           reason_code: STEP_RUN_REASON.copyGeneration,
           reason_message: COMMIT_COPY_GENERATION_MESSAGE,
-          started_at: startedAt,
+          started_at: 1_000_000,
+          updated_at: 2_000_000,
         })
         expect(phaseDuringHooks).toMatchObject({
           id: stepRunId,
           status: "running",
           reason_code: STEP_RUN_REASON.commitHooks,
           reason_message: COMMIT_HOOKS_MESSAGE,
-          started_at: startedAt,
+          started_at: 1_000_000,
+          updated_at: 3_000_000,
         })
         expect(repairTurns).toBe(0)
         expect(result.completion).toBe("native")

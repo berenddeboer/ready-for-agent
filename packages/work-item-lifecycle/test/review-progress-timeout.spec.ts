@@ -183,7 +183,14 @@ const runWithSteps = <A, E>(
   >,
   reviewInterval?: Duration.Duration,
 ): Promise<A> =>
-  Effect.runPromise(Effect.provide(test, makeLayer(steps, reviewInterval)))
+  Effect.runPromise(
+    Effect.provide(
+      test,
+      makeLayer(steps, reviewInterval).pipe(
+        Layer.provideMerge(TestClock.layer()),
+      ),
+    ),
+  )
 
 const seedActionableIssue = Effect.gen(function* () {
   const db = yield* DbService
@@ -337,7 +344,7 @@ const simulateAdmissionWait = (
         stepRunId,
       ],
     )
-    yield* Effect.sleep(duration)
+    yield* TestClock.adjust(duration)
     const waitEnd = yield* Clock.currentTimeMillis
     yield* sql.unsafe(
       `UPDATE step_run
@@ -357,7 +364,7 @@ describe("Review no-progress timeout", () => {
       runWithSteps(
         reviewSteps(root, () =>
           Effect.gen(function* () {
-            yield* Effect.sleep(fixtureMillis(250))
+            yield* TestClock.adjust(fixtureMillis(250))
             return {
               sessionId: "ses_implement_session",
               assistantText: "still looking around with tools",
@@ -394,7 +401,7 @@ describe("Review no-progress timeout", () => {
           Effect.gen(function* () {
             if (isReviewingTurn(input.prompt)) {
               reviewingTurns += 1
-              yield* Effect.sleep(fixtureMillis(80))
+              yield* TestClock.adjust(fixtureMillis(80))
               return {
                 sessionId: "ses_implement_session",
                 assistantText:
@@ -433,7 +440,7 @@ describe("Review no-progress timeout", () => {
         reviewSteps(root, () =>
           Effect.gen(function* () {
             turn += 1
-            yield* Effect.sleep(fixtureMillis(70))
+            yield* TestClock.adjust(fixtureMillis(70))
             return {
               sessionId: "ses_implement_session",
               assistantText:
@@ -490,7 +497,7 @@ describe("Review no-progress timeout", () => {
                 assistantText: "READY_FOR_AGENT_RESULT: REVIEW_FIXED",
               }
             }
-            yield* Effect.sleep(fixtureMillis(250))
+            yield* TestClock.adjust(fixtureMillis(250))
             return {
               sessionId: "ses_implement_session",
               assistantText: "still fixing hooks",
@@ -554,7 +561,7 @@ describe("Review no-progress timeout", () => {
           }
           expect(result.workItem.state).toBe("commit")
           expect(reviewingTurns).toBe(2)
-        }).pipe(Effect.provide(TestClock.layer())),
+        }),
       )
     }))
 
@@ -606,7 +613,7 @@ describe("Review no-progress timeout", () => {
                   "READY_FOR_AGENT_RESULT: REVIEW_HAS_FINDINGS: low",
               }
             }
-            yield* Effect.sleep(fixtureMillis(200))
+            yield* TestClock.adjust(fixtureMillis(200))
             return {
               sessionId: "ses_implement_session",
               assistantText:
@@ -689,7 +696,7 @@ describe("Review no-progress timeout", () => {
           Effect.gen(function* () {
             attempts += 1
             if (attempts === 1) {
-              yield* Effect.sleep(fixtureMillis(250))
+              yield* TestClock.adjust(fixtureMillis(250))
               return {
                 sessionId: "ses_implement_session",
                 assistantText: "no verdict yet",
@@ -746,7 +753,8 @@ describe("Review no-progress timeout", () => {
           const before = yield* driveToQueuedReview
           const stepRunId = before.stepRuns.at(-1)!.id
           const jobId = before.stepRuns.at(-1)!.queueJobId!
-          const now = Date.now()
+          const now = 1_000_000
+          yield* TestClock.setTime(now)
           yield* sql.unsafe(
             `UPDATE step_run
              SET status = 'running',
@@ -792,7 +800,8 @@ describe("Review no-progress timeout", () => {
           const before = yield* driveToQueuedReview
           const stepRunId = before.stepRuns.at(-1)!.id
           const jobId = before.stepRuns.at(-1)!.queueJobId!
-          const now = Date.now()
+          const now = 1_000_000
+          yield* TestClock.setTime(now)
           yield* sql.unsafe(
             `UPDATE step_run
              SET status = 'running',
@@ -842,7 +851,8 @@ describe("Review no-progress timeout", () => {
           const before = yield* driveToQueuedReview
           const stepRunId = before.stepRuns.at(-1)!.id
           const jobId = before.stepRuns.at(-1)!.queueJobId!
-          const now = Date.now()
+          const now = 1_000_000
+          yield* TestClock.setTime(now)
           const checkpointAt = now - 10_000
           yield* sql.unsafe(
             `UPDATE step_run

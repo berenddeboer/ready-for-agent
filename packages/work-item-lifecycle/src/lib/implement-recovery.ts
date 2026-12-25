@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { lstat } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
-import { Deferred, Effect, Fiber, FileSystem, Schema } from "effect"
+import { Clock, Deferred, Effect, Fiber, FileSystem, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import { DbService } from "@ready-for-agent/db-service"
 import { CurrentStepRun } from "./capacity-gate.js"
@@ -357,7 +357,7 @@ export const unchangedSinceImplementReply = (
     if (
       !Number.isSafeInteger(completedAt) ||
       completedAt <= 0 ||
-      completedAt > Date.now()
+      completedAt > (yield* Clock.currentTimeMillis)
     )
       return null
     const root = resolve(cwd)

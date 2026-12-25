@@ -3,6 +3,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { BunServices } from "@effect/platform-bun"
 import { Duration, Effect, Layer, Logger } from "effect"
+import { SqlClient } from "effect/sql"
+import { TestClock } from "effect/testing"
 import {
   type ActiveAgentBackend,
   AgentBackend,
@@ -12,7 +14,8 @@ import {
   AzureDevOpsService,
   type AzureDevOpsServiceShape,
 } from "@ready-for-agent/azure-devops-service"
-import type { DbService } from "@ready-for-agent/db-service"
+import { DatabaseTest } from "@ready-for-agent/db/test"
+import { DbService, DbServiceLive } from "@ready-for-agent/db-service"
 import {
   makeRepositoryRecord,
   stubDbServiceLayer,
@@ -1770,3 +1773,57 @@ describe("createPr", () => {
       expect(error).toBeInstanceOf(CreatePrOpenCodeError)
     }))
 })
+
+it("stamps publication copy seeded from HEAD with the Effect Clock", () =>
+  withTemp(async (root) => {
+    await Bun.$`git -c commit.gpgsign=false -c user.name=Test -c user.email=test@example.org commit -q --allow-empty -m ${"feat: widgets\n\nAdds the widgets endpoint used by the dashboard."}`
+      .cwd(root)
+      .quiet()
+    const workItemId = makeWorkItemId()
+    await run(
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const sql = yield* SqlClient.SqlClient
+        const repository = yield* db.addRepository({
+          forge: "github",
+          forgeHost: "github.com",
+          projectPath: "acme/widgets",
+          localPath: root,
+          isBare: false,
+        })
+        yield* sql.unsafe(
+          `INSERT INTO work_item (
+             id, repository_id, issue_number, state, state_ready_at,
+             created_at, updated_at
+           ) VALUES (?, ?, 91, 'create_pr', 1, 1, 1)`,
+          [workItemId, repository.id],
+        )
+        yield* TestClock.setTime(2_000_000)
+        // The push fails because the repository has no remote. The copy is
+        // saved before that.
+        yield* createPr(
+          baseContext(root, {
+            workItemId,
+            repositoryId: repository.id,
+            publicationTitle: null,
+            publicationBody: null,
+          }),
+        ).pipe(Effect.exit)
+        expect(
+          yield* sql.unsafe(
+            "SELECT publication_title, updated_at FROM work_item WHERE id = ?",
+            [workItemId],
+          ),
+        ).toEqual([
+          { publication_title: "feat: widgets", updated_at: 2_000_000 },
+        ])
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            DbServiceLive.pipe(Layer.provideMerge(DatabaseTest)),
+            TestClock.layer(),
+          ),
+        ),
+      ),
+    )
+  }))
