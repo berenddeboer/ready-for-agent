@@ -394,7 +394,7 @@ describe("CI Repair Work Item lifecycle", () => {
           issue.nativeId,
         )
         expect(ordinary.origin).toBe("issue")
-        expect(ordinary.waitingForCiRepair).toBe(true)
+        expect(ordinary.waitingForCiRepair).toBe(false)
 
         const started = yield* lifecycle.startCiRepair(repository.id)
         const again = yield* lifecycle.startCiRepair(repository.id)
@@ -485,7 +485,7 @@ describe("CI Repair Work Item lifecycle", () => {
           issue.nativeId,
         )
         expect(ordinary.origin).toBe("issue")
-        expect(ordinary.waitingForCiRepair).toBe(true)
+        expect(ordinary.waitingForCiRepair).toBe(false)
 
         const rejected = yield* lifecycle
           .authorizeAsCiRepair(repair.id)

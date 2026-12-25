@@ -368,9 +368,8 @@ export const workItem = snakeCase.table(
     waitingForBlockers: integer({ mode: "boolean" }).notNull().default(false),
     /**
      * Durable Waiting for CI Repair hold while the Repository CI Gate is Closed.
-     * Ordinary remote work waits before its next Step Run; merge-approved work
-     * stays at Merge PR. Distinct from Waiting for blockers. Not a Lifecycle
-     * Step.
+     * Ordinary merge-approved work stays at Merge PR; earlier steps are never
+     * held. Distinct from Waiting for blockers. Not a Lifecycle Step.
      */
     waitingForCiRepair: integer({ mode: "boolean" }).notNull().default(false),
     /**

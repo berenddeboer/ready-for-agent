@@ -5,8 +5,7 @@
  *
  * Lane rules match `docs/kanban.md`. Status and state comparisons are
  * case-insensitive so domain (lowercase) and GraphQL (uppercase) shapes both
- * classify correctly. Pre-admission Waiting for CI Repair is Queue;
- * merge-approved Waiting for CI Repair stays in PR.
+ * classify correctly. Waiting for CI Repair holds a merge, so it stays in PR.
  */
 import {
   JOBS_COMPLETED_WINDOW_MS,
@@ -120,8 +119,7 @@ export function kanbanLaneFor(workItem: {
 
   if (
     status === "WAITING_FOR_BLOCKERS" ||
-    ((status === "QUEUED" || status === "WAITING_FOR_CI_REPAIR") &&
-      state === "CREATE_WORKTREE")
+    (status === "QUEUED" && state === "CREATE_WORKTREE")
   ) {
     return "QUEUE"
   }

@@ -605,6 +605,55 @@ describe("Waiting for CI Repair merge hold", () => {
     )
   })
 
+  it("resolves a conflict while the gate is Closed, then holds the merge", () => {
+    let resolveCalls = 0
+    const steps: LifecycleStepsShape = {
+      ...successfulSteps,
+      watchPrStatusChecks: () =>
+        Effect.succeed(
+          resolveCalls === 0
+            ? {
+                _tag: "conflict" as const,
+                retiredCheckIds: [],
+                ...settledTiming,
+              }
+            : { _tag: "succeeded" as const, ...settledTiming },
+        ),
+      resolvePrMergeConflict: () =>
+        Effect.sync(() => {
+          resolveCalls += 1
+          return { _tag: "processed" as const }
+        }),
+      mergePr: () => Effect.die("merge must not run while the gate is Closed"),
+    }
+    return runWithSteps(
+      steps,
+      Effect.gen(function* () {
+        const { repository, issue } = yield* seedActionableIssue
+        yield* setMergePolicy(repository.id, "classify")
+        yield* closeCiGate(repository.id)
+        const lifecycle = yield* WorkItemLifecycle
+        const created = yield* lifecycle.implementNow(
+          repository.id,
+          issue.nativeId,
+        )
+        yield* driveThroughCreatePr(created.id)
+        for (const state of [
+          "resolve_pr_merge_conflict",
+          "watch_pr_status_checks",
+          "decide_pr_merge",
+          "merge_pr",
+        ] as const) {
+          expect(yield* claimAndRunPending).toMatchObject({
+            _tag: "processed",
+            workItem: { state, waitingForCiRepair: state === "merge_pr" },
+          })
+        }
+        expect(resolveCalls).toBe(1)
+      }),
+    )
+  })
+
   it("preserves the hold across restart", () =>
     Effect.gen(function* () {
       const dir = yield* Effect.promise(() =>

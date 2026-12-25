@@ -49,8 +49,8 @@ using CI Gate Bypass to move ordinary work across a Closed gate.
   0083](0083-ci-repair-observes-failed-job-retry.md) amends the original
   rerun-as-No-Change design: GitHub retry is requested during Implement and
   the replacement result returns to the same repair before it concludes.
-- It is granted capacity before ordinary work (ADR 0087). It does not preempt running
-  work.
+- It takes capacity at once, even above a limit, and counts towards that limit
+  (ADR 0087). It does not preempt running work.
 - The pipeline shows it as a CI Repair card ("Repair CI on <default branch>"
   with the triggering commit) linking the failing runs instead of an Issue.
 
@@ -66,8 +66,8 @@ ADR 0081 amends the pause clause: enabling automatic repair is enough.
 Repository Paused no longer blocks that automatic start.
 
 - **Earliest signal.** On GitHub the first failed job of an in-progress run
-  counts as the failure; the gate closes on the same signal, so ordinary work
-  stops being admitted at the same time. GitLab and Azure DevOps use the
+  counts as the failure; the gate closes on the same signal, so ordinary
+  merges are held from the same moment. GitLab and Azure DevOps use the
   terminal run until job-level observation is implemented there.
 - **One at a time.** Any unfinished CI Repair Work Item, including Needs Human
   or Paused, blocks another. The operator Retries or Resets it.

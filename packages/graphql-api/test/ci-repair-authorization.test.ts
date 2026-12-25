@@ -736,7 +736,7 @@ describe("Authorize incident-scoped CI Repair", () => {
         return items[0]
       }),
     )
-    expect(created?.waitingForCiRepair).toBe(true)
+    expect(created?.waitingForCiRepair).toBe(false)
     expect(created?.sessionId).toBeNull()
 
     const response = await createGraphqlApi(runtime).fetch(
@@ -1203,9 +1203,7 @@ describe("Authorize incident-scoped CI Repair", () => {
       }
     }
     expect(payload.data?.implementAllWithAutoMerge).toHaveLength(1)
-    expect(payload.data?.implementAllWithAutoMerge[0]?.status).toBe(
-      "WAITING_FOR_CI_REPAIR",
-    )
+    expect(payload.data?.implementAllWithAutoMerge[0]?.status).toBe("QUEUED")
     expect(
       payload.data?.implementAllWithAutoMerge[0]?.ciRepair.active,
     ).toBeNull()

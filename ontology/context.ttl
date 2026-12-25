@@ -258,7 +258,7 @@ rfa:CiGateDefinition
 rfa:RepositoryCiGate
   a owl:Class, skos:Concept, rfa:ContextTerm ;
   skos:prefLabel "Repository CI Gate"@en ;
-  skos:definition "A Repository-local health guard derived from observed default-branch runs of its selected CI Gate Definitions. It is Closed from a detected failure until that definition has a newer successful run, Degraded when a selected definition cannot be observed, and Open otherwise; only Closed blocks ordinary work, and a PR failure remains local to its Work Item."@en ;
+  skos:definition "A Repository-local health guard derived from observed default-branch runs of its selected CI Gate Definitions. It is Closed from a detected failure until that definition has a newer successful run, Degraded when a selected definition cannot be observed, and Open otherwise; only Closed holds the merge of ordinary work, and a PR failure remains local to its Work Item."@en ;
   skos:hiddenLabel "Global CI gate"@en, "PR status gate"@en .
 
 [
@@ -318,7 +318,7 @@ rfa:CiGateBypass
 rfa:CiRepairWorkItem
   a owl:Class, skos:Concept, rfa:ContextTerm ;
   skos:prefLabel "CI Repair Work Item"@en ;
-  skos:definition "A one-off Work Item whose input is the Repository CI Gate's observation instead of an Issue, asking the build agent to inspect default-branch CI runs that failed since the CI Repair Baseline and fix their causes. It is created by Start CI Repair or, when automatic CI repair is on, by any gate observation (including the first after startup, whether or not the Repository is Paused) that sees a selected CI Gate Definition failure newer than the CI Repair Baseline; on GitHub the first failed job of a still-running run counts. At most one per Repository may be unfinished, including Needs Human or Paused. It runs the standard lifecycle under the Repository Merge Policy, crosses a Closed Repository CI Gate without CI Gate Bypass, is granted capacity before ordinary work without preemption, skips Close Issue, and keeps its completion summary on the Work Item. During Implement on GitHub the agent may request one bounded harness-mediated retry of failed jobs from an observed failing run. The same repair receives the replacement result before it can conclude; a green result can lead to a No-Change Outcome and a red result provides fresh diagnostics. The authorization does not extend to manually replaying migrations against shared databases. Unrelated failures observed while it is unfinished are not passed to it."@en ;
+  skos:definition "A one-off Work Item whose input is the Repository CI Gate's observation instead of an Issue, asking the build agent to inspect default-branch CI runs that failed since the CI Repair Baseline and fix their causes. It is created by Start CI Repair or, when automatic CI repair is on, by any gate observation (including the first after startup, whether or not the Repository is Paused) that sees a selected CI Gate Definition failure newer than the CI Repair Baseline; on GitHub the first failed job of a still-running run counts. At most one per Repository may be unfinished, including Needs Human or Paused. It runs the standard lifecycle under the Repository Merge Policy, crosses a Closed Repository CI Gate without CI Gate Bypass, starts at once even when Model Concurrency or Local Machine Concurrency is fully used while still counting towards both, never preempts running work, skips Close Issue, and keeps its completion summary on the Work Item. During Implement on GitHub the agent may request one bounded harness-mediated retry of failed jobs from an observed failing run. The same repair receives the replacement result before it can conclude; a green result can lead to a No-Change Outcome and a red result provides fresh diagnostics. The authorization does not extend to manually replaying migrations against shared databases. Unrelated failures observed while it is unfinished are not passed to it."@en ;
   skos:hiddenLabel "repair agent"@en, "repair attempt"@en, "CI repair ticket"@en .
 
 [
@@ -414,7 +414,7 @@ rfa:CiFailureIncident
 rfa:WaitingForCiRepair
   a owl:Class, skos:Concept, rfa:ContextTerm ;
   skos:prefLabel "Waiting for CI Repair"@en ;
-  skos:definition "A durable hold on an ordinary remote Work Item while its Repository CI Gate is Closed. New remote work waits before its first Step Run, started remote work reaches and retains its merge decision before waiting, and held work takes no capacity; a CI Repair Work Item or a Work Item with CI Gate Bypass is not held; Implement Locally may finish its local path but cannot continue remotely across the gate."@en ;
+  skos:definition "A durable hold on the merge of an ordinary Work Item while its Repository CI Gate is Closed. New work still starts and started work still advances, including merge conflict resolution, until it reaches Merge PR, where it keeps its merge decision and takes no capacity. When the gate is no longer Closed, Merge PR rechecks readiness before merging. A CI Repair Work Item or a Work Item with CI Gate Bypass is not held."@en ;
   skos:hiddenLabel "Needs Human"@en, "failed Work Item"@en, "CI repair state"@en .
 
 [
@@ -2396,7 +2396,7 @@ rfa:CloseIssue
 rfa:ModelConcurrency
   a owl:Class, skos:Concept, rfa:ContextTerm ;
   skos:prefLabel "Model Concurrency"@en ;
-  skos:definition "The harness-wide limit on Agent Turns running at once, across local and remote work (`maxConcurrentAgentTurns`, default two, positive integer). Every Agent Turn takes one unit while it runs, including a short decision or piece of text; CI polling, tracker reads, and waiting take none. Lowering the limit lets running turns finish and gates new ones. It is not a requests-per-minute or token quota."@en ;
+  skos:definition "The harness-wide limit on Agent Turns running at once, across local and remote work (`maxConcurrentAgentTurns`, default two, positive integer). Every Agent Turn takes one unit while it runs, including a short decision or piece of text; CI polling, tracker reads, and waiting take none. Lowering the limit lets running turns finish and gates new ones. A CI Repair Work Item may exceed the limit but still counts towards it. It is not a requests-per-minute or token quota."@en ;
   skos:hiddenLabel "Agent Turn slot"@en, "rate limit"@en .
 
 [
@@ -2418,7 +2418,7 @@ rfa:ModelConcurrency
 rfa:LocalMachineConcurrency
   a owl:Class, skos:Concept, rfa:ContextTerm ;
   skos:prefLabel "Local Machine Concurrency"@en ;
-  skos:definition "The harness-wide limit on resource-intensive workloads running at once on the Harness machine (`maxConcurrentWorkItems`, default five, positive integer). One unit is taken by an Agent Turn that can edit code or run builds or tests, including applying Review Findings and Spec Validation, and by each pre-commit check the harness runs, in Pre-Commit, inside Review, or through Commit. A turn counts once even when the agent runs tests or pre-commit during it. Inspection-only reviewing passes, short decisions, worktree creation, direct dependency installs, other Git operations and hooks, remote work, CI polling, and waiting take none, so more Work Items may be unfinished than the limit. It is independent of Model Concurrency; work that needs both takes them together."@en ;
+  skos:definition "The harness-wide limit on resource-intensive workloads running at once on the Harness machine (`maxConcurrentWorkItems`, default five, positive integer). One unit is taken by an Agent Turn that can edit code or run builds or tests, including applying Review Findings and Spec Validation, and by each pre-commit check the harness runs, in Pre-Commit, inside Review, or through Commit. A turn counts once even when the agent runs tests or pre-commit during it. Inspection-only reviewing passes, short decisions, worktree creation, direct dependency installs, other Git operations and hooks, remote work, CI polling, and waiting take none, so more Work Items may be unfinished than the limit. A CI Repair Work Item may exceed the limit but still counts towards it. It is independent of Model Concurrency; work that needs both takes them together."@en ;
   skos:hiddenLabel "Worker Slot"@en, "concurrent Work Items"@en, "fiber budget"@en .
 
 [
@@ -2478,7 +2478,7 @@ rfa:WaitingForBlockers
 rfa:WaitingForCapacity
   a owl:Class, skos:Concept, rfa:ContextTerm ;
   skos:prefLabel "Waiting for Capacity"@en ;
-  skos:definition "The wait of a Step Run whose next activity needs Model Concurrency or Local Machine Concurrency that is in use. All such requests share one in-memory waiting list, granted in this order: CI Repair Work Items; the stage closest to merged (Commit and later steps, then Review and Spec Validation, then everything before Review); for requests that need a model, Repositories below their guaranteed minimum; the Repository least recently granted capacity; the oldest Work Item; arrival. A request that does not fit is skipped and reserves nothing, and running work is never preempted. Before its first capacity a Step Run has not started: it stays Queued, Pause cancels it, and a harness restart resumes it without Retry. A later wait belongs to a running Step Run and is interrupted like any other running work. Waiting does not count towards step time limits. The operator sees Queued with the limit that causes the wait; a waiting Review also names the activity it is waiting to start."@en ;
+  skos:definition "The wait of a Step Run whose next activity needs Model Concurrency or Local Machine Concurrency that is in use. A CI Repair Work Item never waits: its requests are granted at once, even above a limit, and count towards the limits that other work waits for. All other requests share one in-memory waiting list, granted in this order: the stage closest to merged (Commit and later steps, then Review and Spec Validation, then everything before Review); for requests that need a model, Repositories below their guaranteed minimum; the Repository least recently granted capacity; the oldest Work Item; arrival. A request that does not fit is skipped and reserves nothing, and running work is never preempted. Before its first capacity a Step Run has not started: it stays Queued, Pause cancels it, and a harness restart resumes it without Retry. A later wait belongs to a running Step Run and is interrupted like any other running work. Waiting does not count towards step time limits. The operator sees Queued with the limit that causes the wait; a waiting Review also names the activity it is waiting to start."@en ;
   skos:hiddenLabel "Waiting for Worker Slot"@en, "paused"@en, "Waiting for blockers"@en .
 
 [

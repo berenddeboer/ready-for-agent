@@ -823,59 +823,6 @@ export const coordinateProviderRecoverySchedule = (input: {
   })
 
 /**
- * A claimed probe that is then held for a closed CI gate has no Step Run.
- * Return it to scheduled and let another eligible item probe. CI release must
- * not start this item outside the probe gate.
- */
-export const parkClaimedProbeForCiHold = (input: {
-  readonly sql: SqlClient
-  readonly queue: QueueServiceShape
-  readonly workItemId: string
-  readonly now: number
-  readonly maxWaitMs: number | null
-}) =>
-  Effect.gen(function* () {
-    const parked = (yield* input.sql.unsafe(
-      `UPDATE provider_recovery_episode
-       SET status = 'scheduled',
-           next_attempt_at = COALESCE(next_attempt_at, ?),
-           updated_at = ?
-       WHERE work_item_id = ?
-         AND status = 'in_attempt'
-         AND NOT EXISTS (
-           SELECT 1 FROM step_run
-           WHERE step_run.work_item_id = provider_recovery_episode.work_item_id
-             AND step_run.status IN ('queued', 'running')
-         )
-       RETURNING cooldown_id`,
-      [input.now, input.now, input.workItemId],
-    )) as readonly { readonly cooldown_id: string | null }[]
-    if (parked[0] === undefined) {
-      return
-    }
-    yield* input.sql.unsafe(
-      `UPDATE provider_recovery_cooldown
-       SET probe_work_item_id = NULL,
-           probe_claimed_at = NULL,
-           updated_at = ?
-       WHERE probe_work_item_id = ?`,
-      [input.now, input.workItemId],
-    )
-    const cooldownId = parked[0].cooldown_id
-    if (cooldownId === null) {
-      return
-    }
-    yield* promoteNextProbe({
-      sql: input.sql,
-      queue: input.queue,
-      cooldownId,
-      now: input.now,
-      excludeWorkItemId: input.workItemId,
-      maxWaitMs: input.maxWaitMs,
-    })
-  })
-
-/**
  * CI release must not enqueue a Step Run for an open Provider Recovery
  * episode. A due wake re-enters the probe gate instead.
  * Returns true when the caller should not admit the item itself.

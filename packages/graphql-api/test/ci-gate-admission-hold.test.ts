@@ -131,7 +131,7 @@ const graphqlRequest = (body: unknown) =>
     body: JSON.stringify(body),
   })
 
-describe("Hold ordinary remote admission during CI failure", () => {
+describe("Ordinary work during CI failure", () => {
   let observe: GitHubServiceShape["observeCiGate"] = () =>
     Effect.succeed({ defaultBranch: "main", observations: [] })
 
@@ -668,7 +668,7 @@ describe("Hold ordinary remote admission during CI failure", () => {
     expect(await readRetry()).toEqual(retryProjection("waiting", 3))
   })
 
-  test("places Implement Now in Queue as Waiting for CI Repair without Failed or Needs Human", async () => {
+  test("starts Implement Now in Queue", async () => {
     const setup = await seedRepository(42)
     await closeGate(setup.repository)
 
@@ -681,8 +681,8 @@ describe("Hold ordinary remote admission during CI failure", () => {
         )
       }),
     )
-    expect(created.waitingForCiRepair).toBe(true)
-    expect(created.stepRuns).toHaveLength(0)
+    expect(created.waitingForCiRepair).toBe(false)
+    expect(created.stepRuns).toHaveLength(1)
 
     const response = await createGraphqlApi(runtime).fetch(
       graphqlRequest(workItemQuery(setup.repository.id)),
@@ -707,17 +707,12 @@ describe("Hold ordinary remote admission during CI failure", () => {
         }
       }
     }
-    const held = payload.data.workItems.find((item) => item.id === created.id)
-    expect(held).toMatchObject({
+    const item = payload.data.workItems.find((item) => item.id === created.id)
+    expect(item).toMatchObject({
       state: "CREATE_WORKTREE",
-      status: "WAITING_FOR_CI_REPAIR",
-      statusLabel: "Waiting for CI Repair",
+      status: "QUEUED",
       canRetry: false,
     })
-    expect(held?.statusMessage).toContain("Waiting for CI Repair")
-    expect(held?.statusMessage).toContain("CI")
-    expect(held?.status).not.toBe("FAILED")
-    expect(held?.status).not.toBe("NEEDS_HUMAN")
     const queueLane = payload.data.kanbanStatus.lanes.find(
       (lane) => lane.id === "QUEUE",
     )
@@ -732,7 +727,7 @@ describe("Hold ordinary remote admission during CI failure", () => {
     ).toBe(false)
   })
 
-  test("holds Implement With profile and Merge Policy in Queue", async () => {
+  test("starts Implement With in Queue with its profile and Merge Policy", async () => {
     const setup = await seedRepository(43)
     await closeGate(setup.repository)
 
@@ -755,7 +750,7 @@ describe("Hold ordinary remote admission during CI failure", () => {
         return items[0]
       }),
     )
-    expect(created?.waitingForCiRepair).toBe(true)
+    expect(created?.waitingForCiRepair).toBe(false)
     expect(created?.mergeMode).toBe("always")
     expect(created?.executionProfile?.build.model).toBe(
       "opencode/deepseek-v4-flash-free",
@@ -780,10 +775,10 @@ describe("Hold ordinary remote admission during CI failure", () => {
         }
       }
     }
-    const held = payload.data.workItems.find((item) => item.id === created?.id)
-    expect(held?.status).toBe("WAITING_FOR_CI_REPAIR")
-    expect(held?.mergePolicy).toBe("ALWAYS")
-    expect(held?.executionProfile?.buildModel).toBe(
+    const item = payload.data.workItems.find((item) => item.id === created?.id)
+    expect(item?.status).toBe("QUEUED")
+    expect(item?.mergePolicy).toBe("ALWAYS")
+    expect(item?.executionProfile?.buildModel).toBe(
       "opencode/deepseek-v4-flash-free",
     )
     const queueLane = payload.data.kanbanStatus.lanes.find(
@@ -794,7 +789,7 @@ describe("Hold ordinary remote admission during CI failure", () => {
     ).toBe(true)
   })
 
-  test("Repository Intake creates ordinary held Work Items", async () => {
+  test("Repository Intake starts ordinary Work Items", async () => {
     const setup = await seedRepository(44)
     await closeGate(setup.repository)
 
@@ -847,12 +842,9 @@ describe("Hold ordinary remote admission during CI failure", () => {
       action: "IMPLEMENT_NOW",
       workItem: {
         state: "CREATE_WORKTREE",
-        status: "WAITING_FOR_CI_REPAIR",
-        statusLabel: "Waiting for CI Repair",
+        status: "QUEUED",
       },
     })
-    expect(result?.workItem.statusMessage).toContain("Waiting for CI Repair")
-    expect(result?.workItem.statusMessage).toContain("CI")
   })
 
   const refreshGate = (repository: RepositoryRecord) =>
@@ -865,16 +857,33 @@ describe("Hold ordinary remote admission during CI failure", () => {
       }),
     )
 
+  /** Bring a Work Item to its merge while the gate is Closed. */
+  const holdAtMerge = (workItemId: string) =>
+    Effect.gen(function* () {
+      const lifecycle = yield* WorkItemLifecycle
+      const sql = yield* SqlClient.SqlClient
+      yield* sql.unsafe("DELETE FROM step_run WHERE work_item_id = ?", [
+        workItemId,
+      ])
+      yield* sql.unsafe(
+        `UPDATE work_item SET state = 'merge_pr', waiting_for_ci_repair = 1
+         WHERE id = ?`,
+        [workItemId],
+      )
+      return yield* lifecycle.getWorkItem(workItemId)
+    })
+
   test("releases Waiting for CI Repair after a success newer than the failure while a later run is still pending", async () => {
     const setup = await seedRepository(45)
     await closeGate(setup.repository)
     const created = await runtime.runPromise(
       Effect.gen(function* () {
         const lifecycle = yield* WorkItemLifecycle
-        return yield* lifecycle.implementNow(
+        const workItem = yield* lifecycle.implementNow(
           setup.repository.id,
           setup.issue.nativeId,
         )
+        return yield* holdAtMerge(workItem.id)
       }),
     )
     expect(created.waitingForCiRepair).toBe(true)
@@ -945,7 +954,7 @@ describe("Hold ordinary remote admission during CI failure", () => {
       }),
     )
     expect(recovered.waitingForCiRepair).toBe(false)
-    expect(recovered.state).toBe("create_worktree")
+    expect(recovered.state).toBe("merge_pr")
   })
 
   test("keeps Pause after recovery behind a pending run and does not start the Work Item", async () => {
@@ -958,6 +967,7 @@ describe("Hold ordinary remote admission during CI failure", () => {
           setup.repository.id,
           setup.issue.nativeId,
         )
+        yield* holdAtMerge(held.id)
         return yield* lifecycle.pause(held.id)
       }),
     )
@@ -1026,10 +1036,11 @@ describe("Hold ordinary remote admission during CI failure", () => {
     const held = await runtime.runPromise(
       Effect.gen(function* () {
         const lifecycle = yield* WorkItemLifecycle
-        return yield* lifecycle.implementNow(
+        const workItem = yield* lifecycle.implementNow(
           setup.repository.id,
           secondIssue.nativeId,
         )
+        return yield* holdAtMerge(workItem.id)
       }),
     )
     expect(held.waitingForCiRepair).toBe(true)

@@ -49,17 +49,25 @@ the machine without being counted.
 
 One in-memory gate per process holds one waiting list. A pass runs when a
 request arrives, when capacity is released, and on a 200 ms check for changed
-limits while anything waits. It orders the requests by:
+limits while anything waits.
 
-1. CI Repair.
-2. Stage, closest to merged first: pull request (Commit and every later
+A CI Repair request is granted at once, even when that exceeds a limit, but it
+is counted like any other. Ordinary work is granted only while the count is
+below the limit, so the excess drains as running work finishes. Repairs used to
+be first on the waiting list only, which left red CI unattended until a running
+turn ended. At most one repair per Repository is unfinished, which bounds the
+excess.
+
+The pass orders the other requests by:
+
+1. Stage, closest to merged first: pull request (Commit and every later
    step), review (Review and Spec Validation), then build. The stage comes
    from the current Lifecycle Step, not from the activity.
-3. Repositories below their guaranteed minimum of Agent Turns, for requests
+2. Repositories below their guaranteed minimum of Agent Turns, for requests
    that need the model.
-4. The Repository least recently granted capacity.
-5. The oldest Work Item.
-6. Arrival.
+3. The Repository least recently granted capacity.
+4. The oldest Work Item.
+5. Arrival.
 
 It considers each request once and grants those whose resources are all
 free, taking them together. Minimums and recency are updated between grants.
@@ -76,7 +84,7 @@ capacity for the life of the process.
 A Step Run that must wait for its first capacity has not started. The runner
 ends that attempt, puts the Step Run back to Queued and waits. Once granted,
 it runs the step from the start with the capacity in hand, after checking
-Pause and the Repository CI Gate again. Pause therefore cancels it, and after
+Pause again. Pause therefore cancels it, and after
 a restart its job is offered again without Retry. Shutdown cancels waiting
 Step Runs before running ones, so capacity freed by shutdown cannot start
 them.

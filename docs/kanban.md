@@ -29,7 +29,7 @@ The board has six ordered lanes:
 
 | Lane | Meaning | Derived from |
 | --- | --- | --- |
-| Queue | Work cannot begin yet: waiting for blockers, its first turn to run, or CI repair before it starts. | `WAITING_FOR_BLOCKERS`; `CREATE_WORKTREE` while `QUEUED` or `WAITING_FOR_CI_REPAIR` |
+| Queue | Work cannot begin yet: waiting for blockers or its first turn to run. | `WAITING_FOR_BLOCKERS`; `CREATE_WORKTREE` while `QUEUED` |
 | Build | Startup and implementation work (including queued later Build steps). | `CREATE_WORKTREE`, `INSTALL_DEPENDENCIES`, `IMPLEMENT`, `ASSESS_CHANGES`, `PRE_COMMIT` |
 | Review | Local review or independent Spec Validation is in progress or queued. | `REVIEW`, `VALIDATE_SPEC` |
 | PR | Commit through cleanup on the pull-request path (including queued Watch and later PR steps). | `COMMIT`, `CREATE_PR`, `WATCH_PR_STATUS_CHECKS`, `RESOLVE_PR_MERGE_CONFLICT`, `INVESTIGATE_PR_STATUS_CHECKS`, `MARK_PR_READY_FOR_REVIEW`, `DECIDE_PR_MERGE`, `MERGE_PR`, `CLOSE_ISSUE`, `LOCAL_CLEANUP` |
@@ -42,9 +42,8 @@ Placement is driven by **lifecycle progress**, not scheduler status:
 - Attention and Merged take precedence over every lifecycle lane.
 - Queue is only for blocked work and work that has not started. A later
   `QUEUED` step run (status-check poll, agent turn, or any step after worktree
-  creation) stays in Build, Review, or PR according to its state. Pre-admission Waiting for CI Repair
-  belongs in Queue. Merge-approved Waiting for CI Repair stays in PR; it is
-  not a Queue hold.
+  creation) stays in Build, Review, or PR according to its state.
+  Waiting for CI Repair holds a merge, so it stays in PR.
 - Once work has entered Build, Review, or PR, queued execution of a later step
   in that path must not return it to Queue or an earlier lane.
 

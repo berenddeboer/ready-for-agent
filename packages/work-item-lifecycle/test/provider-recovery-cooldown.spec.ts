@@ -626,7 +626,7 @@ describe("Provider Recovery Cooldown", () => {
     )
   })
 
-  it("does not start a second turn when a CI hold on the probe lifts", async () => {
+  it("probes while the CI Gate is Closed", async () => {
     await run(
       successfulSteps(() => capacityError()),
       Effect.gen(function* () {
@@ -651,55 +651,36 @@ describe("Provider Recovery Cooldown", () => {
             nextAttemptAt: probe?.next_attempt_at ?? 0,
           }),
         ).toEqual({ _tag: "woke" })
-        const held = yield* seeded.lifecycle.getWorkItem(
-          seeded.first.workItemId,
-        )
-        expect(held.waitingForCiRepair).toBe(true)
-        expect(yield* queuedSteps(seeded.sql, seeded.first.workItemId)).toBe(0)
-        const parked = (yield* loadEpisodes(seeded.sql)).find(
-          (row) => row.work_item_id === seeded.first.workItemId,
-        )
-        expect(parked?.status).toBe("scheduled")
-        expect((yield* loadCooldowns(seeded.sql))[0]?.probe_work_item_id).toBe(
-          seeded.second.workItemId,
-        )
+        expect(yield* queuedSteps(seeded.sql, seeded.first.workItemId)).toBe(1)
+        expect(
+          (yield* seeded.lifecycle.getWorkItem(seeded.first.workItemId))
+            .waitingForCiRepair,
+        ).toBe(false)
+      }),
+    )
+  })
 
+  it("does not start a second turn when an earlier version's CI hold lifts", async () => {
+    await run(
+      successfulSteps(() => capacityError()),
+      Effect.gen(function* () {
+        const seeded = yield* seedPair
+        yield* seeded.lifecycle.runStep(seeded.first.implementRunId)
         yield* seeded.sql.unsafe(
-          `UPDATE ci_gate_definition_observation SET failure_latched = 0`,
+          "UPDATE work_item SET waiting_for_ci_repair = 1 WHERE id = ?",
+          [seeded.first.workItemId],
         )
-        const promoted = (yield* loadEpisodes(seeded.sql)).find(
-          (row) => row.work_item_id === seeded.second.workItemId,
-        )
-        const now = yield* Clock.currentTimeMillis
-        if ((promoted?.next_attempt_at ?? 0) > now) {
-          yield* TestClock.adjust((promoted?.next_attempt_at ?? 0) - now)
-        }
-        expect(
-          yield* seeded.lifecycle.wakeProviderRecovery({
-            workItemId: seeded.second.workItemId,
-            generation: promoted?.generation ?? 0,
-            nextAttemptAt: promoted?.next_attempt_at ?? 0,
-          }),
-        ).toEqual({ _tag: "woke" })
-        expect(yield* queuedSteps(seeded.sql, seeded.second.workItemId)).toBe(1)
-
         yield* seeded.lifecycle.releaseWaitingForCiRepair(seeded.repositoryId)
-        expect(yield* queuedSteps(seeded.sql, seeded.first.workItemId)).toBe(0)
-        const resumed = (yield* loadEpisodes(seeded.sql)).find(
-          (row) => row.work_item_id === seeded.first.workItemId,
-        )
-        const releasedAt = yield* Clock.currentTimeMillis
-        if ((resumed?.next_attempt_at ?? 0) > releasedAt) {
-          yield* TestClock.adjust((resumed?.next_attempt_at ?? 0) - releasedAt)
-        }
         expect(
-          yield* seeded.lifecycle.wakeProviderRecovery({
-            workItemId: seeded.first.workItemId,
-            generation: resumed?.generation ?? 0,
-            nextAttemptAt: resumed?.next_attempt_at ?? 0,
-          }),
-        ).toEqual({ _tag: "deferred" })
+          (yield* seeded.lifecycle.getWorkItem(seeded.first.workItemId))
+            .waitingForCiRepair,
+        ).toBe(false)
         expect(yield* queuedSteps(seeded.sql, seeded.first.workItemId)).toBe(0)
+        expect(
+          (yield* loadEpisodes(seeded.sql)).find(
+            (row) => row.work_item_id === seeded.first.workItemId,
+          )?.status,
+        ).toBe("scheduled")
       }),
     )
   })

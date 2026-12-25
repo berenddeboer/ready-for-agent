@@ -86,11 +86,6 @@ describe("kanbanLaneFor", () => {
       lane: "QUEUE",
     },
     { state: "create_worktree", status: "queued", lane: "QUEUE" },
-    {
-      state: "create_worktree",
-      status: "waiting_for_ci_repair",
-      lane: "QUEUE",
-    },
   ] as const)(
     "places work that has not started ($state / $status) in Queue",
     ({ state, status, lane }) => {
