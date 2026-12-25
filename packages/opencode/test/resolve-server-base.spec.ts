@@ -1,3 +1,5 @@
+import { Effect } from "effect"
+import { TestClock } from "effect/testing"
 import {
   makeOpenCodeServerBaseResolver,
   parseOpenCodeServiceStatus,
@@ -66,23 +68,41 @@ describe("resolveOpenCodeServerBase", () => {
 })
 
 describe("makeOpenCodeServerBaseResolver", () => {
-  it("reuses a status result within the ttl", async () => {
+  it("reuses a status result until the ttl expires", async () => {
     let calls = 0
-    let now = 1_000
     const resolve = makeOpenCodeServerBaseResolver({
-      now: () => now,
       ttlMs: 5_000,
       serviceStatus: async () => {
         calls += 1
+        return `http://127.0.0.1:${49_000 + calls}\n`
+      },
+    })
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        expect(yield* resolve).toBe("http://127.0.0.1:49001")
+        yield* TestClock.adjust("4999 millis")
+        expect(yield* resolve).toBe("http://127.0.0.1:49001")
+        yield* TestClock.adjust("1 millis")
+        expect(yield* resolve).toBe("http://127.0.0.1:49002")
+        expect(calls).toBe(2)
+      }).pipe(Effect.provide(TestClock.layer())),
+    )
+  })
+
+  it("shares one lookup between concurrent callers", async () => {
+    let calls = 0
+    const resolve = makeOpenCodeServerBaseResolver({
+      serviceStatus: async () => {
+        calls += 1
+        await Promise.resolve()
         return "http://127.0.0.1:49374\n"
       },
     })
-    expect(await resolve()).toBe("http://127.0.0.1:49374")
-    now = 2_000
-    expect(await resolve()).toBe("http://127.0.0.1:49374")
+    expect(
+      await Effect.runPromise(
+        Effect.all([resolve, resolve], { concurrency: "unbounded" }),
+      ),
+    ).toEqual(["http://127.0.0.1:49374", "http://127.0.0.1:49374"])
     expect(calls).toBe(1)
-    now = 7_000
-    expect(await resolve()).toBe("http://127.0.0.1:49374")
-    expect(calls).toBe(2)
   })
 })

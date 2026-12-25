@@ -1,4 +1,4 @@
-import { Duration, Effect } from "effect"
+import { Clock, Duration, Effect } from "effect"
 import {
   type ConnectOpencodeV2Result,
   type OpencodeExplicitServer,
@@ -12,10 +12,13 @@ import {
 /** Fast enough to disarm within a short startup window (default 90s; tests use ~200ms). */
 const DEFAULT_POLL_INTERVAL = Duration.millis(100)
 const STARTUP_PROBE_TIMEOUT_MS = 800
+const STARTUP_READER_RETRY_MS = 2_000
 
 export type OpencodeStartupProbe = (input: {
   readonly sessionId: string
   readonly startedAfterMs: number
+  /** Effect Clock time (epoch ms) of this poll. */
+  readonly now: number
 }) => boolean | Promise<boolean>
 
 /**
@@ -57,11 +60,13 @@ export const observeOpencodeStartupActivity = (
   const pollInterval = input.pollInterval ?? DEFAULT_POLL_INTERVAL
   return Effect.gen(function* () {
     for (;;) {
+      const now = yield* Clock.currentTimeMillis
       const active = yield* Effect.promise(() =>
         Promise.resolve(
           input.probe({
             sessionId: input.sessionId,
             startedAfterMs: input.startedAfterMs,
+            now,
           }),
         ),
       ).pipe(Effect.orElseSucceed(() => false))
@@ -75,10 +80,10 @@ export const observeOpencodeStartupActivity = (
 
 export const makeOpencodeStartupProbe = (input: {
   readonly server?: OpencodeExplicitServer
-  readonly resolveReader: () => Promise<OpencodeV2Reader | null>
+  readonly resolveReader: (now: number) => Promise<OpencodeV2Reader | null>
 }): OpencodeStartupProbe => {
-  return async ({ sessionId, startedAfterMs }) => {
-    const reader = await input.resolveReader()
+  return async ({ sessionId, startedAfterMs, now }) => {
+    const reader = await input.resolveReader(now)
     if (reader === null) {
       return false
     }
@@ -87,6 +92,31 @@ export const makeOpencodeStartupProbe = (input: {
       sessionId,
       startedAfterMs,
     })
+  }
+}
+
+/**
+ * Cache a discovered reader so startup polls do not rediscover on every tick.
+ * Misses retry with backoff so a service that is still starting can disarm the
+ * window later, without hammering discovery.
+ */
+export const makeStartupReaderResolver = (
+  connect: () => Promise<OpencodeV2Reader | null>,
+): ((now: number) => Promise<OpencodeV2Reader | null>) => {
+  let cached: OpencodeV2Reader | undefined
+  let lastAttemptMs: number | undefined
+  return async (now) => {
+    if (cached !== undefined) return cached
+    if (
+      lastAttemptMs !== undefined &&
+      now - lastAttemptMs < STARTUP_READER_RETRY_MS
+    ) {
+      return null
+    }
+    lastAttemptMs = now
+    const reader = await connect()
+    if (reader !== null) cached = reader
+    return reader
   }
 }
 

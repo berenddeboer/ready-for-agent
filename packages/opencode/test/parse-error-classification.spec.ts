@@ -1,4 +1,5 @@
 import {
+  openCodePromptExitError,
   parseErrorClassificationFromLine,
   parseProviderRetryAtFromLine,
   parseV2ErrorMessageFromLine,
@@ -240,6 +241,29 @@ describe("parseProviderRetryAtFromLine", () => {
         }),
         NOW,
       ),
+    ).toBeUndefined()
+  })
+})
+
+describe("openCodePromptExitError", () => {
+  const exitError = (error: { type: string; message: string }) =>
+    openCodePromptExitError({
+      error: { ...error, retryAfter: 30 },
+      cwd: "/tmp",
+      sessionId: "ses_1",
+      model: "test/model",
+      now: NOW,
+    })
+
+  it("counts a relative retry delay from the given time", () => {
+    const error = exitError({ type: "provider.rate-limit", message: "slow" })
+    expect(error.classification).toBe("retryable_provider_error")
+    expect(error.retryAt).toBe(NOW + 30_000)
+  })
+
+  it("gives no retry instant for a permanent error", () => {
+    expect(
+      exitError({ type: "provider.auth", message: "denied" }).retryAt,
     ).toBeUndefined()
   })
 })

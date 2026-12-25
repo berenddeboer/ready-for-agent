@@ -1,6 +1,6 @@
 import { realpathSync } from "node:fs"
 import { resolve } from "node:path"
-import { Deferred, Duration, Effect, Exit, Fiber } from "effect"
+import { Clock, Deferred, Duration, Effect, Exit, Fiber } from "effect"
 import { ChildProcess } from "effect/process"
 import {
   type AgentBackendError,
@@ -135,7 +135,7 @@ export class ClaudeRemoteControl {
   }
 
   runTurn(turn: ClaudeTurn) {
-    return Effect.suspend(() => {
+    return Clock.clockWith((clock) => {
       const { sessionId } = turn
       const cwd = this.turns.get(sessionId)
       if (this.disposed || !cwd || this.sessions.has(sessionId))
@@ -173,7 +173,7 @@ export class ClaudeRemoteControl {
       }
       this.sessions.set(sessionId, live)
       const owner = Effect.runFork(
-        runTerminal(turn, this.hooks, live, reply).pipe(
+        runTerminal(turn, this.hooks, live, reply, clock).pipe(
           Effect.scoped,
           Effect.onExit((exit) => {
             live.status = () => null
@@ -223,6 +223,7 @@ const runTerminal = (
   hooks: ClaudeHooks,
   live: LiveSession,
   reply: Deferred.Deferred<AgentTurnResult, AgentBackendError>,
+  clock: Clock.Clock,
 ) =>
   Effect.gen(function* () {
     const { cwd, sessionId, environment } = turn
@@ -264,9 +265,21 @@ const runTerminal = (
     let promptId: string | undefined
     let accepted = false
     let candidate: string | undefined
+    // Hook callbacks start and cancel these deadlines, so each is a fiber on
+    // the caller's Clock. Idle polling below stays in machine time: it compares
+    // timestamps written by the Claude process.
+    const after = (ms: number, run: () => void) => {
+      const fiber = Effect.runFork(
+        Effect.sleep(ms).pipe(
+          Effect.andThen(Effect.sync(run)),
+          Effect.provideService(Clock.Clock, clock),
+        ),
+      )
+      return () => fiber.interruptUnsafe()
+    }
     let idleAfter = 0
-    let browserStall: ReturnType<typeof setTimeout> | undefined
-    let startup: ReturnType<typeof setTimeout> | undefined
+    let cancelBrowserStall = () => {}
+    let cancelStartup = () => {}
     let check: ReturnType<typeof setTimeout> | undefined
     const finish = () => Deferred.doneUnsafe(end, Effect.void)
     let launchedAt = 0
@@ -297,7 +310,7 @@ const runTerminal = (
         return
       }
       // An idle session has no time limit; only the browser safeguard expires.
-      clearTimeout(browserStall)
+      cancelBrowserStall()
       // Completing the deferred can synchronously start the next turn.
       live.busy = false
       if (!Deferred.isDoneUnsafe(reply) && candidate !== undefined)
@@ -314,8 +327,8 @@ const runTerminal = (
       if (Deferred.isDoneUnsafe(reply)) {
         // A rejected browser submission may never send a completion hook.
         // Recover on idle; bound the lease even if the status record vanishes.
-        clearTimeout(browserStall)
-        browserStall = setTimeout(finish, BROWSER_STALL_MS)
+        cancelBrowserStall()
+        cancelBrowserStall = after(BROWSER_STALL_MS, finish)
       }
     }
     // Without an ID, adopt whatever this launch delivered.
@@ -325,7 +338,7 @@ const runTerminal = (
       const at = match === undefined ? undefined : delivered.get(match)
       if (at === undefined) return
       promptId = match
-      clearTimeout(startup)
+      cancelStartup()
       awaitIdle()
       // Claude may have gone idle before the Harness could attribute the prompt.
       idleAfter = at
@@ -352,7 +365,7 @@ const runTerminal = (
           body.prompt.trim() === prompt.trim()
         ) {
           promptId = id
-          clearTimeout(startup)
+          cancelStartup()
         }
         if (promptId) awaitIdle()
         else confirmFromTranscript(id)
@@ -423,8 +436,8 @@ const runTerminal = (
     yield* Effect.addFinalizer(() =>
       Effect.sync(() => {
         Deferred.doneUnsafe(end, Effect.void)
-        clearTimeout(startup)
-        clearTimeout(browserStall)
+        cancelStartup()
+        cancelBrowserStall()
         clearTimeout(check)
         live.status = () => null
       }),
@@ -486,6 +499,6 @@ const runTerminal = (
       )
     }
     // A hook can confirm the prompt while the launch is still being attached.
-    if (!promptId) startup = setTimeout(expireStartup, STARTUP_MS)
+    if (!promptId) cancelStartup = after(STARTUP_MS, expireStartup)
     yield* Deferred.await(end)
   })

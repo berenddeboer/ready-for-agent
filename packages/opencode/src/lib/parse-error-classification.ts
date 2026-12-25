@@ -191,7 +191,7 @@ export const parseErrorClassificationFromLine = (
  */
 export const parseProviderRetryAtFromLine = (
   line: string,
-  now: number = Date.now(),
+  now: number,
 ): number | undefined => {
   const event = parseErrorEvent(line)
   if (event === undefined || event.type !== "error") {
@@ -237,8 +237,10 @@ export const openCodePromptExitError = (input: {
   readonly cwd: string
   readonly sessionId: string
   readonly model: string
+  /** Epoch ms that relative retry delays count from. */
+  readonly now: number
 }): AgentBackendExitError => {
-  const { error, ...context } = input
+  const { error, now, ...context } = input
   const classification = classifyError(error)
   return AgentBackendExitError.new({
     ...context,
@@ -247,7 +249,7 @@ export const openCodePromptExitError = (input: {
     classification,
     retryAt:
       classification === "retryable_provider_error"
-        ? providerRetryAt(error, Date.now())
+        ? providerRetryAt(error, now)
         : undefined,
   })
 }

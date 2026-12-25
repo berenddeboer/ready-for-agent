@@ -10,7 +10,8 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { BunServices } from "@effect/platform-bun"
-import { Deferred, Effect, Fiber, Layer } from "effect"
+import { Clock, Deferred, Duration, Effect, Fiber, Layer } from "effect"
+import { TestClock } from "effect/testing"
 import {
   AgentBackend,
   AgentBackendExitError,
@@ -22,7 +23,7 @@ import {
   usesClaudeAccount,
   wantsRemoteControl,
 } from "../src/lib/remote-preference.js"
-import { describe, expect, spyOn, test } from "bun:test"
+import { describe, expect, test } from "bun:test"
 
 // A real PTY child exercises argv, authentication, HTTP and process teardown.
 // No installed Claude, account, workspace trust or network access is needed.
@@ -206,51 +207,44 @@ const startBrowserPrompt = async (dir: string) => {
   return pid
 }
 
-/** Virtual clock for the startup deadline and longer timers only. The PTY child, HTTP hooks and
- * status polling keep running in real time. */
-const withLongTimers = async (
+/** Test clock for turn, startup and browser deadlines. The PTY child, HTTP
+ * hooks and status polling keep running in real time. */
+const withTestClock = (
   run: (clock: {
-    advance: (minutes: number) => void
-    pending: () => number
+    layer: Layer.Layer<never>
+    advance: (duration: Duration.Input) => Promise<void>
+    /** Sleeps of exactly this length that have not expired or been cancelled. */
+    pending: (duration: Duration.Input) => number
   }) => Promise<void>,
-) => {
-  const realSet = globalThis.setTimeout
-  const realClear = globalThis.clearTimeout
-  const timers = new Map<unknown, { due: number; fire: () => void }>()
-  let now = 0
-  const set = spyOn(globalThis, "setTimeout").mockImplementation(((
-    handler: (...args: unknown[]) => void,
-    ms?: number,
-    ...args: unknown[]
-  ) => {
-    const timer = realSet(handler, ms, ...args)
-    if (ms !== undefined && ms >= 30_000)
-      timers.set(timer, { due: now + ms, fire: () => handler(...args) })
-    return timer
-  }) as typeof setTimeout)
-  const clear = spyOn(globalThis, "clearTimeout").mockImplementation(((
-    timer: Parameters<typeof clearTimeout>[0],
-  ) => {
-    timers.delete(timer)
-    realClear(timer)
-  }) as typeof clearTimeout)
-  try {
-    await run({
-      advance: (minutes) => {
-        now += minutes * 60_000
-        for (const [timer, { due, fire }] of Array.from(timers)) {
-          if (due > now) continue
-          clearTimeout(timer as Parameters<typeof clearTimeout>[0])
-          fire()
+) =>
+  Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const testClock = yield* TestClock.make()
+        const sleeps = new Map<number, number>()
+        const count = (ms: number, change: number) =>
+          sleeps.set(ms, (sleeps.get(ms) ?? 0) + change)
+        const clock: Clock.Clock = {
+          ...testClock,
+          sleep: (duration) => {
+            const ms = Duration.toMillis(duration)
+            return Effect.suspend(() => {
+              count(ms, 1)
+              return testClock.sleep(duration)
+            }).pipe(Effect.ensuring(Effect.sync(() => count(ms, -1))))
+          },
         }
-      },
-      pending: () => timers.size,
-    })
-  } finally {
-    set.mockRestore()
-    clear.mockRestore()
-  }
-}
+        yield* Effect.promise(() =>
+          run({
+            layer: Layer.succeed(Clock.Clock, clock),
+            advance: (duration) =>
+              Effect.runPromise(testClock.adjust(duration)),
+            pending: (duration) => sleeps.get(Duration.toMillis(duration)) ?? 0,
+          }),
+        )
+      }),
+    ),
+  )
 
 const waitUntil = async (condition: () => boolean) => {
   const deadline = Date.now() + 2000
@@ -641,7 +635,7 @@ interactive("Claude interactive turns", () => {
   ])(
     "a resumed turn survives the startup deadline after %s",
     async (_, turn) => {
-      await withLongTimers(async (clock) => {
+      await withTestClock(async (clock) => {
         await withAgent(async ({ dir, layer }) => {
           let accepted = 0
           const running = Effect.runPromise(
@@ -649,15 +643,16 @@ interactive("Claude interactive turns", () => {
               const agent = yield* AgentBackend
               return yield* agent.continueTurn({
                 ...input,
+                timeout: "1 hour",
                 ...turn,
                 cwd: dir,
                 sessionId: "existing",
                 onPromptAccepted: () => accepted++,
               })
-            }).pipe(Effect.provide(layer)),
+            }).pipe(Effect.provide(layer), Effect.provide(clock.layer)),
           )
           await waitForFile(join(dir, "ready"))
-          clock.advance(0.5)
+          await clock.advance("30 seconds")
           await writeFile(join(dir, "release"), "")
           expect((await running).assistantText).toBe("done")
           expect(accepted).toBe(1)
@@ -672,7 +667,7 @@ interactive("Claude interactive turns", () => {
   ])(
     "fails at the deadline without replay when the start is %s",
     async (prompt, detail) => {
-      await withLongTimers(async (clock) => {
+      await withTestClock(async (clock) => {
         await withAgent(async ({ dir, layer }) => {
           let accepted = 0
           const running = Effect.runPromise(
@@ -681,16 +676,20 @@ interactive("Claude interactive turns", () => {
               return yield* agent
                 .continueTurn({
                   ...input,
+                  timeout: "1 hour",
                   cwd: dir,
                   sessionId: "existing",
                   prompt,
                   onPromptAccepted: () => accepted++,
                 })
                 .pipe(Effect.flip)
-            }).pipe(Effect.provide(layer)),
+            }).pipe(Effect.provide(layer), Effect.provide(clock.layer)),
           )
           await waitForFile(join(dir, "ready"))
-          clock.advance(0.5)
+          await waitUntil(() => clock.pending("30 seconds") === 1)
+          await clock.advance("29999 millis")
+          expect(clock.pending("30 seconds")).toBe(1)
+          await clock.advance("1 millis")
           const error = await running
           expect(error.message).toContain(detail)
           expect(error.message).toContain("not retried")
@@ -704,20 +703,21 @@ interactive("Claude interactive turns", () => {
   )
 
   test("an idle session has no time limit, including after a browser prompt finishes", async () => {
-    await withLongTimers(async (clock) => {
+    await withTestClock(async (clock) => {
       await withAgent(async ({ dir, layer, remote }) => {
         const { sessionId } = await Effect.runPromise(
           Effect.gen(function* () {
             const agent = yield* AgentBackend
             return yield* agent.startTurn({
               ...input,
+              timeout: "1 hour",
               cwd: dir,
               prompt: "busy",
             })
-          }).pipe(Effect.provide(layer)),
+          }).pipe(Effect.provide(layer), Effect.provide(clock.layer)),
         )
         const expectOpenAfterADay = async (pid: number) => {
-          clock.advance(24 * 60)
+          await clock.advance("24 hours")
           await Bun.sleep(250)
           expect(remote.sessionUrl(sessionId)).toBe(
             "https://claude.ai/code/session_test",
@@ -729,9 +729,9 @@ interactive("Claude interactive turns", () => {
         )
 
         const pid = await startBrowserPrompt(dir)
-        expect(clock.pending()).toBe(1)
+        expect(clock.pending("30 minutes")).toBe(1)
         await writeStatus(dir, pid, sessionId, "session_test")
-        await waitUntil(() => clock.pending() === 0)
+        await waitUntil(() => clock.pending("30 minutes") === 0)
         await expectOpenAfterADay(pid)
 
         await Effect.runPromise(remote.releaseWorktree(dir))
@@ -742,28 +742,29 @@ interactive("Claude interactive turns", () => {
   })
 
   test("a browser prompt that never returns to idle disconnects after 30 minutes without hook activity", async () => {
-    await withLongTimers(async (clock) => {
+    await withTestClock(async (clock) => {
       await withAgent(async ({ dir, layer, remote }) => {
         const { sessionId } = await Effect.runPromise(
           Effect.gen(function* () {
             const agent = yield* AgentBackend
             return yield* agent.startTurn({
               ...input,
+              timeout: "1 hour",
               cwd: dir,
               prompt: "busy",
             })
-          }).pipe(Effect.provide(layer)),
+          }).pipe(Effect.provide(layer), Effect.provide(clock.layer)),
         )
         await startBrowserPrompt(dir)
-        clock.advance(29)
+        await clock.advance("29 minutes")
         // More hook activity restarts the 30 minutes.
         await rm(join(dir, "browser-prompt"))
         const pid = await startBrowserPrompt(dir)
-        clock.advance(29)
+        await clock.advance("29 minutes")
         await Bun.sleep(250)
         expect(remote.sessionUrl(sessionId)).toBeTruthy()
         expect(process.kill(pid, 0)).toBe(true)
-        clock.advance(1)
+        await clock.advance("1 minute")
         await waitUntil(() => remote.sessionUrl(sessionId) === null)
         // The link drops first; releasing awaits the process teardown.
         await Effect.runPromise(remote.releaseWorktree(dir))

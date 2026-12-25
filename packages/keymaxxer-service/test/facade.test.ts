@@ -1081,6 +1081,48 @@ describe("Keymaxxer MCP facade security surface", () => {
     }
   })
 
+  test("dispatches a run before its deadline and cancels it from the deadline on", async () => {
+    const deadline = 10_000
+    let now = 0
+    let runCalls = 0
+    const facade = await startKeymaxxerFacade({
+      host: "127.0.0.1",
+      port: 0,
+      now: () => now,
+      createUpstream: async () => ({
+        callTool: async ({ name }) => {
+          if (name === "keymaxxer_list") return listResult()
+          runCalls += 1
+          return runOkResult()
+        },
+        close: async () => {},
+      }),
+      onBootstrapUrl: () => {},
+      log: () => {},
+    })
+    try {
+      const { client, transport } = await connectClient(facade.url)
+      const run = () =>
+        client.callTool({
+          name: "keymaxxer_run",
+          arguments: { command: "true", secrets: ["DEMO"] },
+          _meta: { "ready-for-agent/deadlineMs": deadline },
+        })
+      try {
+        now = deadline - 1
+        expect((await run()).isError).not.toBe(true)
+        expect(runCalls).toBe(1)
+        now = deadline
+        expect(toolText(await run())).toContain("request cancelled")
+        expect(runCalls).toBe(1)
+      } finally {
+        await transport.close()
+      }
+    } finally {
+      await facade.stop()
+    }
+  })
+
   test("does not replay a side-effecting request after transport failure", async () => {
     let upstreamSpawns = 0
     let runCalls = 0

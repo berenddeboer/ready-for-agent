@@ -6,6 +6,7 @@
  * not start the service and does not rewrite the address to the harness origin.
  */
 
+import { Clock, Effect } from "effect"
 import { directCommand } from "@ready-for-agent/agent-backend"
 import { normalizeOpenCodeServerBase } from "./session-web-url.js"
 
@@ -95,21 +96,20 @@ export const readOpenCodeServiceStatus = async (input?: {
 
 /**
  * One status lookup shared across Work Item list polls. An explicit server
- * never calls `service status`.
+ * never calls `service status`. The status is reused for `ttlMs` on the Effect
+ * Clock.
  */
 export const makeOpenCodeServerBaseResolver = (input?: {
   readonly explicitServerBase?: string
   readonly serviceStatus?: () => Promise<string>
-  readonly now?: () => number
   readonly ttlMs?: number
-}): (() => Promise<string | null>) => {
+}): Effect.Effect<string | null> => {
   const ttlMs = input?.ttlMs ?? DEFAULT_STATUS_TTL_MS
-  const now = input?.now ?? Date.now
   let cached: { readonly at: number; readonly value: string | null } | null =
     null
   let inflight: Promise<string | null> | null = null
 
-  return async () => {
+  const resolve = async (now: () => number) => {
     const explicit = input?.explicitServerBase
     if (explicit !== undefined && explicit.trim().length > 0) {
       return resolveOpenCodeServerBase({ explicitServerBase: explicit })
@@ -132,4 +132,8 @@ export const makeOpenCodeServerBaseResolver = (input?: {
       if (inflight === pending) inflight = null
     }
   }
+
+  return Clock.clockWith((clock) =>
+    Effect.promise(() => resolve(() => clock.currentTimeMillisUnsafe())),
+  )
 }

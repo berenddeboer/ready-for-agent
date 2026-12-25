@@ -249,9 +249,9 @@ export const Codex = {
               observerLabel: "Codex Build",
               onTerminalReply: input.onTerminalReply,
               model: input.model,
-              parseLine: (line) => {
+              parseLine: (line, now) => {
                 const previous = stream
-                stream = foldCodexStreamLine(stream, line)
+                stream = foldCodexStreamLine(stream, line, now)
                 if (
                   !previous.promptAccepted &&
                   stream.promptAccepted &&

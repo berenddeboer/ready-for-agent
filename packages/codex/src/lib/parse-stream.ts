@@ -58,10 +58,12 @@ const errorMessageFrom = (value: unknown): string | undefined => {
  * Fold one JSONL line. Unknown event types are ignored (non-exhaustive stream).
  * Malformed JSON or missing `type` marks the stream malformed.
  * Once malformed or turn.failed, further lines leave state unchanged.
+ * `now` (epoch ms) anchors a relative provider retry delay.
  */
 export const foldCodexStreamLine = (
   state: CodexStreamParseState,
   line: string,
+  now: number,
 ): CodexStreamParseState => {
   if (state.malformedLine || state.turnFailed) {
     return state
@@ -125,6 +127,7 @@ export const foldCodexStreamLine = (
           : typeof parsed.error === "string"
             ? { message: parsed.error }
             : { message },
+        now,
       })
       return {
         ...state,
