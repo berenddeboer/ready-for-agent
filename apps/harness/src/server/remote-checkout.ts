@@ -1,5 +1,6 @@
 import { appendFile, mkdir } from "node:fs/promises"
 import { join } from "node:path"
+import { Clock, Effect } from "effect"
 import type { RemoteExecution } from "@ready-for-agent/db-service"
 
 type Fields = Record<string, unknown>
@@ -90,18 +91,40 @@ function awsTimestamp(value: unknown) {
   return Number.isFinite(date.getTime()) ? date.toISOString() : undefined
 }
 
-async function waitFor<T>(
+/**
+ * Read at once and then every 250 ms until there is a result or the budget is
+ * spent. A failed read ends the wait.
+ */
+export const pollUntil = Effect.fn("RemoteCheckout.pollUntil")(function* <T, E>(
   label: string,
-  deadline: number,
-  read: () => Promise<T | undefined>,
+  budgetMs: number,
+  read: Effect.Effect<T | undefined, E>,
 ) {
+  const deadline = (yield* Clock.currentTimeMillis) + budgetMs
   do {
-    const result = await read()
+    const result = yield* read
     if (result !== undefined) return result
-    await Bun.sleep(250)
-  } while (Date.now() < deadline)
-  throw new Error(`${label} timed out.`)
-}
+    yield* Effect.sleep(250)
+  } while ((yield* Clock.currentTimeMillis) < deadline)
+  return yield* Effect.fail(new Error(`${label} timed out.`))
+})
+
+/**
+ * Poll AWS, a MicroVM or OpenCode. They change in real time, so this always
+ * uses the live clock, whatever clock the caller runs on.
+ */
+const waitFor = <T>(
+  label: string,
+  budgetMs: number,
+  read: () => Promise<T | undefined>,
+) =>
+  Effect.runPromise(
+    pollUntil(
+      label,
+      budgetMs,
+      Effect.tryPromise({ try: read, catch: (error) => error }),
+    ),
+  )
 
 async function connect(url: string, protocols?: string[]) {
   const socket = new WebSocket(url, protocols)
@@ -219,7 +242,7 @@ async function terminateMicrovm(
       },
     )
     await record({ id, event: "termination-requested" })
-    await waitFor("MicroVM termination", Date.now() + 30_000, terminated)
+    await waitFor("MicroVM termination", 30_000, terminated)
   } catch {
     await record({ id, event: "termination-unconfirmed" }).catch(
       () => undefined,
@@ -271,7 +294,7 @@ export async function suspendRecordedMicrovm(microvm: RecordedMicrovm) {
   const id = microvm.attempt.vmId
   const { call, get, recorder } = await openRecorded(microvm)
   let requested = false
-  await waitFor("MicroVM suspension", Date.now() + 60_000, async () => {
+  await waitFor("MicroVM suspension", 60_000, async () => {
     const { state } = await get()
     // Not at TERMINATING: only TERMINATED tells when it ended.
     if (state === "SUSPENDED" || state === "TERMINATED") return true
@@ -472,21 +495,17 @@ async function connectMachine({
     bridge(remote, local)
     bridge(local, remote)
     remote.send(invitation)
-    await waitFor(
-      "Authenticated Machine pairing",
-      Date.now() + 15_000,
-      async () => {
-        signal?.throwIfAborted()
-        if (!isOpen(remote) || !isOpen(local))
-          throw new Error("Machine connection closed before pairing.")
-        const type = await statusType()
-        if (type === "incompatible")
-          throw new Error(
-            "The MicroVM Machine worker is incompatible with OpenCode.",
-          )
-        return type === "online" ? true : undefined
-      },
-    )
+    await waitFor("Authenticated Machine pairing", 15_000, async () => {
+      signal?.throwIfAborted()
+      if (!isOpen(remote) || !isOpen(local))
+        throw new Error("Machine connection closed before pairing.")
+      const type = await statusType()
+      if (type === "incompatible")
+        throw new Error(
+          "The MicroVM Machine worker is incompatible with OpenCode.",
+        )
+      return type === "online" ? true : undefined
+    })
     signal?.throwIfAborted()
     const answers = watchPeer(remote, close)
     return {
@@ -516,7 +535,7 @@ export async function connectRecordedCheckout({
   signal?: AbortSignal
 }) {
   const ingress = await openIngress(id, vm, settings.region, call, network)
-  await waitFor("MicroVM checkout service", Date.now() + 30_000, async () => {
+  await waitFor("MicroVM checkout service", 30_000, async () => {
     signal?.throwIfAborted()
     const value = await ingress.status()
     if (value === undefined) return undefined
@@ -550,22 +569,18 @@ export async function reconnectRemoteCheckout({
   const id = microvm.attempt.vmId
   const { call, get, recorder } = await openRecorded(microvm)
   let requested = false
-  const running = await waitFor(
-    "MicroVM resume",
-    Date.now() + 60_000,
-    async () => {
-      signal?.throwIfAborted()
-      const { vm, state } = await get()
-      if (hasEnded(state)) throw new MicrovmEnded(`MicroVM ${id} has ended.`)
-      if (state === "RUNNING") return vm
-      if (state === "SUSPENDED" && !requested) {
-        await call("resume-microvm", "--microvm-identifier", id)
-        requested = true
-        await recorder.record({ id, event: "resume-requested" })
-      }
-      return undefined
-    },
-  )
+  const running = await waitFor("MicroVM resume", 60_000, async () => {
+    signal?.throwIfAborted()
+    const { vm, state } = await get()
+    if (hasEnded(state)) throw new MicrovmEnded(`MicroVM ${id} has ended.`)
+    if (state === "RUNNING") return vm
+    if (state === "SUSPENDED" && !requested) {
+      await call("resume-microvm", "--microvm-identifier", id)
+      requested = true
+      await recorder.record({ id, event: "resume-requested" })
+    }
+    return undefined
+  })
   const connection = await connectCheckout({
     attempt: microvm.attempt,
     vm: running,
@@ -681,10 +696,10 @@ export async function launchRemoteCheckout({
   }
   const waitForStartup = <T>(
     label: string,
-    deadline: number,
+    budgetMs: number,
     read: () => Promise<T | undefined>,
   ) =>
-    waitFor(label, deadline, async () => {
+    waitFor(label, budgetMs, async () => {
       signal?.throwIfAborted()
       const value = await read()
       signal?.throwIfAborted()
@@ -722,18 +737,14 @@ export async function launchRemoteCheckout({
     })
     id = launch.id
     await observe(launch.id, launch.vm)
-    const running = await waitForStartup(
-      "MicroVM launch",
-      Date.now() + 60_000,
-      async () => {
-        const current = await get()
-        const state = await observe(launch.id, current)
-        if (state === "PENDING") return
-        if (state !== "RUNNING")
-          throw new Error(`MicroVM launch stopped in state ${state}.`)
-        return current
-      },
-    )
+    const running = await waitForStartup("MicroVM launch", 60_000, async () => {
+      const current = await get()
+      const state = await observe(launch.id, current)
+      if (state === "PENDING") return
+      if (state !== "RUNNING")
+        throw new Error(`MicroVM launch stopped in state ${state}.`)
+      return current
+    })
     const { headers, checkoutUrl, status, openMachine } = await openIngress(
       id,
       running,
@@ -741,17 +752,13 @@ export async function launchRemoteCheckout({
       call,
       network,
     )
-    await waitForStartup(
-      "MicroVM checkout service",
-      Date.now() + 30_000,
-      async () => {
-        const value = await status()
-        if (value === undefined) return
-        if (value !== "unprepared")
-          throw new Error("Expected a fresh, unprepared MicroVM.")
-        return true
-      },
-    )
+    await waitForStartup("MicroVM checkout service", 30_000, async () => {
+      const value = await status()
+      if (value === undefined) return
+      if (value !== "unprepared")
+        throw new Error("Expected a fresh, unprepared MicroVM.")
+      return true
+    })
     await sendCredential({
       url: checkoutUrl,
       signal,
@@ -761,18 +768,14 @@ export async function launchRemoteCheckout({
         "X-RFA-Branch": branch,
       },
     })
-    await waitForStartup(
-      "MicroVM bootstrap",
-      Date.now() + 600_000,
-      async () => {
-        const value = await status()
-        if (value === "ready") return true
-        if (value === undefined || value === "preparing") return
-        throw new Error(
-          setupFailures.get(value) ?? "Unexpected MicroVM bootstrap status.",
-        )
-      },
-    )
+    await waitForStartup("MicroVM bootstrap", 600_000, async () => {
+      const value = await status()
+      if (value === "ready") return true
+      if (value === undefined || value === "preparing") return
+      throw new Error(
+        setupFailures.get(value) ?? "Unexpected MicroVM bootstrap status.",
+      )
+    })
 
     const invitation = await fetchLocal({
       method: "POST",

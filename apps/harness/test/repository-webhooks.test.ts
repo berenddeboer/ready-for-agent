@@ -8,15 +8,35 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { Layer, ManagedRuntime } from "effect"
+import { Effect, Fiber, Layer, ManagedRuntime } from "effect"
 import { SqlClient } from "effect/sql"
-import { makeFileDatabaseTest } from "@ready-for-agent/db/test"
+import { TestClock } from "effect/testing"
+import { DatabaseTest, makeFileDatabaseTest } from "@ready-for-agent/db/test"
 import { DbService, DbServiceLive } from "@ready-for-agent/db-service"
 import {
   makeRepositoryWebhooks,
   readWebhookDestinations,
 } from "../src/server/repository-webhooks.js"
 import { expect, test } from "bun:test"
+
+const startedAt = Date.parse("2026-12-24T00:00:00Z")
+const clockAt = (now: number) =>
+  Layer.effectDiscard(TestClock.setTime(now)).pipe(
+    Layer.provideMerge(TestClock.layer()),
+  )
+
+/** Real I/O runs in between, so advance only once something is sleeping. */
+const waitForSleepUntil = async (
+  runtime: { runPromise: typeof Effect.runPromise },
+  wakeAt: number,
+) => {
+  const clock = await runtime.runPromise(
+    TestClock.testClockWith(Effect.succeed),
+  )
+  await expect
+    .poll(() => clock.stateUnsafe().sleeps.map(([at]) => at))
+    .toContain(wakeAt)
+}
 
 test("pairing accepts HTTPS and rejects invalid configuration without exposing its key", () => {
   const root = mkdtempSync(join(tmpdir(), "webhook-pairing-"))
@@ -113,13 +133,136 @@ test("reports unreadable or invalid default webhook configuration without exposi
   }
 })
 
-// Allow for the 10-second HTTP timeout, database restarts and retry checks.
+test("a failed delivery waits for its retry instant and cancellation stops it", async () => {
+  const runtime = ManagedRuntime.make(
+    DbServiceLive.pipe(
+      Layer.provideMerge(DatabaseTest),
+      Layer.provideMerge(clockAt(startedAt)),
+    ),
+  )
+  const deliveries = () =>
+    runtime.runPromise(
+      Effect.flatMap(
+        SqlClient.SqlClient,
+        (sql) =>
+          sql`SELECT attempts, available_at FROM webhook_delivery ORDER BY id`,
+      ),
+    )
+  const setTime = (now: number) => runtime.runPromise(TestClock.setTime(now))
+  let received = 0
+  let respond = async () => new Response(null, { status: 503 })
+  const receiver = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () => {
+      received += 1
+      return respond()
+    },
+  })
+  try {
+    const hooks = await runtime.runPromise(
+      makeRepositoryWebhooks({
+        routine: { url: receiver.url.href, bearerKey: "fixture-key" },
+      }),
+    )
+    const deliver = () => runtime.runPromise(hooks.deliverNext)
+    const repository = await runtime.runPromise(
+      Effect.flatMap(DbService, (db) =>
+        db.addRepository({
+          forge: "github",
+          forgeHost: "github.com",
+          projectPath: "test/retry",
+          localPath: "/retry",
+          isBare: false,
+        }),
+      ),
+    )
+    const [subscription] = await hooks.subscriptions.subscribe(
+      repository.id,
+      "routine",
+      ["pr_merged"],
+    )
+    await runtime.runPromise(
+      Effect.flatMap(
+        SqlClient.SqlClient,
+        (sql) =>
+          sql`INSERT INTO webhook_delivery(id,subscription_id,payload) VALUES ('delivery',${subscription!.id},'{}')`,
+      ),
+    )
+
+    // The delay starts when the attempt fails, not when it was leased.
+    const failedAt = startedAt + 500
+    let leased: unknown
+    respond = async () => {
+      leased = await deliveries()
+      await setTime(failedAt)
+      return new Response(null, { status: 503 })
+    }
+    expect(await deliver()).toBe(true)
+    expect(leased).toEqual([{ attempts: 1, available_at: startedAt + 30_000 }])
+    const firstRetry = failedAt + 1_000
+    expect(await deliveries()).toEqual([
+      { attempts: 1, available_at: firstRetry },
+    ])
+
+    await setTime(firstRetry - 1)
+    expect(await deliver()).toBe(false)
+    expect(received).toBe(1)
+    respond = async () => new Response(null, { status: 503 })
+    await setTime(firstRetry)
+    expect(await deliver()).toBe(true)
+    expect(received).toBe(2)
+    const secondRetry = firstRetry + 2_000
+    expect(await deliveries()).toEqual([
+      { attempts: 2, available_at: secondRetry },
+    ])
+
+    // Stopping an idle worker leaves the retry stored and unsent.
+    const idle = runtime.runFork(hooks.worker)
+    await waitForSleepUntil(runtime, firstRetry + 1_000)
+    await runtime.runPromise(Fiber.interrupt(idle))
+    await setTime(secondRetry)
+    expect(received).toBe(2)
+    expect(await deliveries()).toEqual([
+      { attempts: 2, available_at: secondRetry },
+    ])
+
+    // Stopping it during a request leaves the lease to expire.
+    const requested = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<Response>()
+    respond = () => {
+      requested.resolve()
+      return finish.promise
+    }
+    const busy = runtime.runFork(hooks.worker)
+    await requested.promise
+    await runtime.runPromise(Fiber.interrupt(busy))
+    finish.resolve(new Response(null, { status: 202 }))
+    expect(received).toBe(3)
+    const leaseEnd = secondRetry + 30_000
+    expect(await deliveries()).toEqual([
+      { attempts: 3, available_at: leaseEnd },
+    ])
+
+    await hooks.subscriptions.cancel(repository.id, subscription!.id)
+    await setTime(leaseEnd)
+    expect(await deliver()).toBe(false)
+    expect(received).toBe(3)
+    expect(await deliveries()).toEqual([])
+  } finally {
+    await receiver.stop(true)
+    await runtime.dispose()
+  }
+})
+
+// Allow for the 10-second HTTP timeout and database restarts.
 test("paired filters survive restart and retry only matching observations", async () => {
   const root = mkdtempSync(join(tmpdir(), "repository-webhooks-"))
-  const open = () =>
+  const open = (now = startedAt) =>
     ManagedRuntime.make(
       DbServiceLive.pipe(
         Layer.provideMerge(makeFileDatabaseTest(join(root, "db"))),
+        Layer.provideMerge(clockAt(now)),
       ),
     )
   let runtime = open()
@@ -166,7 +309,7 @@ test("paired filters survive restart and retry only matching observations", asyn
           title: `Issue ${issueNumber}`,
           body: "",
           url: `https://example.org/${issueNumber}`,
-          githubCreatedAt: new Date(),
+          githubCreatedAt: new Date(startedAt),
           issueAuthor: null,
           parent: null,
           parentPosition: null,
@@ -184,7 +327,9 @@ test("paired filters survive restart and retry only matching observations", asyn
         }),
       )
     const reconcile = (repositoryId: string) =>
-      runtime.runPromise(db.markIssuesReconciled(repositoryId, new Date()))
+      runtime.runPromise(
+        db.markIssuesReconciled(repositoryId, new Date(startedAt)),
+      )
     await issue(watched.id, 1)
     const watch = () =>
       hooks.subscriptions.subscribe(watched.id, "routine", [
@@ -232,18 +377,15 @@ test("paired filters survive restart and retry only matching observations", asyn
       sql`UPDATE work_item SET state='failed', failure_message='Choose target' WHERE id='wi-test'`,
     )
     // Stop after the failure both enters Attention and releases issue 2,
-    // before the post-commit notification can record either event.
+    // before the post-commit notification can record either event. Start
+    // again at the instant the failed delivery is due.
     await runtime.dispose()
-    runtime = open()
+    const resumedAt = startedAt + 1_000
+    runtime = open(resumedAt)
     hooks = await runtime.runPromise(service)
     const reopened = await runtime.runPromise(SqlClient.SqlClient)
-    // Move the scheduled retry into the past without waiting on wall time.
-    await runtime.runPromise(
-      reopened`UPDATE webhook_delivery SET available_at=0 WHERE attempts=1`,
-    )
     while (await runtime.runPromise(hooks.deliverNext)) {}
     expect(received.map((r) => JSON.parse(r.body))).toEqual([
-      JSON.parse(received[0]!.body),
       JSON.parse(received[0]!.body),
       expect.objectContaining({
         type: "pr_merged",
@@ -259,6 +401,8 @@ test("paired filters survive restart and retry only matching observations", asyn
         type: "work_available",
         candidates: [expect.objectContaining({ issueNumber: 2 })],
       }),
+      // New deliveries are due at once, so the retry comes after them.
+      JSON.parse(received[0]!.body),
     ])
     const subscriptions = await hooks.subscriptions.list(watched.id)
     const attention = subscriptions.find(
@@ -308,12 +452,15 @@ test("paired filters survive restart and retry only matching observations", asyn
     await runtime.runPromise(live.notifyWorkItemsChanged(watched.id))
     expect(await runtime.runPromise(hooks.deliverNext)).toBe(false)
     await runtime.runPromise(reopened`DROP TRIGGER reject_webhook`)
-    const deadline = Date.now() + 4000
     const previousCount = received.length
-    while (received.length < previousCount + 2 && Date.now() < deadline) {
-      if (!(await runtime.runPromise(hooks.deliverNext))) await Bun.sleep(25)
-    }
-    expect(received.length).toBe(previousCount + 2)
+    await waitForSleepUntil(runtime, resumedAt + 1_000)
+    await runtime.runPromise(TestClock.adjust("1 second"))
+    await expect
+      .poll(async () => {
+        await runtime.runPromise(hooks.deliverNext)
+        return received.length
+      })
+      .toBe(previousCount + 2)
     expect(received.slice(-2).map((entry) => JSON.parse(entry.body))).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -332,7 +479,9 @@ test("paired filters survive restart and retry only matching observations", asyn
     await runtime.runPromise(
       reopened`UPDATE issue SET state='CLOSED' WHERE repository_id=${watched.id} AND issue_number=3`,
     )
-    await runtime.runPromise(live.markIssuesReconciled(watched.id, new Date()))
+    await runtime.runPromise(
+      live.markIssuesReconciled(watched.id, new Date(resumedAt)),
+    )
     await runtime.runPromise(reopened`CREATE TEMP TRIGGER reject_delivery BEFORE INSERT ON webhook_delivery
       BEGIN SELECT RAISE(ABORT, 'outbox unavailable'); END`)
     await runtime.runPromise(
@@ -342,7 +491,7 @@ test("paired filters survive restart and retry only matching observations", asyn
     await runtime.runPromise(
       reopened`UPDATE issue SET state='OPEN' WHERE repository_id=${watched.id} AND issue_number=3`,
     )
-    const reconciledAt = new Date()
+    const reconciledAt = new Date(resumedAt + 1_000)
     await runtime.runPromise(
       live.markIssuesReconciled(watched.id, reconciledAt),
     )

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "@effect/vitest"
 import {
+  Clock,
   DateTime,
   Deferred,
   Duration,
@@ -10,6 +11,7 @@ import {
   Option,
   type Scope,
 } from "effect"
+import { TestClock } from "effect/testing"
 import {
   ActiveAgentBackend,
   type ActiveAgentBackendShape,
@@ -435,6 +437,12 @@ const queueLayer = (
     }),
   )
 
+const startedAt = Date.parse("2026-12-24T00:00:00Z")
+
+/** Real time for the database, not the virtual time a job is due at. */
+const realSleep = (millis: number) =>
+  TestClock.withLive(Effect.sleep(Duration.millis(millis)))
+
 const runScoped = <A, E, R, LE>(
   effect: Effect.Effect<A, E, R | Scope.Scope>,
   layer: Layer.Layer<R, LE, never>,
@@ -562,7 +570,7 @@ describe("Job worker", () => {
     }),
   )
 
-  it.live(
+  it.effect(
     "extends a Lifecycle Job lease and leaves a live no-op unacknowledged",
     () =>
       Effect.gen(function* () {
@@ -579,7 +587,7 @@ describe("Job worker", () => {
 
         yield* runScoped(
           Effect.gen(function* () {
-            yield* runJobWorker({ idlePollInterval: Duration.zero }).pipe(
+            yield* runJobWorker({ idlePollInterval: Duration.seconds(1) }).pipe(
               Effect.forkScoped({ startImmediately: true }),
             )
             yield* Deferred.await(recovered)
@@ -588,7 +596,8 @@ describe("Job worker", () => {
               jobId: job.jobId,
               timeoutMs: Duration.toMillis(Duration.hours(2)) + 60_000,
             })
-            yield* Effect.sleep("10 millis")
+            // The worker is idle again, so it has finished with this job.
+            yield* TestClock.adjust("2 seconds")
             expect(acknowledged).toEqual([])
           }),
           Layer.mergeAll(
@@ -677,7 +686,7 @@ describe("Job worker", () => {
     }),
   )
 
-  it.live("skips a stale Lifecycle Job and processes a later delivery", () =>
+  it.effect("skips a stale Lifecycle Job and processes a later delivery", () =>
     Effect.gen(function* () {
       const staleStepRunId = makeStepRunId()
       const laterStepRunId = makeStepRunId()
@@ -698,9 +707,7 @@ describe("Job worker", () => {
           yield* runJobWorker({ idlePollInterval: Duration.zero }).pipe(
             Effect.forkScoped({ startImmediately: true }),
           )
-          expect(
-            yield* Deferred.await(processed).pipe(Effect.timeout("100 millis")),
-          ).toBe(laterStepRunId)
+          expect(yield* Deferred.await(processed)).toBe(laterStepRunId)
           expect(extendedJobIds).toEqual([staleJob.jobId, laterJob.jobId])
           expect(dispatchedStepRunIds).toEqual([laterStepRunId])
         }),
@@ -733,7 +740,7 @@ describe("Job worker", () => {
     }),
   )
 
-  it.live(
+  it.effect(
     "keeps Issue refresh operational and logs context after a Lifecycle lease extension failure",
     () =>
       Effect.gen(function* () {
@@ -756,11 +763,9 @@ describe("Job worker", () => {
             yield* runJobWorker({ idlePollInterval: Duration.zero }).pipe(
               Effect.forkScoped({ startImmediately: true }),
             )
-            expect(
-              yield* Deferred.await(refreshAcknowledged).pipe(
-                Effect.timeout("100 millis"),
-              ),
-            ).toBe(refreshJob.jobId)
+            expect(yield* Deferred.await(refreshAcknowledged)).toBe(
+              refreshJob.jobId,
+            )
             expect(dispatchedStepRunIds).toEqual([])
             expect(logs).toContainEqual([
               "Lifecycle Job lease extension failed",
@@ -813,28 +818,25 @@ describe("Job worker", () => {
       }),
   )
 
-  it.live("rechecks orphan recovery while the worker is running", () =>
+  it.effect("rechecks orphan recovery while the worker is running", () =>
     Effect.gen(function* () {
       let recoveryCalls = 0
-      const recoveredTwice = yield* Deferred.make<void>()
-      const recover = Effect.gen(function* () {
+      const recover = Effect.sync(() => {
         recoveryCalls += 1
-        if (recoveryCalls === 2) {
-          yield* Deferred.succeed(recoveredTwice, undefined)
-        }
         return 0
       })
 
       yield* runScoped(
         Effect.gen(function* () {
           yield* runJobWorker({
-            idlePollInterval: Duration.zero,
-            orphanRecoveryInterval: Duration.zero,
+            idlePollInterval: Duration.seconds(1),
+            orphanRecoveryInterval: Duration.minutes(1),
           }).pipe(Effect.forkScoped({ startImmediately: true }))
-          yield* Deferred.await(recoveredTwice).pipe(
-            Effect.timeout("100 millis"),
-          )
-          expect(recoveryCalls).toBeGreaterThanOrEqual(2)
+          yield* TestClock.adjust("59 seconds")
+          expect(recoveryCalls).toBe(1)
+          // Idle polls are jittered, so the next one is up to 1.2 seconds away.
+          yield* TestClock.adjust("3 seconds")
+          expect(recoveryCalls).toBe(2)
         }),
         Layer.mergeAll(
           defaultGithubLayer,
@@ -1245,6 +1247,7 @@ describe("Job worker", () => {
         }
         return event
       })()
+      // Real time: the subscription is a real SSE response.
       yield* Effect.sleep("0 millis")
       yield* Effect.sync(() => runtime.runFork(runJobWorker()))
 
@@ -1310,7 +1313,7 @@ describe("Job worker", () => {
   it.live("postpones a throttled Refresh Job at its exact retry deadline", () =>
     Effect.gen(function* () {
       const job = rawJob(refreshPayload)
-      const retryAt = Date.now() + 120_000
+      const retryAt = startedAt + 120_000
       const postponed = yield* Deferred.make<{
         jobId: string
         availableAt: number
@@ -2016,7 +2019,7 @@ describe("Job worker", () => {
     () =>
       Effect.gen(function* () {
         const job = rawJob(refreshPayload, ISSUE_POLL_QUEUE, repository.id)
-        const retryAt = Date.now() + 120_000
+        const retryAt = startedAt + 120_000
         const postponed = yield* Deferred.make<{
           jobId: string
           availableAt: number
@@ -2408,7 +2411,7 @@ describe("Job worker", () => {
       }),
   )
 
-  it.live(
+  it.effect(
     "durably postpones manual and repeated scheduled throttled polls across worker restarts",
     () =>
       Effect.gen(function* () {
@@ -2426,7 +2429,7 @@ describe("Job worker", () => {
               reconciliations.push(repo.id)
               if (throttleManualRefresh) {
                 throttleManualRefresh = false
-                const retryAt = Date.now() + 1_000
+                const retryAt = (yield* Clock.currentTimeMillis) + 1_000
                 yield* Deferred.succeed(manualThrottle, retryAt)
                 return yield* new GitHubThrottledError({
                   retryAt,
@@ -2434,7 +2437,7 @@ describe("Job worker", () => {
                 })
               }
               if (reconciliations.length <= 2) {
-                const retryAt = Date.now() + 150
+                const retryAt = (yield* Clock.currentTimeMillis) + 150_000
                 yield* Deferred.succeed(
                   reconciliations.length === 1 ? firstThrottle : secondThrottle,
                   retryAt,
@@ -2444,7 +2447,7 @@ describe("Job worker", () => {
                   usedFallback: false,
                 })
               }
-              completedAt = Date.now()
+              completedAt = yield* Clock.currentTimeMillis
               return {
                 fetched: 0,
                 inserted: 0,
@@ -2519,6 +2522,7 @@ describe("Job worker", () => {
             Effect.succeed(0),
         })
 
+        yield* TestClock.setTime(startedAt)
         yield* Effect.gen(function* () {
           const db = yield* DbService
           const service = yield* QueueService
@@ -2551,7 +2555,7 @@ describe("Job worker", () => {
                 ) {
                   return entry
                 }
-                yield* Effect.sleep(Duration.millis(5))
+                yield* realSleep(5)
               }
               return yield* Effect.die(
                 "Scheduled poll was not durably postponed",
@@ -2569,7 +2573,7 @@ describe("Job worker", () => {
                 ) {
                   return
                 }
-                yield* Effect.sleep(Duration.millis(5))
+                yield* realSleep(5)
               }
               return yield* Effect.die(
                 "Manual Refresh Job was not durably postponed",
@@ -2600,8 +2604,10 @@ describe("Job worker", () => {
                 idlePollInterval: Duration.zero,
                 samplePollingDelay: Effect.succeed(Duration.seconds(67)),
               }).pipe(Effect.forkScoped({ startImmediately: true }))
-              yield* Effect.sleep(Duration.millis(25))
+              yield* TestClock.setTime(firstRetryAt - 1)
+              yield* realSleep(25)
               expect(reconciliations).toEqual([added.id])
+              yield* TestClock.setTime(firstRetryAt)
               const retryAt = yield* Deferred.await(secondThrottle)
               const entry = yield* waitForPostponedEntry(retryAt)
               expect(entry.key).toBe(added.id)
@@ -2621,16 +2627,18 @@ describe("Job worker", () => {
                 idlePollInterval: Duration.zero,
                 samplePollingDelay: Effect.succeed(Duration.seconds(67)),
               }).pipe(Effect.forkScoped({ startImmediately: true }))
-              yield* Effect.sleep(Duration.millis(25))
+              yield* TestClock.setTime(secondRetryAt - 1)
+              yield* realSleep(25)
               expect(reconciliations).toEqual([added.id, added.id])
+              yield* TestClock.setTime(secondRetryAt)
               while (reconciliations.length < 3) {
-                yield* Effect.sleep("5 millis")
+                yield* realSleep(5)
               }
             }),
           )
 
           expect(reconciliations).toEqual([added.id, added.id, added.id])
-          expect(completedAt).toBeGreaterThan(0)
+          expect(completedAt).toBe(secondRetryAt)
 
           const keyed = yield* service.listKeyed(ISSUE_POLL_QUEUE)
           expect(keyed).toHaveLength(1)
@@ -2643,8 +2651,7 @@ describe("Job worker", () => {
           const nextAvailableAt = DateTime.toEpochMillis(
             scheduledEntry.availableAt,
           )
-          expect(nextAvailableAt).toBeGreaterThanOrEqual(completedAt + 66_000)
-          expect(nextAvailableAt).toBeLessThanOrEqual(completedAt + 68_000)
+          expect(nextAvailableAt).toBe(completedAt + 67_000)
 
           yield* service.enqueue(ISSUE_REFRESH_QUEUE, {
             _tag: "refresh-repository",
@@ -2664,7 +2671,7 @@ describe("Job worker", () => {
             }),
           )
 
-          expect(Date.now()).toBeLessThan(manualRetryAt)
+          yield* TestClock.setTime(manualRetryAt - 1)
           expect(yield* service.rawClaim(ISSUE_REFRESH_QUEUE)).toEqual(
             Option.none(),
           )
@@ -2675,7 +2682,7 @@ describe("Job worker", () => {
                 idlePollInterval: Duration.zero,
                 samplePollingDelay: Effect.succeed(Duration.seconds(67)),
               }).pipe(Effect.forkScoped({ startImmediately: true }))
-              yield* Effect.sleep(Duration.millis(25))
+              yield* realSleep(25)
               expect(reconciliations).toEqual([
                 added.id,
                 added.id,
@@ -2689,6 +2696,10 @@ describe("Job worker", () => {
             processing: 0,
             deadLetter: 0,
           })
+          yield* TestClock.setTime(manualRetryAt)
+          expect(
+            Option.isSome(yield* service.rawClaim(ISSUE_REFRESH_QUEUE)),
+          ).toBe(true)
         }).pipe(
           Effect.provide(
             Layer.mergeAll(
@@ -2955,7 +2966,7 @@ describe("Job worker", () => {
       }),
   )
 
-  it.live(
+  it.effect(
     "auto-heal repairs missing schedules, orphans, due times, and first refreshes",
     () =>
       Effect.gen(function* () {
@@ -3040,6 +3051,7 @@ describe("Job worker", () => {
             Effect.succeed(0),
         })
 
+        yield* TestClock.setTime(startedAt)
         yield* Effect.gen(function* () {
           const db = yield* DbService
           const service = yield* QueueService
@@ -3118,7 +3130,7 @@ describe("Job worker", () => {
                   )
                 )
               ) {
-                yield* Effect.sleep("5 millis")
+                yield* realSleep(5)
               }
             }),
           )
@@ -3131,20 +3143,17 @@ describe("Job worker", () => {
             (entry) => entry.key === credentialed.id,
           )
           expect(preservedEntry?.jobId).toBe(preserved.jobId)
-          expect(
-            Math.abs(
-              DateTime.toEpochMillis(preservedEntry!.availableAt) -
-                preservedAvailableAt,
-            ),
-          ).toBeLessThan(2_000)
+          expect(DateTime.toEpochMillis(preservedEntry!.availableAt)).toBe(
+            preservedAvailableAt,
+          )
 
           const missingEntry = schedules.find(
             (entry) => entry.key === missing.id,
           )
           expect(missingEntry).toBeDefined()
-          expect(
-            DateTime.toEpochMillis(missingEntry!.availableAt) - Date.now(),
-          ).toBeGreaterThan(100_000)
+          expect(DateTime.toEpochMillis(missingEntry!.availableAt)).toBe(
+            startedAt + 142_000,
+          )
 
           // Manual first refresh for the repaired Repository was accepted and run.
           expect(reconciliations).toContain(missing.id)
@@ -3171,7 +3180,7 @@ describe("Job worker", () => {
       }),
   )
 
-  it.live(
+  it.effect(
     "auto-heal treats KeymaxxerError as ambient and does not ERROR-loop",
     () =>
       Effect.gen(function* () {
@@ -3276,7 +3285,7 @@ describe("Job worker", () => {
                 sampleAutoHealBackoff: Effect.succeed(Duration.zero),
               })
               while ((yield* service.listKeyed(ISSUE_POLL_QUEUE)).length < 1) {
-                yield* Effect.sleep("5 millis")
+                yield* realSleep(5)
               }
             }),
           )
@@ -3315,7 +3324,7 @@ describe("Job worker", () => {
       }),
   )
 
-  it.live(
+  it.effect(
     "successful auto-heal does not disturb queued manual Refresh Jobs",
     () =>
       Effect.gen(function* () {
@@ -3426,10 +3435,10 @@ describe("Job worker", () => {
                 samplePollingDelay: Effect.succeed(Duration.seconds(120)),
               })
               while (!reconciliations.includes(added.id)) {
-                yield* Effect.sleep("5 millis")
+                yield* realSleep(5)
               }
               // Allow the worker to drain high-priority work.
-              yield* Effect.sleep("50 millis")
+              yield* realSleep(50)
             }),
           )
 
