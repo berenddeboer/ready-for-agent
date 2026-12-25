@@ -2,7 +2,8 @@ import * as BunChildProcessSpawner from "@effect/platform-bun/BunChildProcessSpa
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import * as BunPath from "@effect/platform-bun/BunPath"
 import { describe, expect, it } from "@effect/vitest"
-import { Clock, Duration, Effect, Layer } from "effect"
+import { Clock, Deferred, Duration, Effect, Fiber, Layer } from "effect"
+import { TestClock } from "effect/testing"
 import {
   GitLabProjectUnavailableError,
   type GitLabRepository,
@@ -399,16 +400,19 @@ describe("Keymaxxer-backed GitLab layer", () => {
     }),
   )
 
-  // Real wall-clock budget: vault findSecret hangs until Duration elapses.
-  it.live(
+  it.effect(
     "listReadyIssues reaches ambient when vault findSecret hangs past budget",
     () =>
       Effect.gen(function* () {
         const runs: RunWithSecretsInput[] = []
         let ambientListCalls = 0
+        const lookupStarted = yield* Deferred.make<void>()
         const keymaxxerLayer = Layer.succeed(KeymaxxerService, {
           initialize: Effect.void,
-          findSecret: () => Effect.never,
+          findSecret: () =>
+            Deferred.succeed(lookupStarted, undefined).pipe(
+              Effect.andThen(Effect.never),
+            ),
           findSecrets: () => Effect.die("not used"),
           hasSecret: () => Effect.die("not used"),
           addSecret: () => Effect.die("not used"),
@@ -433,14 +437,19 @@ describe("Keymaxxer-backed GitLab layer", () => {
           }),
         }).pipe(Layer.provide(keymaxxerLayer), Layer.provide(platformLayer))
 
-        const started = Date.now()
         yield* Effect.gen(function* () {
           const gitlab = yield* GitLabService
-          expect(yield* gitlab.listReadyIssues(repository)).toEqual([])
+          const issues = yield* gitlab
+            .listReadyIssues(repository)
+            .pipe(Effect.forkChild)
+          yield* Deferred.await(lookupStarted)
+          yield* TestClock.adjust("39 millis")
+          expect(ambientListCalls).toBe(0)
+          yield* TestClock.adjust("1 millis")
+          expect(yield* Fiber.join(issues)).toEqual([])
         }).pipe(Effect.provide(layer))
         expect(runs).toHaveLength(0)
         expect(ambientListCalls).toBe(1)
-        expect(Date.now() - started).toBeLessThan(2_000)
       }),
   )
 

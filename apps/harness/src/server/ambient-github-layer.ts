@@ -1,4 +1,13 @@
-import { Cache, Duration, Effect, Exit, Fiber, Layer, Option } from "effect"
+import {
+  Cache,
+  Clock,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Option,
+} from "effect"
 import { identity } from "effect/Function"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { DbService } from "@ready-for-agent/db-service"
@@ -89,6 +98,7 @@ export const ambientGitHubLayer = (options: {
       const recovery = yield* GitHubCredentialRecovery
       const db = yield* DbService
       const layerScope = yield* Effect.scope
+      const clock = yield* Clock.Clock
       const makeService =
         options.makeService ??
         ((
@@ -100,6 +110,7 @@ export const ambientGitHubLayer = (options: {
             undefined,
             undefined,
             observeThrottle,
+            () => clock.currentTimeMillisUnsafe(),
           ))
 
       const resolveGhToken = Effect.fn("AmbientGitHub.resolveGhToken")(

@@ -43,6 +43,9 @@ import {
   makeGitHubService,
 } from "../src/lib/github-service-live.js"
 
+/** Decades before machine time, so a machine clock read changes the result. */
+const virtualNow = Date.UTC(2000, 0, 1)
+
 const repository = {
   forge: "github",
   forgeHost: "github.com",
@@ -611,7 +614,8 @@ describe("GitHubService live implementation", () => {
   it.effect("normalizes primary reset headers into GitHub Throttled", () =>
     Effect.gen(function* () {
       let requests = 0
-      const resetSeconds = Math.floor(Date.now() / 1_000) + 120
+      yield* TestClock.setTime(virtualNow)
+      const resetSeconds = virtualNow / 1_000 + 120
       const service = makeGitHubServiceFromToken("token", async () => {
         requests += 1
         return new Response("API rate limit exceeded", {
@@ -641,13 +645,13 @@ describe("GitHubService live implementation", () => {
           async () => new Response("API rate limit exceeded", { status: 403 }),
         )
 
-        const before = Date.now()
+        yield* TestClock.setTime(virtualNow)
         const error = yield* service
           .listReadyIssues(repository)
           .pipe(Effect.flip)
 
         expect(error).toBeInstanceOf(GitHubThrottledError)
-        expect(error.retryAt).toBeGreaterThanOrEqual(before + 60_000)
+        expect(error.retryAt).toBe(virtualNow + 60_000)
         expect(error.usedFallback).toBe(false)
       }),
   )
@@ -677,7 +681,8 @@ describe("GitHubService live implementation", () => {
   it.effect("honors Retry-After and reports zero remaining after success", () =>
     Effect.gen(function* () {
       let reported: GitHubThrottledError | undefined
-      const resetSeconds = Math.floor(Date.now() / 1_000) + 120
+      yield* TestClock.setTime(virtualNow)
+      const resetSeconds = virtualNow / 1_000 + 120
       const throttled = makeGitHubServiceFromToken(
         "token",
         async () =>
@@ -689,7 +694,7 @@ describe("GitHubService live implementation", () => {
       const throttle = yield* throttled
         .listReadyIssues(repository)
         .pipe(Effect.flip)
-      expect(throttle.retryAt).toBeGreaterThan(Date.now() + 119_000)
+      expect(throttle.retryAt).toBe(virtualNow + 120_000)
       expect(throttle.usedFallback).toBe(false)
 
       const successful = makeGitHubServiceFromToken(
@@ -709,6 +714,7 @@ describe("GitHubService live implementation", () => {
         (error) => {
           reported = error
         },
+        () => virtualNow,
       )
       expect(yield* successful.getAuthenticatedUserLogin(repository)).toBe(
         "octocat",
@@ -871,7 +877,8 @@ describe("GitHubService live implementation", () => {
     "propagates a throttle from the identity lookup after repository NOT_FOUND",
     () =>
       Effect.gen(function* () {
-        const resetSeconds = Math.floor(Date.now() / 1_000) + 120
+        yield* TestClock.setTime(virtualNow)
+        const resetSeconds = virtualNow / 1_000 + 120
         const service = makeGitHubServiceFromToken(
           "token",
           async (_input, init) => {
@@ -1399,7 +1406,7 @@ describe("GitHubService live implementation", () => {
           if (id === "PR_2" && closedPullRequests.length === 2) {
             return Promise.reject(
               new GitHubThrottledError({
-                retryAt: Date.now() + 60_000,
+                retryAt: virtualNow + 60_000,
                 usedFallback: false,
               }),
             )
@@ -2357,56 +2364,63 @@ describe("GitHubService live implementation", () => {
   it.effect("does not fall back from a throttled Checks API response", () =>
     Effect.gen(function* () {
       let actionsRequests = 0
-      const resetSeconds = Math.floor(Date.now() / 1_000) + 120
-      const service = makeGitHubServiceFromToken("token", async (input) => {
-        const url = String(input)
-        if (url.includes("api.github.com/graphql")) {
-          return new Response(
-            JSON.stringify({
-              data: {
-                repository: {
-                  pullRequests: {
-                    nodes: [
-                      {
-                        state: "OPEN",
-                        merged: false,
-                        headRefOid: "sha-head",
-                        baseRefName: "main",
-                        mergeable: "MERGEABLE",
-                        statusCheckRollup: { state: "FAILURE" },
-                      },
-                    ],
+      yield* TestClock.setTime(virtualNow)
+      const resetSeconds = virtualNow / 1_000 + 120
+      const service = makeGitHubServiceFromToken(
+        "token",
+        async (input) => {
+          const url = String(input)
+          if (url.includes("api.github.com/graphql")) {
+            return new Response(
+              JSON.stringify({
+                data: {
+                  repository: {
+                    pullRequests: {
+                      nodes: [
+                        {
+                          state: "OPEN",
+                          merged: false,
+                          headRefOid: "sha-head",
+                          baseRefName: "main",
+                          mergeable: "MERGEABLE",
+                          statusCheckRollup: { state: "FAILURE" },
+                        },
+                      ],
+                    },
                   },
                 },
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            )
+          }
+          if (url.includes("/check-runs")) {
+            return new Response("API rate limit exceeded", {
+              status: 403,
+              headers: {
+                "x-ratelimit-remaining": "0",
+                "x-ratelimit-reset": String(resetSeconds),
               },
-            }),
-            { status: 200, headers: { "content-type": "application/json" } },
-          )
-        }
-        if (url.includes("/check-runs")) {
-          return new Response("API rate limit exceeded", {
-            status: 403,
-            headers: {
-              "x-ratelimit-remaining": "0",
-              "x-ratelimit-reset": String(resetSeconds),
-            },
-          })
-        }
-        if (url.includes("/actions/")) {
-          actionsRequests += 1
-          return new Response(
-            JSON.stringify({ total_count: 0, workflow_runs: [] }),
-            { status: 200, headers: { "content-type": "application/json" } },
-          )
-        }
-        if (url.includes("/statuses")) {
-          return new Response(JSON.stringify([]), {
-            status: 200,
-            headers: { "content-type": "application/json" },
-          })
-        }
-        return new Response("not found", { status: 404 })
-      })
+            })
+          }
+          if (url.includes("/actions/")) {
+            actionsRequests += 1
+            return new Response(
+              JSON.stringify({ total_count: 0, workflow_runs: [] }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            )
+          }
+          if (url.includes("/statuses")) {
+            return new Response(JSON.stringify([]), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            })
+          }
+          return new Response("not found", { status: 404 })
+        },
+        undefined,
+        undefined,
+        () => virtualNow,
+      )
 
       const error = yield* service
         .getPullRequestCheckStatus(repository, "branch")
@@ -2682,16 +2696,23 @@ describe("GitHubService live implementation", () => {
     "keeps a throttled 403 on workflow rerun as GitHub throttling",
     () =>
       Effect.gen(function* () {
-        const resetSeconds = Math.floor(Date.now() / 1_000) + 120
-        const service = makeGitHubServiceFromToken("token", async () => {
-          return new Response("API rate limit exceeded", {
-            status: 403,
-            headers: {
-              "x-ratelimit-remaining": "0",
-              "x-ratelimit-reset": String(resetSeconds),
-            },
-          })
-        })
+        yield* TestClock.setTime(virtualNow)
+        const resetSeconds = virtualNow / 1_000 + 120
+        const service = makeGitHubServiceFromToken(
+          "token",
+          async () => {
+            return new Response("API rate limit exceeded", {
+              status: 403,
+              headers: {
+                "x-ratelimit-remaining": "0",
+                "x-ratelimit-reset": String(resetSeconds),
+              },
+            })
+          },
+          undefined,
+          undefined,
+          () => virtualNow,
+        )
 
         const error = yield* service
           .rerunWorkflowRun(repository, 1)

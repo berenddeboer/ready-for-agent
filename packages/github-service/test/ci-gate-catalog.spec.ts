@@ -1,5 +1,6 @@
 import { describe, expect, it } from "@effect/vitest"
 import { Effect } from "effect"
+import { TestClock } from "effect/testing"
 import {
   GITHUB_CI_GATE_KIND,
   GitHubRequestError,
@@ -7,6 +8,9 @@ import {
   formatUserFacingError,
   makeGitHubServiceFromToken,
 } from "../src/index.js"
+
+/** Decades before machine time, so a machine clock read changes the result. */
+const virtualNow = Date.UTC(2000, 0, 1)
 
 const repository = {
   forge: "github",
@@ -228,7 +232,8 @@ describe("GitHub CI Gate catalog", () => {
 
   it.effect("keeps a throttled 403 as GitHub throttling", () =>
     Effect.gen(function* () {
-      const resetSeconds = Math.floor(Date.now() / 1_000) + 90
+      yield* TestClock.setTime(virtualNow)
+      const resetSeconds = virtualNow / 1_000 + 90
       const service = makeGitHubServiceFromToken(
         "token",
         async () =>
@@ -239,6 +244,9 @@ describe("GitHub CI Gate catalog", () => {
               "x-ratelimit-reset": String(resetSeconds),
             },
           }),
+        undefined,
+        undefined,
+        () => virtualNow,
       )
 
       const error = yield* service

@@ -1,4 +1,4 @@
-import { Context, Effect, Layer } from "effect"
+import { Clock, Context, Effect, Layer } from "effect"
 import { DbService } from "@ready-for-agent/db-service"
 import {
   type GitHubOperationOrigin,
@@ -60,15 +60,15 @@ interface CoordinatorState extends GitHubOperationCoordinatorShape {
 }
 
 /**
- * Construct an isolated coordinator. The injected clock makes admission tests
- * deterministic; production uses wall-clock milliseconds.
+ * Construct an isolated coordinator. Its methods run outside Effect, so the
+ * caller supplies epoch milliseconds; production reads the runtime's Clock.
  */
-export const makeGitHubOperationCoordinator = (options?: {
-  readonly now?: () => number
+export const makeGitHubOperationCoordinator = (options: {
+  readonly now: () => number
   /** Runs when the throttle deadline is set or moves later. */
   readonly onThrottleChange?: () => void
 }): CoordinatorState => {
-  const now = options?.now ?? Date.now
+  const { now } = options
   const waiting: WaitingOperation[] = []
   let active: WaitingOperation | undefined
   let disposed = false
@@ -130,7 +130,7 @@ export const makeGitHubOperationCoordinator = (options?: {
     })
     if (throttle === undefined || normalized.retryAt > throttle.retryAt) {
       throttle = normalized
-      options?.onThrottleChange?.()
+      options.onThrottleChange?.()
     }
     const activeThrottle = throttle
     const pending = waiting.splice(0)
@@ -191,9 +191,11 @@ export const GitHubOperationCoordinatorLive = Layer.effect(
   GitHubOperationCoordinator,
   Effect.gen(function* () {
     const db = yield* DbService
+    const clock = yield* Clock.Clock
     return yield* Effect.acquireRelease(
       Effect.sync(() =>
         makeGitHubOperationCoordinator({
+          now: () => clock.currentTimeMillisUnsafe(),
           onThrottleChange: () => {
             Effect.runFork(db.notifyRepositoriesChanged)
           },

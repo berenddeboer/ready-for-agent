@@ -2,7 +2,15 @@ import * as BunChildProcessSpawner from "@effect/platform-bun/BunChildProcessSpa
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import * as BunPath from "@effect/platform-bun/BunPath"
 import { expect, it } from "@effect/vitest"
-import { Deferred, Effect, Fiber, Layer, ManagedRuntime, Stream } from "effect"
+import {
+  Clock,
+  Deferred,
+  Effect,
+  Fiber,
+  Layer,
+  ManagedRuntime,
+  Stream,
+} from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import { TestClock } from "effect/testing"
 import { RepositoryId } from "@ready-for-agent/db-service"
@@ -694,7 +702,7 @@ for (const retry of [false, true])
     const started = Promise.withResolvers<void>()
     const held = Promise.withResolvers<string>()
     let resolutions = 0
-    const coordinator = makeGitHubOperationCoordinator()
+    const coordinator = makeGitHubOperationCoordinator({ now: () => 0 })
     let calls = 0
     const runtime = ManagedRuntime.make(
       makeAmbientGitHubLayer({
@@ -728,7 +736,7 @@ for (const retry of [false, true])
       Effect.gen(function* () {
         const github = yield* GitHubService
         return yield* github.countOpenNonDraftPullRequests(repository, {
-          refreshDeadlineMs: Date.now() + 10_000,
+          refreshDeadlineMs: (yield* Clock.currentTimeMillis) + 10_000,
         })
       }),
       { signal: controller.signal },

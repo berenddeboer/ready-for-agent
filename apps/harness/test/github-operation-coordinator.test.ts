@@ -1,5 +1,6 @@
 import { expect, it } from "@effect/vitest"
 import { Effect, Layer, ManagedRuntime } from "effect"
+import { TestClock } from "effect/testing"
 import { stubDbServiceLayer } from "@ready-for-agent/db-service/test"
 import { GitHubThrottledError } from "@ready-for-agent/github-service"
 import {
@@ -66,7 +67,7 @@ const waitFor = async (predicate: () => boolean): Promise<void> => {
 }
 
 it("serializes mixed-origin operations and admits semantic priority FIFO", async () => {
-  const coordinator = makeGitHubOperationCoordinator()
+  const coordinator = makeGitHubOperationCoordinator({ now: () => 0 })
   const started: string[] = []
   const release = new Map<string, () => void>()
   const active = enqueue({
@@ -144,7 +145,7 @@ it("serializes mixed-origin operations and admits semantic priority FIFO", async
 })
 
 it("never exceeds one active operation", async () => {
-  const coordinator = makeGitHubOperationCoordinator()
+  const coordinator = makeGitHubOperationCoordinator({ now: () => 0 })
   const activeCounter = { active: 0, maximum: 0 }
   const started: string[] = []
   const release = new Map<string, () => void>()
@@ -224,7 +225,7 @@ it("admits the globally oldest request after 60 seconds", async () => {
 })
 
 it("removes cancellation before dispatch without preempting the active operation", async () => {
-  const coordinator = makeGitHubOperationCoordinator()
+  const coordinator = makeGitHubOperationCoordinator({ now: () => 0 })
   const started: string[] = []
   const release = new Map<string, () => void>()
   const active = enqueue({
@@ -266,7 +267,7 @@ it("removes cancellation before dispatch without preempting the active operation
 })
 
 it("keeps an active operation running after its caller cancels", async () => {
-  const coordinator = makeGitHubOperationCoordinator()
+  const coordinator = makeGitHubOperationCoordinator({ now: () => 0 })
   const started: string[] = []
   const release = new Map<string, () => void>()
   const abort = new AbortController()
@@ -364,6 +365,37 @@ it("doubles only repeated deadline-less secondary throttles", () => {
   )
   expect(second.retryAt).toBe(180_000)
 })
+
+it.effect("the live coordinator admits work again at the Clock deadline", () =>
+  Effect.gen(function* () {
+    // Decades before machine time: a machine clock read would never throttle.
+    const start = Date.UTC(2000, 0, 1)
+    yield* TestClock.setTime(start)
+    yield* Effect.gen(function* () {
+      const coordinator = yield* GitHubOperationCoordinator
+      const retryAt = start + 60_000
+      const run = coordinator.execute({
+        origin: "background",
+        operation: Effect.succeed("admitted"),
+      })
+      coordinator.reportThrottle(
+        new GitHubThrottledError({ retryAt: start, usedFallback: true }),
+      )
+      yield* TestClock.setTime(retryAt - 1)
+      expect(coordinator.throttleStatus()).toEqual({ retryAt })
+      expect(yield* Effect.flip(run)).toMatchObject({ retryAt })
+      yield* TestClock.adjust(1)
+      expect(coordinator.throttleStatus()).toBeNull()
+      expect(yield* run).toBe("admitted")
+    }).pipe(
+      Effect.provide(
+        GitHubOperationCoordinatorLive.pipe(
+          Layer.provide(stubDbServiceLayer()),
+        ),
+      ),
+    )
+  }),
+)
 
 it("isolates and disposes coordinator state per managed runtime", async () => {
   const layer = GitHubOperationCoordinatorLive.pipe(

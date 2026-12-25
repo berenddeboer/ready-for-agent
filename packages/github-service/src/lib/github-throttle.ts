@@ -60,9 +60,9 @@ export const githubThrottleFromResponse = (input: {
   readonly statusCode: number
   readonly headers: Headers
   readonly message: string
-  readonly now?: number
+  readonly now: number
 }): GitHubThrottledError | undefined => {
-  const now = input.now ?? Date.now()
+  const { now } = input
   const remaining = headerInteger(input.headers, "x-ratelimit-remaining")
   const reset = resetAt(input.headers)
   const retryAfter = withRetryAfter({ headers: input.headers, now })
@@ -95,9 +95,9 @@ export const githubThrottleFromResponse = (input: {
 /** A successful final-quota response closes admission for later operations. */
 export const githubThrottleFromSuccessfulResponse = (input: {
   readonly headers: Headers
-  readonly now?: number
+  readonly now: number
 }): GitHubThrottledError | undefined => {
-  const now = input.now ?? Date.now()
+  const { now } = input
   const remaining = headerInteger(input.headers, "x-ratelimit-remaining")
   const reset = resetAt(input.headers)
   if (remaining !== 0 || reset === undefined || reset <= now) return undefined

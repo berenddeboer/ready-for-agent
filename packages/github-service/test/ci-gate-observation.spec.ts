@@ -1,11 +1,15 @@
 import { describe, expect, it } from "@effect/vitest"
 import { Effect } from "effect"
+import { TestClock } from "effect/testing"
 import {
   GitHubRequestError,
   GitHubThrottledError,
   formatUserFacingError,
   makeGitHubServiceFromToken,
 } from "../src/index.js"
+
+/** Decades before machine time, so a machine clock read changes the result. */
+const virtualNow = Date.UTC(2000, 0, 1)
 
 const repository = {
   forge: "github",
@@ -652,20 +656,27 @@ describe("GitHub CI Gate observation", () => {
 
   it.effect("keeps a throttled 403 as GitHub throttling", () =>
     Effect.gen(function* () {
-      const resetSeconds = Math.floor(Date.now() / 1_000) + 90
-      const service = makeGitHubServiceFromToken("token", async (input) => {
-        const url = new URL(String(input))
-        if (isRepoUrl(url)) {
-          return jsonResponse(repoPayload)
-        }
-        return new Response("API rate limit exceeded", {
-          status: 403,
-          headers: {
-            "x-ratelimit-remaining": "0",
-            "x-ratelimit-reset": String(resetSeconds),
-          },
-        })
-      })
+      yield* TestClock.setTime(virtualNow)
+      const resetSeconds = virtualNow / 1_000 + 90
+      const service = makeGitHubServiceFromToken(
+        "token",
+        async (input) => {
+          const url = new URL(String(input))
+          if (isRepoUrl(url)) {
+            return jsonResponse(repoPayload)
+          }
+          return new Response("API rate limit exceeded", {
+            status: 403,
+            headers: {
+              "x-ratelimit-remaining": "0",
+              "x-ratelimit-reset": String(resetSeconds),
+            },
+          })
+        },
+        undefined,
+        undefined,
+        () => virtualNow,
+      )
 
       const error = yield* service
         .observeCiGate(repository, {

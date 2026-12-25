@@ -33,7 +33,7 @@ import {
   GitHubOperationCoordinatorLive,
 } from "../src/server/github-operation-coordinator.js"
 import { keymaxxerGitHubLayer } from "../src/server/keymaxxer-github-layer.js"
-import { afterEach, expect, setSystemTime, test } from "bun:test"
+import { afterEach, expect, test } from "bun:test"
 
 const CLI_MESSAGE = "GitHub authentication failed — run gh auth login."
 const KEYMAXXER_MESSAGE =
@@ -282,19 +282,14 @@ test("the throttle warning follows the coordinator's in-memory deadline", async 
     Effect.fail(new GitHubThrottledError({ retryAt, usedFallback: false })),
   )
   await harness.add(widgets)
-  // The live coordinator reads Date.now() independently of Effect's TestClock.
-  setSystemTime(retryAt - 1)
-  try {
-    expect(await harness.changesDuring(() => harness.refresh(widgets))).toBe(1)
-    expect(await harness.status()).toEqual({
-      authenticationError: null,
-      throttleRetryAtMs: retryAt,
-    })
-    setSystemTime(retryAt)
-    expect((await harness.status()).throttleRetryAtMs).toBeNull()
-  } finally {
-    setSystemTime()
-  }
+  await harness.runtime.runPromise(TestClock.setTime(retryAt - 1))
+  expect(await harness.changesDuring(() => harness.refresh(widgets))).toBe(1)
+  expect(await harness.status()).toEqual({
+    authenticationError: null,
+    throttleRetryAtMs: retryAt,
+  })
+  await harness.runtime.runPromise(TestClock.setTime(retryAt))
+  expect((await harness.status()).throttleRetryAtMs).toBeNull()
 })
 
 test("Keymaxxer credentials fail and recover independently, and removal clears the warning", async () => {
