@@ -90,6 +90,11 @@ type AgentBackendExitErrorProps = {
    * (`server_overloaded`, `usage_limit_exceeded`, …).
    */
   readonly providerCode?: string
+  /**
+   * `message` tells the operator what to do next, so the Work Item lifecycle
+   * shows it as the visible failure instead of the step's generic message.
+   */
+  readonly operatorActionable?: true
   /** Best available human-readable reason. Always non-empty after `.new()`. */
   readonly message: string
 }
@@ -117,6 +122,7 @@ export class AgentBackendExitError extends Schema.TaggedError<AgentBackendExitEr
     accountId: Schema.optionalKey(Schema.String),
     provider: Schema.optionalKey(AgentBackendProviderSchema),
     providerCode: Schema.optionalKey(Schema.String),
+    operatorActionable: Schema.optionalKey(Schema.Literal(true)),
     /** Best available human-readable reason. Never empty after construction. */
     message: Schema.String,
   },
@@ -155,6 +161,7 @@ export class AgentBackendExitError extends Schema.TaggedError<AgentBackendExitEr
         ? { provider: { id: providerId, label: providerLabel } }
         : {}),
       ...(providerCode !== undefined ? { providerCode } : {}),
+      ...(props.operatorActionable ? { operatorActionable: true } : {}),
       message:
         sanitized.length > 0
           ? sanitized

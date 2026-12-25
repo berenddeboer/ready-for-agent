@@ -30,6 +30,29 @@ const failure = (turn: ClaudeTurn, message: string) =>
     message,
   })
 
+const refusals = {
+  shutdown:
+    "The harness is shutting down. Wait until it is running again, then retry.",
+  automatedTurn:
+    "The harness is already running a turn in this Claude Code session. Wait for that turn to finish, then retry.",
+  // Known only from Claude's own activity: do not claim where it came from.
+  sessionBusy:
+    "Claude Code is responding in this session. Wait for the current turn to finish, then retry.",
+  worktreeBusy:
+    "Another Claude Code session is using this worktree. Wait for it to finish, then retry.",
+} as const
+
+/** The turn never started, and the operator can act on the reason. */
+const refuse = (turn: ClaudeTurn, reason: keyof typeof refusals) =>
+  AgentBackendExitError.new({
+    sessionId: turn.sessionId,
+    cwd: turn.cwd,
+    model: turn.model,
+    exitCode: 1,
+    operatorActionable: true,
+    message: refusals[reason],
+  })
+
 const canonicalPath = (cwd: string) => {
   try {
     return realpathSync(cwd)
@@ -98,18 +121,15 @@ export class ClaudeRemoteControl {
       const current = Array.from(this.sessions.entries()).filter(
         ([key, session]) => key === id || session.cwd === cwd,
       )
-      if (
-        this.disposed ||
-        this.turns.has(id) ||
-        Array.from(this.turns.values()).includes(cwd) ||
-        current.some(([, session]) => session.busy || session.status()?.busy)
+      const busy = current.filter(
+        ([, session]) => session.busy || session.status()?.busy,
       )
-        return Effect.fail(
-          failure(
-            turn,
-            "Claude session or worktree is in use or the harness is shutting down.",
-          ),
-        )
+      if (this.disposed) return Effect.fail(refuse(turn, "shutdown"))
+      if (this.turns.has(id)) return Effect.fail(refuse(turn, "automatedTurn"))
+      if (busy.some(([key]) => key === id))
+        return Effect.fail(refuse(turn, "sessionBusy"))
+      if (busy.length > 0 || Array.from(this.turns.values()).includes(cwd))
+        return Effect.fail(refuse(turn, "worktreeBusy"))
       this.turns.set(id, cwd)
       return Effect.forEach(current, ([, session]) => session.close(), {
         discard: true,
@@ -138,13 +158,9 @@ export class ClaudeRemoteControl {
     return Clock.clockWith((clock) => {
       const { sessionId } = turn
       const cwd = this.turns.get(sessionId)
-      if (this.disposed || !cwd || this.sessions.has(sessionId))
-        return Effect.fail(
-          failure(
-            turn,
-            "Claude session is in use or the harness is shutting down.",
-          ),
-        )
+      if (this.disposed) return Effect.fail(refuse(turn, "shutdown"))
+      if (!cwd || this.sessions.has(sessionId))
+        return Effect.fail(failure(turn, "Claude session is in use."))
 
       const reply = Deferred.makeUnsafe<AgentTurnResult, AgentBackendError>()
       const sessions = this.sessions
