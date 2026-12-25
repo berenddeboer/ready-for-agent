@@ -84,6 +84,7 @@ import {
   verifyQueuedPromptStopped,
 } from "./queued-prompt.js"
 import {
+  assignRemoteSession,
   createRemoteSession,
   enterRemoteCheckout,
   machineOfDirectory,
@@ -711,6 +712,8 @@ export const Opencode = {
               const sessionId =
                 input.sessionId ??
                 (yield* createRemoteSession(dedicated, input.cwd))
+              if (input.sessionId !== undefined)
+                yield* assignRemoteSession(dedicated, input.cwd, sessionId)
               yield* enterRemoteCheckout(dedicated, machine, sessionId)
               return sessionId
             })

@@ -351,5 +351,27 @@ export class LifecycleStepFailedError extends Schema.TaggedError<LifecycleStepFa
   {
     message: Schema.String,
     cause: Schema.optional(Schema.Defect()),
+    /** The remote checkout ended for good; connecting again cannot help. */
+    remoteCheckoutLost: Schema.optionalKey(Schema.Literal(true)),
   },
 ) {}
+
+/** Whether losing the remote checkout caused this failure. */
+export const isRemoteCheckoutLost = (error: unknown): boolean => {
+  const seen = new Set<unknown>()
+  let current = error
+  while (
+    typeof current === "object" &&
+    current !== null &&
+    !seen.has(current)
+  ) {
+    seen.add(current)
+    if (
+      current instanceof LifecycleStepFailedError &&
+      current.remoteCheckoutLost
+    )
+      return true
+    current = "cause" in current ? current.cause : undefined
+  }
+  return false
+}

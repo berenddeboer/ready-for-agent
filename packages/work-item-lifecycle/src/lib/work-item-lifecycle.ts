@@ -166,6 +166,7 @@ import {
   WorkItemNotFoundError,
   WorkItemTerminalError,
   WorkItemWaitingForBlockersError,
+  isRemoteCheckoutLost,
 } from "./errors.js"
 import { recordStepRunAgentModels } from "./execution-model-provenance.js"
 import {
@@ -548,6 +549,12 @@ const classifyHandlerFailure = (
       return {
         reasonCode: STEP_RUN_REASON.prStatusChecksUnresolved,
         reasonMessage: error.message,
+      }
+    }
+    if (isRemoteCheckoutLost(error)) {
+      return {
+        reasonCode: STEP_RUN_REASON.remoteCheckoutLost,
+        reasonMessage: handlerFailureMessage(error),
       }
     }
     if (isDeterministicForgeAuthFailure(error)) {
@@ -4369,6 +4376,25 @@ export const makeWorkItemLifecycleLive = (
           })
         })
 
+      /** The checkout was reported lost and has not been replaced since. */
+      const isCheckoutReportedLost = (workItemId: string) =>
+        sql
+          .unsafe<{ id: string }>(
+            `SELECT id FROM step_run
+             WHERE work_item_id = ? AND status = 'failed' AND reason_code = ?
+               AND rowid > COALESCE((
+                 SELECT MAX(rowid) FROM step_run
+                 WHERE work_item_id = ? AND step = 'create_worktree'
+                   AND status = 'succeeded'
+               ), 0)
+             LIMIT 1`,
+            [workItemId, STEP_RUN_REASON.remoteCheckoutLost, workItemId],
+          )
+          .pipe(
+            Effect.mapError(toDatabaseError),
+            Effect.map((rows) => rows.length > 0),
+          )
+
       const runHandler = (
         step: OperationalLifecycleStep,
         context: LifecycleStepContext,
@@ -4411,6 +4437,23 @@ export const makeWorkItemLifecycleLive = (
               Effect.map((result) => ({
                 worktreePath: result.worktreePath,
                 startingCommitOid: result.startingCommitOid,
+                ...(!context.remote
+                  ? {}
+                  : context.pullRequestNumber === undefined
+                    ? // Written for work that a lost checkout may have taken.
+                      {
+                        completionSummary: null,
+                        publicationTitle: null,
+                        publicationBody: null,
+                      }
+                    : {
+                        transition: {
+                          nextState: "watch_pr_status_checks" as const,
+                        },
+                        stepRunReasonCode: STEP_RUN_REASON.remoteCheckoutLost,
+                        stepRunNote:
+                          "Replaced the lost remote checkout with one of the pull request's branch.",
+                      }),
                 ...(context.origin === "spec_validation"
                   ? {
                       transition: { nextState: "validate_spec" as const },
@@ -5682,8 +5725,13 @@ export const makeWorkItemLifecycleLive = (
                   ],
                 )
 
-                // Clear only on success so failed or deferred attempts retain the answer.
-                if (workItem.resume_answer !== null) {
+                // Clear only on success so failed or deferred attempts retain the
+                // answer. Preparing a checkout does not use it.
+                if (
+                  workItem.resume_answer !== null &&
+                  stepRun.step !== "create_worktree" &&
+                  stepRun.step !== "install_dependencies"
+                ) {
                   yield* sql.unsafe(
                     "UPDATE work_item SET resume_answer = NULL WHERE id = ?",
                     [workItem.id],
@@ -7347,6 +7395,15 @@ export const makeWorkItemLifecycleLive = (
                   : yield* Effect.exit(
                       Effect.raceFirst(
                         Effect.gen(function* () {
+                          // The saved reply only counts with its files.
+                          if (
+                            pendingStop !== null &&
+                            workItem.remote &&
+                            workItem.worktree_path !== null
+                          )
+                            yield* steps.requireRemoteConnection?.(
+                              workItem.worktree_path,
+                            ) ?? Effect.void
                           return pendingStop == null
                             ? yield* retryWithoutCheckpoint(
                                 workItem,
@@ -7716,8 +7773,9 @@ export const makeWorkItemLifecycleLive = (
                             recovery === undefined ? undefined : yield* recovery
                           if (recovered === undefined) {
                             if (
-                              needsAgentTurn &&
-                              stepRun.step !== "implement" &&
+                              (needsAgentTurn
+                                ? stepRun.step !== "implement"
+                                : stepRun.step === "create_worktree") &&
                               workItem.pending_implement_stop !== null
                             ) {
                               yield* settleEarlierTurn(
@@ -7726,10 +7784,42 @@ export const makeWorkItemLifecycleLive = (
                                 workItem.pending_implement_stop,
                               )
                             }
-                            return yield* runHandler(
+                            const handled = runHandler(
                               stepRun.step,
                               context,
                               workItem,
+                            )
+                            if (
+                              !workItem.remote ||
+                              (stepRun.step !==
+                                "investigate_pr_status_checks" &&
+                                stepRun.step !== "resolve_pr_merge_conflict" &&
+                                stepRun.step !== "decide_pr_merge")
+                            )
+                              return yield* handled
+                            // These steps can often finish without a checkout.
+                            // Once the loss was reported, only an explicit
+                            // Retry gets here, so it asked for a replacement.
+                            return yield* handled.pipe(
+                              Effect.catchIf(
+                                isRemoteCheckoutLost,
+                                (error): typeof handled =>
+                                  isCheckoutReportedLost(workItem.id).pipe(
+                                    Effect.flatMap((reported) =>
+                                      reported
+                                        ? Effect.succeed({
+                                            transition: {
+                                              nextState: "create_worktree",
+                                            },
+                                            stepRunReasonCode:
+                                              STEP_RUN_REASON.remoteCheckoutLost,
+                                            stepRunNote:
+                                              "This step needs a checkout, so the lost one is being replaced first.",
+                                          })
+                                        : Effect.fail(error),
+                                    ),
+                                  ),
+                              ),
                             )
                           }
                           const { sessionId, reply, retry } = recovered
@@ -7922,7 +8012,11 @@ export const makeWorkItemLifecycleLive = (
                             workItem.id,
                             timeoutMessage,
                           )
-                        : timeoutMessage,
+                        : classification.reasonCode ===
+                              STEP_RUN_REASON.remoteCheckoutLost &&
+                            steps.describeRemoteRecovery
+                          ? `${timeoutMessage} ${yield* steps.describeRemoteRecovery(context)}`
+                          : timeoutMessage,
                       cause: handlerExit.cause,
                       identity: {
                         provider: capturedStatus?.provider ?? null,
@@ -8739,7 +8833,7 @@ export const makeWorkItemLifecycleLive = (
           return rows[0]?.step ?? null
         })
 
-      const cleanupNeedsHumanWorktree = (
+      const cleanupAbandonedCheckout = (
         row: WorkItemRow,
       ): Effect.Effect<void, AbandonCleanupError> =>
         steps.localCleanup(toLifecycleStepContext(row)).pipe(
@@ -8747,7 +8841,9 @@ export const makeWorkItemLifecycleLive = (
             (cause) =>
               new AbandonCleanupError({
                 workItemId: row.id,
-                message: `Failed to clean up worktree for Needs Human Work Item ${row.id}`,
+                message: row.remote
+                  ? `The Work Item is not abandoned. ${conciseMessage(cause, "Remote cleanup failed.")} Abandon again to retry.`
+                  : `Failed to clean up worktree for Needs Human Work Item ${row.id}`,
                 cause,
               }),
           ),
@@ -8800,9 +8896,46 @@ export const makeWorkItemLifecycleLive = (
           ),
       )
 
+      const loadRunningStepRunId = (workItemId: string) =>
+        sql
+          .unsafe<{ id: string }>(
+            `SELECT id FROM step_run
+             WHERE work_item_id = ? AND status = 'running' LIMIT 1`,
+            [workItemId],
+          )
+          .pipe(
+            Effect.mapError(toDatabaseError),
+            Effect.map((rows) => rows[0]?.id ?? null),
+          )
+
       const abandon = Effect.fn("WorkItemLifecycle.abandon")(function* (
         workItemId: string,
       ) {
+        const remote = (yield* loadWorkItemRow(workItemId))?.remote
+        if (!remote) return yield* abandonWorkItem(workItemId)
+        // Ending the machine takes a while. No step may start on it meanwhile.
+        const acquired = yield* Effect.sync(() => {
+          if (resettingWorkItems.has(workItemId)) return false
+          resettingWorkItems.add(workItemId)
+          return true
+        })
+        if (!acquired) {
+          const message =
+            "Reset or Abandon is already in progress for this Work Item."
+          return yield* new AbandonCleanupError({
+            workItemId,
+            message,
+            cause: message,
+          })
+        }
+        return yield* abandonWorkItem(workItemId).pipe(
+          Effect.ensuring(
+            Effect.sync(() => resettingWorkItems.delete(workItemId)),
+          ),
+        )
+      })
+
+      const abandonWorkItem = Effect.fnUntraced(function* (workItemId: string) {
         const workItem = yield* loadWorkItemRow(workItemId)
         if (!workItem) {
           return yield* new WorkItemNotFoundError({ workItemId })
@@ -8824,7 +8957,15 @@ export const makeWorkItemLifecycleLive = (
           if (!current) {
             return yield* new WorkItemNotFoundError({ workItemId })
           }
-          yield* cleanupNeedsHumanWorktree(current)
+          yield* cleanupAbandonedCheckout(current)
+        } else if (workItem.remote) {
+          const running = yield* loadRunningStepRunId(workItemId)
+          if (running !== null)
+            return yield* new WorkItemHasRunningStepError({
+              workItemId,
+              stepRunId: running,
+            })
+          yield* cleanupAbandonedCheckout(workItem)
         }
 
         const now = yield* Clock.currentTimeMillis
@@ -9822,6 +9963,19 @@ export const makeWorkItemLifecycleLive = (
           }
 
           const cleanupContext = toLifecycleStepContext(currentWorkItem)
+          const cleanupFailed = (cause: unknown) =>
+            new ResetCleanupError({
+              workItemId,
+              message: currentWorkItem.remote
+                ? `Reset is not finished and kept the Work Item. ${conciseMessage(cause, "Remote cleanup failed.")} Reset again to retry.`
+                : `Failed to remove worktree for Work Item ${workItemId}`,
+              cause,
+            })
+          // First, so that nothing below can leave the machine running.
+          if (currentWorkItem.remote)
+            yield* steps
+              .localCleanup(cleanupContext)
+              .pipe(Effect.mapError(cleanupFailed))
 
           const target =
             currentWorkItem.pending_implement_stop == null
@@ -9890,17 +10044,13 @@ export const makeWorkItemLifecycleLive = (
             )
           }
 
-          yield* steps.removeWorktree(cleanupContext).pipe(
-            Effect.mapError((cause) =>
-              isGitHubThrottledError(cause)
-                ? cause
-                : new ResetCleanupError({
-                    workItemId,
-                    message: `Failed to remove worktree for Work Item ${workItemId}`,
-                    cause,
-                  }),
-            ),
-          )
+          yield* steps
+            .removeWorktree(cleanupContext)
+            .pipe(
+              Effect.mapError((cause) =>
+                isGitHubThrottledError(cause) ? cause : cleanupFailed(cause),
+              ),
+            )
 
           const now = yield* Clock.currentTimeMillis
 
@@ -10187,8 +10337,18 @@ export const makeWorkItemLifecycleLive = (
           })
         }
 
-        const pendingStep: OperationalLifecycleStep =
-          recoverableStatusCheckFailure
+        // The operator has been told what is lost, so this Retry may replace the
+        // checkout. A pull request may no longer need one: watch it first.
+        const checkoutLost =
+          !isTerminalWorkItemState(workItem.state) &&
+          latest?.status === "failed" &&
+          latest.reason_code === STEP_RUN_REASON.remoteCheckoutLost
+
+        const pendingStep: OperationalLifecycleStep = checkoutLost
+          ? workItem.pull_request_number === null
+            ? "create_worktree"
+            : "watch_pr_status_checks"
+          : recoverableStatusCheckFailure
             ? "watch_pr_status_checks"
             : retryableInvestigateNeedsHuman
               ? "investigate_pr_status_checks"
@@ -10222,6 +10382,7 @@ export const makeWorkItemLifecycleLive = (
         }
 
         if (
+          !checkoutLost &&
           !recoverableStatusCheckFailure &&
           !retryableNeedsHumanHandoff &&
           !retryableIssueClosedOrMissingFailure
@@ -10274,6 +10435,12 @@ export const makeWorkItemLifecycleLive = (
             reason: STEP_RUN_REASON.forgeAuthRejected,
           })
         }
+        if (autonomous !== undefined && checkoutLost) {
+          return yield* new RetryNotEligibleError({
+            workItemId,
+            reason: STEP_RUN_REASON.remoteCheckoutLost,
+          })
+        }
         if (autonomous !== undefined) {
           if (
             !Number.isInteger(autonomous.maxRetries) ||
@@ -10300,6 +10467,7 @@ export const makeWorkItemLifecycleLive = (
           .withTransaction(
             Effect.gen(function* () {
               if (
+                checkoutLost ||
                 recoverableStatusCheckFailure ||
                 retryableNeedsHumanHandoff ||
                 retryableIssueClosedOrMissingFailure
@@ -10477,6 +10645,7 @@ export const makeWorkItemLifecycleLive = (
                 [now, workItemId],
               )
             }).pipe((mutation) =>
+              checkoutLost ||
               recoverableStatusCheckFailure ||
               retryableNeedsHumanHandoff ||
               retryableIssueClosedOrMissingFailure

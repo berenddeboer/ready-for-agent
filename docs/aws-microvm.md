@@ -108,9 +108,24 @@ A MicroVM still runs during an active step, including while its Agent Turn waits
 for capacity or for an answer to a question the agent asked in the Session.
 
 Suspension does not extend the maximum lifetime. When it ends, the next step
-that needs the checkout fails and says that unpushed work is lost. Nothing
-starts a replacement by itself. Reset also ends the MicroVM. Abandon only does
-so for a Work Item that needs a person.
+that needs the checkout fails and says that unpushed work is lost, and whether
+the implementation branch was pushed. Nothing starts a replacement by itself,
+and Autonomous Retry does not either. Your next Retry does:
+
+- It clones again and bootstraps, on the pushed implementation branch when there
+  is one and otherwise on the default branch, where implementation starts over.
+- The same Session continues. The agent is told that unpushed files are gone.
+- An existing pull request is kept. Retry first checks it again and only starts
+  a new MicroVM when a repair or a risk assessment needs one.
+
+Retry after any other failure uses the original MicroVM, with its uncommitted
+files.
+
+Abandon and Reset end the MicroVM first and discard unpushed changes. If AWS does
+not confirm the termination, the Work Item stays, the error names the MicroVM,
+and you can repeat the action. Abandon needs a running step to be stopped first
+and keeps the history. Reset stops the step itself and erases the history, but
+keeps the MicroVM's usage records.
 
 The Session can only use tools that work in its checkout. Keymaxxer, browser
 and other MCP tools run on the Harness host, so they are refused. The agent
@@ -128,14 +143,13 @@ AWS, a MicroVM it left running keeps accruing charges, up to its lifetime.
 
 A Work Item that already has a pull request can finish without its MicroVM,
 unless it needs a repair that you do not make yourself or the Merge Policy asks
-the agent to assess the risk. Otherwise Reset it to start again on a new
-MicroVM.
+the agent to assess the risk.
 
 If GitHub rejects the MicroVM's token, the step fails and says so. The MicroVM
 keeps the token it was launched with, so a replacement token needs a Reset.
 
 Redeploy the worker image after upgrading. Older images predate checkout
-startup, do not give agent commands and hooks the tools installed by
+startup, ignore a pushed implementation branch, do not give agent commands and hooks the tools installed by
 `mise install`, or refuse to reconnect after a suspension. The Harness uses the active version of the image matching its saved
 region, architecture and memory. Runtime uses the saved profile and maximum
 lifetime. A launch opens AWS HTTP ingress and internet
@@ -145,7 +159,8 @@ the host. The OpenCode listener stays on loopback.
 Launch requires the Repository's GitHub token in Keymaxxer. The host also needs
 `curl` and AWS CLI v2. The GitHub default branch must contain a root `mise.toml`
 with a `bootstrap` task. The Harness clones that branch's commit into a fresh
-checkout, creates the ordinary implementation branch, and runs `mise install`
+checkout, creates the ordinary implementation branch or continues the pushed one,
+and runs `mise install`
 then `mise run bootstrap`. The token retains its GitHub expiry.
 
 Each launch is recorded against its Work Item in the Harness database with

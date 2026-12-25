@@ -137,11 +137,15 @@ const commitIdentity = (repository: RepositoryRecord) =>
     ),
   )
 
+/** Exit code when the worker image ignored the pushed branch. */
+const WITHOUT_PUSHED_WORK = 45
+
 export const createRemoteCheckout = (context: LifecycleStepContext) =>
   Effect.gen(function* () {
     const remote = yield* RemoteCheckout
     const repository = yield* resolveRepository(context.repositoryId)
     const identity = yield* commitIdentity(repository)
+    const branch = branchFor(repository, context)
     // A stopped Harness may have left the MicroVM of an earlier attempt running.
     yield* remote.terminate(context.workItemId)
     const { directory } = yield* withCapacity(
@@ -149,16 +153,31 @@ export const createRemoteCheckout = (context: LifecycleStepContext) =>
       remote.launch({
         workItemId: context.workItemId,
         repository,
-        branch: branchFor(repository, context),
+        branch,
       }),
     )
-    // Assess Changes compares the finished work with this commit.
+    const pushed = quoteShell(`refs/remotes/origin/${branch}`)
+    // Assess Changes compares the finished work with this commit. Work that was
+    // pushed before a checkout was lost still counts as this Work Item's.
     const startingCommitOid = yield* remote
       .run({
         directory,
-        command: `git config user.name ${quoteShell(identity.name)} && git config user.email ${quoteShell(identity.email)} && git rev-parse HEAD`,
+        command: `git config user.name ${quoteShell(identity.name)} && git config user.email ${quoteShell(identity.email)} || exit 1
+if head=$(git rev-parse --verify --quiet ${pushed}); then
+  [ "$head" = "$(git rev-parse HEAD)" ] || exit ${WITHOUT_PUSHED_WORK}
+  git merge-base HEAD origin/HEAD
+else git rev-parse HEAD
+fi`,
       })
       .pipe(
+        Effect.filterOrFail(
+          ({ exitCode }) => exitCode !== WITHOUT_PUSHED_WORK,
+          () =>
+            new LifecycleStepFailedError({
+              message:
+                "The MicroVM did not check out the pushed implementation branch. Deploy the current worker image, then Retry.",
+            }),
+        ),
         Effect.filterOrFail(
           ({ exitCode, stdout }) =>
             exitCode === 0 && /^[0-9a-f]{40,64}$/.test(stdout.trim()),
@@ -175,6 +194,27 @@ export const createRemoteCheckout = (context: LifecycleStepContext) =>
       )
     return { worktreePath: directory, startingCommitOid }
   })
+
+/** What an explicit Retry continues from once the remote checkout is lost. */
+export const describeRemoteRecovery = (context: LifecycleStepContext) =>
+  Effect.gen(function* () {
+    const repository = yield* resolveRepository(context.repositoryId)
+    const branch = branchFor(repository, context)
+    const listed = yield* runGit(repository, [
+      "ls-remote",
+      "--heads",
+      "origin",
+      `refs/heads/${branch}`,
+    ]).pipe(Effect.timeout("20 seconds"))
+    return listed.trim() === ""
+      ? "The implementation branch was never pushed, so implementation must start over: Retry starts a new MicroVM from the default branch and continues the same Session."
+      : `Retry can recover the pushed branch ${branch} at ${listed.trim().slice(0, 9)}: it starts a new MicroVM from there${context.pullRequestNumber === undefined ? "" : " if the pull request still needs one"} and continues the same Session.`
+  }).pipe(
+    Effect.orElseSucceed(
+      () =>
+        "Could not check whether the implementation branch was pushed. Retry starts a new MicroVM from that branch, or starts over from the default branch without it, and continues the same Session.",
+    ),
+  )
 
 export const terminateRemoteCheckout = (context: LifecycleStepContext) =>
   Effect.gen(function* () {

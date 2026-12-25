@@ -136,6 +136,17 @@ ${mode === "failed-bootstrap" ? `cat "$HOME/../.github-token" >&2; exit 27` : "t
       "-m",
       "Base",
     )
+    if (mode === "pushed-branch") {
+      runGit(source, "switch", "-qc", branch)
+      await writeFile(join(source, "pushed"), "earlier work\n")
+      runGit(source, "add", ".")
+      runGit(
+        source,
+        ...["-c", "user.name=Test", "-c", "user.email=test@example.com"],
+        ...["commit", "-qm", "Pushed"],
+      )
+      runGit(source, "switch", "-q", "integration")
+    }
     await script(
       join(host, "aws"),
       `#!/bin/sh
@@ -435,7 +446,7 @@ process.stdout.write(String(response.status))
       const repo = join(guest, "repo")
       expect(runGit(repo, "branch", "--show-current")).toBe(branch)
       expect(runGit(repo, "rev-parse", "HEAD")).toBe(
-        runGit(source, "rev-parse", "HEAD"),
+        runGit(source, "rev-parse", mode === "pushed-branch" ? branch : "HEAD"),
       )
       expect(runGit(repo, "remote", "get-url", "origin")).toBe(
         `https://github.com/${project}.git`,
@@ -531,6 +542,7 @@ process.stdout.write(String(response.status))
 
 for (const mode of [
   "success",
+  "pushed-branch",
   "relay-backpressure",
   "wire-timestamps",
   "recover-launch",

@@ -282,6 +282,30 @@ test("records a launch against the Work Item and terminates it after a restart",
     }),
   ))
 
+test("terminates the other MicroVMs when one cannot be terminated", () =>
+  scenario(({ aws, remote, repository }) =>
+    Effect.gen(function* () {
+      yield* remote.launch({ ...input, repository })
+      const sql = yield* SqlClient.SqlClient
+      yield* sql.unsafe(
+        `INSERT INTO remote_checkout_attempt
+           (id, work_item_id, settings, vm_id, state, created_at, updated_at)
+         VALUES ('rfa-0', ?, '{}', 'mvm-rfa-0', 'RUNNING', 0, 0)`,
+        [workItemId],
+      )
+      for (let tries = 0; tries < 2; tries++) {
+        yield* remote.terminate(workItemId).pipe(Effect.flip)
+        expect(yield* attempts).toMatchObject([
+          { id: "rfa-0", state: "RUNNING" },
+          { id: "rfa-1", state: "TERMINATED" },
+        ])
+      }
+      expect(yield* Effect.promise(() => aws.count("terminate-microvm"))).toBe(
+        1,
+      )
+    }),
+  ))
+
 test("closes the connection of a MicroVM it terminates", () =>
   scenario(({ aws, connections, remote, repository }) =>
     Effect.gen(function* () {

@@ -188,18 +188,24 @@ const openFixture = async () => {
     remoteSessionDirectory: join(root, "remote-sessions"),
   })
 
-  const machine = `rfa-${crypto.randomUUID()}`
+  let machine = `rfa-${crypto.randomUUID()}`
+  let machineHome = workerHome
   const machines = `${owned.baseUrl}/api/experimental/machine`
   const headers = { ...owned.headers, "content-type": "application/json" }
-  const invited = await fetch(machines, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({
-      name: machine,
-      reach: [{ type: "url", url: `${machines.replace("http:", "ws:")}/link` }],
-    }),
-  })
-  const invite: { data: { join: string } } = await invited.json()
+  const invite = async () => {
+    const invited = await fetch(machines, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        name: machine,
+        reach: [
+          { type: "url", url: `${machines.replace("http:", "ws:")}/link` },
+        ],
+      }),
+    })
+    const body: { data: { join: string } } = await invited.json()
+    return body.data.join
+  }
   const startWorker = async (invitation: string) => {
     const started = Bun.spawn(
       [
@@ -210,8 +216,8 @@ const openFixture = async () => {
         ),
       ],
       {
-        cwd: workerHome,
-        env: { HOME: workerHome, PATH: process.env.PATH ?? "" },
+        cwd: machineHome,
+        env: { HOME: machineHome, PATH: process.env.PATH ?? "" },
         stdin: new Blob([invitation]),
         stderr: "inherit",
       },
@@ -224,18 +230,40 @@ const openFixture = async () => {
     }
     return started
   }
-  let worker = await startWorker(invite.data.join)
+  let worker = await startWorker(await invite())
   const connection = () => ({
     isAlive: async () => worker.exitCode === null && worker.signalCode === null,
     close: () => worker.kill(),
   })
   const aws = await makeMicrovmAws(root, new Date())
+  let launches = 0
+  const replacementHome = join(root, "replacement")
+  /** Another MicroVM: a new Machine with a fresh clone. */
+  const replaceMachine = async () => {
+    worker.kill()
+    await worker.exited
+    await mkdir(replacementHome)
+    git(
+      root,
+      replacementHome,
+      "clone",
+      "-q",
+      host,
+      join(replacementHome, "repo"),
+    )
+    machine = `rfa-${crypto.randomUUID()}`
+    machineHome = replacementHome
+    await aws.become("RUNNING")
+    worker = await startWorker(await invite())
+  }
 
   const layer = LifecycleStepsLive.pipe(
     Layer.provide(
       remoteWorkItemCheckoutLayer({
         checkouts: {
           launch: async (input) => {
+            launches += 1
+            if (launches > 1) await replaceMachine()
             const attempt = {
               id: machine,
               settings: input.settings,
@@ -294,6 +322,7 @@ const openFixture = async () => {
     host,
     repo,
     workerHome,
+    replacement: join(replacementHome, "repo"),
     script,
     subagentScript,
     requests,
@@ -587,6 +616,28 @@ test("a remote Work Item is implemented, repaired and reviewed on its Machine", 
           yield* steps.implementFingerprint!(created.worktreePath),
         ).toBeNull()
         yield* Effect.promise(() => fixture.aws.offline(false))
+
+        // Once the MicroVM has ended, the same Session continues on another.
+        yield* Effect.promise(() => fixture.aws.become("TERMINATED"))
+        expect(
+          (yield* steps.implement(context).pipe(Effect.flip)).message,
+        ).toContain("has ended")
+        const replaced = yield* steps.createWorktree(context)
+        expect(replaced.worktreePath).not.toBe(created.worktreePath)
+        script.length = 0
+        script.push(shell("pwd > replaced"), "Continued on the replacement.")
+        expect(yield* steps.implement({ ...context, ...replaced })).toBe(
+          implemented,
+        )
+        expect(script).toEqual([])
+        expect(
+          yield* Effect.promise(() =>
+            readFile(join(fixture.replacement, "replaced"), "utf8"),
+          ),
+        ).toBe(`${fixture.replacement}\n`)
+        expect(JSON.stringify(requests.at(-1)?.messages)).toContain(
+          "echo right > answer",
+        )
       }).pipe(Effect.provide(fixture.layer)),
     )
     expect(await readFile(join(repo, "answer"), "utf8")).toBe("right\n")

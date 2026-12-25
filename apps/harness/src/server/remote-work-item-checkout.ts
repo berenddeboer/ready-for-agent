@@ -45,9 +45,12 @@ const declaresBootstrap = (miseConfig: string) => {
 }
 
 const stepFailure = (error: unknown) =>
-  new LifecycleStepFailedError({
-    message: error instanceof Error ? error.message : "Remote checkout failed.",
-  })
+  error instanceof LifecycleStepFailedError
+    ? error
+    : new LifecycleStepFailedError({
+        message:
+          error instanceof Error ? error.message : "Remote checkout failed.",
+      })
 
 /**
  * How long an unused checkout keeps running. It spans the gaps between steps,
@@ -392,9 +395,10 @@ export const remoteWorkItemCheckoutLayer = (options: {
             return yield* Effect.fail(
               new Error("This remote checkout has no recorded MicroVM."),
             )
-          const ended = new Error(
-            `MicroVM ${row.vm_id} has ended, so files and commits that were not pushed are lost. The Session history and pushed commits are kept. Reset the Work Item to start again on a new MicroVM.`,
-          )
+          const ended = new LifecycleStepFailedError({
+            message: `MicroVM ${row.vm_id} has ended, so files and commits that were not pushed are lost. The Session history and pushed commits are kept.`,
+            remoteCheckoutLost: true,
+          })
           if (yield* recordExpiry(row)) return yield* Effect.fail(ended)
           const server = options.openCodeServer
           if (server === undefined || server.assertAvailable())
@@ -583,18 +587,26 @@ export const remoteWorkItemCheckoutLayer = (options: {
               `${surviving} AND work_item_id = ?`,
               [workItemId],
             )
-            for (const row of attempts) {
+            // One that cannot be terminated must not keep the others running.
+            const [, failures] = yield* Effect.partition(attempts, (row) => {
               const checkout = checkoutOf(row.id)
-              yield* checkout.lock.withPermit(
+              return checkout.lock.withPermit(
                 Effect.gen(function* () {
                   disconnect(checkout)
-                  if (yield* recordExpiry(row)) return
-                  const { microvm } = yield* microvmOf(row)
-                  yield* settled(() => terminateRecordedMicrovm(microvm))
+                  if (!(yield* recordExpiry(row))) {
+                    const { microvm } = yield* microvmOf(row)
+                    yield* settled(() => terminateRecordedMicrovm(microvm))
+                  }
+                  checkout.awake = false
                 }),
               )
-              checkout.awake = false
-            }
+            })
+            if (failures.length > 0)
+              return yield* new LifecycleStepFailedError({
+                message: failures
+                  .map((failure) => stepFailure(failure).message)
+                  .join(" "),
+              })
           }).pipe(Effect.mapError(stepFailure)),
       }
     }),

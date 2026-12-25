@@ -419,6 +419,7 @@ describe("runMigrations", () => {
           { name: "20261223120000_repository_credential" },
           { name: "20261223150000_remote_work_item" },
           { name: "20261224120000_remote_checkout_interval" },
+          { name: "20261225120000_remote_checkout_usage_after_reset" },
         ])
       }).pipe(Effect.provide(SqliteTest)),
     )
@@ -1617,6 +1618,66 @@ describe("runMigrations", () => {
         const names = columns.map(({ name }) => name)
         expect(names).not.toContain("holds_worker_slot")
         expect(names).toContain("waiting_since")
+      }).pipe(Effect.provide(SqliteTest)),
+    )
+  })
+
+  it("keeps MicroVM usage through the upgrade and after its Work Item is erased", async () => {
+    const usageAfterReset = "20261225120000_remote_checkout_usage_after_reset"
+    const names = (
+      await readdir(defaultMigrationsFolder, { withFileTypes: true })
+    )
+      .filter((entry) => entry.isDirectory())
+      .map(({ name }) => name)
+      .sort()
+    const sources = await Promise.all(
+      names.map(async (name) => ({
+        name,
+        sql: await readFile(
+          join(defaultMigrationsFolder, name, "migration.sql"),
+          "utf8",
+        ),
+      })),
+    )
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* sql.unsafe("PRAGMA foreign_keys = ON")
+        yield* runMigrationsFromSources(
+          sources.filter(({ name }) => name < usageAfterReset),
+        )
+        yield* sql.unsafe(
+          `INSERT INTO repository (id, forge, forge_host, project_path, local_path, is_bare, created_at, updated_at)
+           VALUES ('repo', 'github', 'github.com', 'acme/widgets', '/repo', 0, 0, 0)`,
+        )
+        yield* sql.unsafe(
+          `INSERT INTO work_item (id, repository_id, issue_number, issue_tracker,
+             issue_native_id, state, state_ready_at, remote, created_at, updated_at)
+           VALUES ('wi', 'repo', 1, 'github', '1', 'implement', 0, 1, 0, 0)`,
+        )
+        yield* sql.unsafe(
+          `INSERT INTO remote_checkout_attempt (id, work_item_id, settings, vm_id, state, started_at, created_at, updated_at)
+           VALUES ('rfa-1', 'wi', '{}', 'mvm-1', 'RUNNING', 1, 1, 1)`,
+        )
+        yield* sql.unsafe(
+          `INSERT INTO remote_checkout_interval (id, attempt_id, state, started_at, ended_at)
+           VALUES ('b', 'rfa-1', 'running', 1, 2), ('a', 'rfa-1', 'suspended', 2, NULL)`,
+        )
+        const attempts = sql.unsafe("SELECT * FROM remote_checkout_attempt")
+        const intervals = sql.unsafe(
+          "SELECT * FROM remote_checkout_interval ORDER BY rowid",
+        )
+        const [attempt] = yield* attempts
+        const recorded = yield* intervals
+        expect(recorded).toHaveLength(2)
+
+        yield* runMigrationsFromSources(sources)
+        expect(yield* attempts).toEqual([{ ...attempt }])
+        expect(yield* intervals).toEqual(recorded)
+
+        yield* sql.unsafe("DELETE FROM work_item WHERE id = 'wi'")
+        expect(yield* attempts).toEqual([{ ...attempt, work_item_id: null }])
+        expect(yield* intervals).toEqual(recorded)
       }).pipe(Effect.provide(SqliteTest)),
     )
   })

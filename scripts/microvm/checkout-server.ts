@@ -91,10 +91,23 @@ printf 'username=x-access-token\\npassword=%s\\n' "$(cat '${join(credentials, ".
   }
   // A fresh clone's HEAD is the server's default branch (the local workflow's
   // preferred base). Require a usable HEAD rather than falling back to the host.
-  if (
-    (await run(["git", "switch", "--no-track", "-c", branch], repo)).code !== 0
+  // A checkout that replaces a lost one continues from what was pushed.
+  const pushed = `refs/remotes/origin/${branch}`
+  const isPushed =
+    (await run(["git", "rev-parse", "--verify", "--quiet", pushed], repo))
+      .code === 0
+  const switched = await run(
+    [
+      "git",
+      "switch",
+      "--no-track",
+      "-c",
+      branch,
+      ...(isPushed ? [pushed] : []),
+    ],
+    repo,
   )
-    return "branch"
+  if (switched.code !== 0) return "branch"
   try {
     const config = Bun.TOML.parse(
       await Bun.file(join(repo, "mise.toml")).text(),

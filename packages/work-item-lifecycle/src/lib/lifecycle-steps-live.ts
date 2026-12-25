@@ -50,6 +50,7 @@ import { preCommit } from "./pre-commit.js"
 import {
   RemoteCheckout,
   createRemoteCheckout,
+  describeRemoteRecovery,
   removeRemoteCheckout,
   requireRemoteCheckout,
   terminateRemoteCheckout,
@@ -141,15 +142,16 @@ export const LifecycleStepsLive = Layer.effect(
       turn: Effect.Effect<A, E, R>,
     ) =>
       isRemoteDirectory(input.cwd)
-        ? remoteCheckout
-            .hold(input.cwd, turn)
-            .pipe(
-              Effect.mapError((error) =>
-                error instanceof LifecycleStepFailedError
-                  ? new AgentBackendConfigError({ message: error.message })
-                  : error,
-              ),
-            )
+        ? remoteCheckout.hold(input.cwd, turn).pipe(
+            Effect.mapError((error) =>
+              error instanceof LifecycleStepFailedError
+                ? new AgentBackendConfigError({
+                    message: error.message,
+                    cause: error,
+                  })
+                : error,
+            ),
+          )
         : turn
     const routedAgentBackend = AgentBackend.of({
       startTurn: (input) =>
@@ -244,6 +246,10 @@ export const LifecycleStepsLive = Layer.effect(
     return LifecycleSteps.of({
       requireRemoteCheckout: (repositoryId) =>
         withServices(requireRemoteCheckout(repositoryId)),
+      requireRemoteConnection: (directory) =>
+        remoteCheckout.hold(directory, Effect.void),
+      describeRemoteRecovery: (context) =>
+        withServices(describeRemoteRecovery(context)),
       createWorktree: (context) =>
         context.remote
           ? withServices(createRemoteCheckout(context))
