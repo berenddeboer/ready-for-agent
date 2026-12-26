@@ -1180,10 +1180,18 @@ describe("createPr", () => {
 
       const context = baseContext(root, { issueNumber: 77 })
       const result = await run(createPr(context), {
+        db: stubDbServiceLayer({
+          listRepositories: Effect.succeed([
+            makeRepositoryRecord({
+              forgeHost: "github.example.com",
+              localPath: "/repos/acme-widgets",
+            }),
+          ]),
+        }),
         keymaxxer: stubKeymaxxer({
           findSecret: () => Effect.succeed("GITHUB_TOKEN_ACME_WIDGETS"),
           runWithSecrets: (input) => {
-            pushCommand = input.command
+            pushCommand = input.command.replaceAll(`'"'"'`, "'")
             secrets = input.secrets
             return Effect.succeed({ exitCode: 0, stdout: "", stderr: "" })
           },
@@ -1210,14 +1218,54 @@ describe("createPr", () => {
       expect(pushCommand).toContain('GH_TOKEN="$GITHUB_TOKEN_ACME_WIDGETS"')
       expect(pushCommand).toContain("env -u SQLITE_DATABASE_PATH")
       expect(pushCommand).toContain("git")
-      expect(pushCommand).toContain("push")
+      expect(pushCommand).toContain(
+        "push 'https://github.example.com/acme/widgets.git'",
+      )
+      expect(pushCommand).not.toContain("push -u")
       // Secret-name expansion in the header (not $GH_TOKEN): bash does not
       // apply prefix assignments to later words on the same simple command.
       expect(pushCommand).toContain(
-        "http.https://github.com/.extraheader=AUTHORIZATION: bearer $GITHUB_TOKEN_ACME_WIDGETS",
+        "'http.https://github.example.com/acme/widgets.git.extraheader'=\"AUTHORIZATION: bearer $GITHUB_TOKEN_ACME_WIDGETS",
       )
       expect(pushCommand).not.toContain("bearer $GH_TOKEN")
     }))
+
+  it.each([
+    [
+      "[rejected] example (non-fast-forward)",
+      "remote branch has newer commits",
+    ],
+    ["pre-push hook failed", "hook blocked the push"],
+    ["Could not resolve host", "could not reach the remote"],
+  ])("classifies %s without exposing git output", (stderr, reason) =>
+    withTemp(async (root) => {
+      let prompt = ""
+      await run(createPr(baseContext(root)), {
+        keymaxxer: stubKeymaxxer({
+          runWithSecrets: () =>
+            Effect.succeed({
+              exitCode: 1,
+              stdout: "private-value",
+              stderr: `${stderr} private-value`,
+            }),
+        }),
+        github: stubGitHub({
+          findOpenPullRequestNumber: () => Effect.succeed(prompt ? 654 : null),
+        }),
+        opencode: stubOpencode({
+          continueTurn: (input) => {
+            prompt = input.prompt
+            return Effect.succeed({
+              sessionId: input.sessionId,
+              assistantText: "",
+            })
+          },
+        }),
+      })
+      expect(prompt).toContain(reason)
+      expect(prompt).not.toContain("private-value")
+    }),
+  )
 
   it("stops on GitHub push rejection without forwarding token-bearing output", () =>
     withTemp(async (root) => {

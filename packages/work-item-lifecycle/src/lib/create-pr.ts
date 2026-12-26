@@ -479,6 +479,21 @@ const attemptAzureDevOpsHttpsPush = (
     return { ok: true as const }
   })
 
+// Return fixed descriptions only: Git or a hook can echo credential values.
+const pushFailureReason = (stderr: string) => {
+  if (/non-fast-forward|\[rejected\].*fetch first/i.test(stderr))
+    return "The remote branch has newer commits."
+  if (/hook declined|pre-push hook|hook failed/i.test(stderr))
+    return "A Git hook blocked the push."
+  if (
+    /could not resolve host|failed to connect|connection timed out|connection reset/i.test(
+      stderr,
+    )
+  )
+    return "Git could not reach the remote."
+  return "Git did not report a recognized cause."
+}
+
 /**
  * Push the Work Item branch via the harness credential path when a vault
  * secret is available (Keymaxxer runWithSecrets + HTTPS Authorization header).
@@ -535,6 +550,9 @@ const attemptNativePush = (
     }
 
     const keymaxxer = yield* KeymaxxerService
+    // Push to the authenticated HTTPS endpoint without replacing branch
+    // tracking with a literal URL or inheriting an SSH push URL from origin.
+    const pushUrl = `https://${repository.forgeHost}/${repository.projectPath}.git`
     // Keymaxxer injects vault secrets into the child env by secret name.
     // Put the secret-name expansion in the Authorization header directly —
     // bash does not apply prefix assignments (`GH_TOKEN=… git … $GH_TOKEN`)
@@ -556,12 +574,9 @@ const attemptNativePush = (
       "-c",
       "http.extraheader=",
       "-c",
-      `"http.https://github.com/.extraheader=AUTHORIZATION: bearer $${tokenName}"`,
+      `${shellQuote(`http.${pushUrl}.extraheader`)}="AUTHORIZATION: bearer $${tokenName}"`,
       "push",
-      "-u",
-      shellQuote(
-        `https://${repository.forgeHost}/${repository.projectPath}.git`,
-      ),
+      shellQuote(pushUrl),
       shellQuote(branch),
     ].join(" ")
 
@@ -591,7 +606,7 @@ const attemptNativePush = (
         })
       return {
         ok: false as const,
-        diagnostics: `Credentialed git push failed (exit ${result.exitCode}) for ${repository.projectPath}.`,
+        diagnostics: `Credentialed git push failed (exit ${result.exitCode}) for ${repository.projectPath}. ${pushFailureReason(result.stderr)}`,
       }
     }
     return { ok: true as const }

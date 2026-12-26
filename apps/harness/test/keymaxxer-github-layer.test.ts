@@ -361,6 +361,10 @@ describe("Keymaxxer-backed GitHub layer", () => {
           expect(yield* github.getAuthenticatedUserLogin(acmeWidgets)).toBe(
             "first",
           )
+          tokenName = "UNRELATED_TOKEN"
+          yield* Effect.flip(
+            github.getOpenPullRequestNumber(acmeWidgets, "branch"),
+          )
           tokenName = null
           expect(
             Exit.isFailure(
