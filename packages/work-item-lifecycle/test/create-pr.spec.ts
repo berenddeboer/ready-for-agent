@@ -1222,12 +1222,10 @@ describe("createPr", () => {
         "push 'https://github.example.com/acme/widgets.git'",
       )
       expect(pushCommand).not.toContain("push -u")
-      // Secret-name expansion in the header (not $GH_TOKEN): bash does not
-      // apply prefix assignments to later words on the same simple command.
       expect(pushCommand).toContain(
-        "'http.https://github.example.com/acme/widgets.git.extraheader'=\"AUTHORIZATION: bearer $GITHUB_TOKEN_ACME_WIDGETS",
+        "'--config-env=http.https://github.example.com/acme/widgets.git.extraheader=RFA_GIT_AUTHORIZATION'",
       )
-      expect(pushCommand).not.toContain("bearer $GH_TOKEN")
+      expect(pushCommand).not.toMatch(/bearer/i)
     }))
 
   it.each([
