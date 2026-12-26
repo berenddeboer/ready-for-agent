@@ -357,7 +357,10 @@ async function openIngress(
     endpoint.username ||
     endpoint.password ||
     endpoint.port ||
-    endpoint.hostname !== `${id}.lambda-microvm.${region}.on.aws`
+    // AWS names the host with an ID of its own, not the MicroVM's.
+    !new RegExp(`^[a-z0-9-]+\\.lambda-microvm\\.${region}\\.on\\.aws$`).test(
+      endpoint.hostname,
+    )
   )
     throw new Error("AWS did not return a trusted HTTPS MicroVM endpoint.")
   const auth = await call(
