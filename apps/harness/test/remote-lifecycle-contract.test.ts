@@ -305,7 +305,9 @@ const openFixture = async () => {
     Layer.provide(
       Layer.mock(KeymaxxerService, {
         findSecret: () =>
-          Effect.succeed(Schema.decodeUnknownSync(SecretName)("REPO_TOKEN")),
+          Effect.succeed(
+            Schema.decodeUnknownSync(SecretName)("GITHUB_TOKEN_ACME_WIDGETS"),
+          ),
       }),
     ),
     Layer.provide(stubActiveAgentBackendLayer()),

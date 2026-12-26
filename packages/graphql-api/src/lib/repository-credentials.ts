@@ -15,6 +15,9 @@ import {
 import {
   KeymaxxerService,
   type KeymaxxerServiceShape,
+  findGitHubToken,
+  githubCredentialLabel,
+  githubTokenSecretName,
   keymaxxerError,
 } from "@ready-for-agent/keymaxxer-service"
 import {
@@ -50,10 +53,7 @@ export class RepositoryCredentialError extends Data.TaggedError(
 const FORGE_TOKEN_SCOPES_DOC_URL =
   "https://github.com/berenddeboer/ready-for-agent/blob/main/docs/forge-token-scopes.md"
 
-export const githubTokenSecretName = (repository: Repository) =>
-  `GITHUB_TOKEN_${repository.projectPath}`
-    .replace(/[^A-Za-z0-9_]/g, "_")
-    .toUpperCase()
+export { githubTokenSecretName }
 
 /** Suggested Keymaxxer secret name: `GITLAB_TOKEN_<HOST>_<PATH>`. */
 export const gitlabTokenSecretName = (repository: Repository) =>
@@ -177,10 +177,18 @@ export const repositoryCredential = (
   configured: boolean | null = existingToken !== null,
 ) => ({
   repositoryId: repository.id,
-  configured,
+  configured:
+    repository.forge === "github" &&
+    existingToken !== null &&
+    existingToken !== githubTokenSecretName(repository)
+      ? false
+      : configured,
   // Field names are historical (GitHub-first) but hold the active Forge's
   // suggested or configured vault secret name and creation URL.
-  githubTokenSecretName: existingToken ?? tokenSecretName(repository),
+  githubTokenSecretName:
+    repository.forge === "github"
+      ? githubTokenSecretName(repository)
+      : (existingToken ?? tokenSecretName(repository)),
   githubTokenCreationUrl: tokenCreationUrl(repository),
 })
 
@@ -231,7 +239,10 @@ const probeVaultSecret = (
   input: { readonly provider: string; readonly account: string },
   metadataTimeout: Duration.Duration | undefined,
 ): Effect.Effect<VaultProbe> => {
-  const lookup = keymaxxer.findSecret(input)
+  const lookup =
+    input.provider === "github"
+      ? findGitHubToken(keymaxxer, input.account)
+      : keymaxxer.findSecret(input)
   const timedLookup =
     metadataTimeout === undefined
       ? lookup
@@ -274,6 +285,11 @@ const observeCredential = Effect.fn("graphql-api.observeCredential")(function* (
       vaultSecretInput(repository),
       metadataTimeout,
     )
+    if (repository.forge === "github" && probe.kind !== "secret") {
+      yield* Effect.logWarning(
+        `${probe.kind === "miss" ? "Missing Keymaxxer secret" : "Keymaxxer lookup failed for"} ${githubCredentialLabel(repository.projectPath)}.`,
+      )
+    }
     if (probe.kind === "unavailable") return null
     if (probe.kind === "secret") {
       return {

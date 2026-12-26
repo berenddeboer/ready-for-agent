@@ -1180,10 +1180,18 @@ describe("createPr", () => {
 
       const context = baseContext(root, { issueNumber: 77 })
       const result = await run(createPr(context), {
+        db: stubDbServiceLayer({
+          listRepositories: Effect.succeed([
+            makeRepositoryRecord({
+              forgeHost: "github.example.com",
+              localPath: "/repos/acme-widgets",
+            }),
+          ]),
+        }),
         keymaxxer: stubKeymaxxer({
           findSecret: () => Effect.succeed("GITHUB_TOKEN_ACME_WIDGETS"),
           runWithSecrets: (input) => {
-            pushCommand = input.command
+            pushCommand = input.command.replaceAll(`'"'"'`, "'")
             secrets = input.secrets
             return Effect.succeed({ exitCode: 0, stdout: "", stderr: "" })
           },
@@ -1210,122 +1218,102 @@ describe("createPr", () => {
       expect(pushCommand).toContain('GH_TOKEN="$GITHUB_TOKEN_ACME_WIDGETS"')
       expect(pushCommand).toContain("env -u SQLITE_DATABASE_PATH")
       expect(pushCommand).toContain("git")
-      expect(pushCommand).toContain("push")
+      expect(pushCommand).toContain(
+        "push 'https://github.example.com/acme/widgets.git'",
+      )
+      expect(pushCommand).not.toContain("push -u")
       // Secret-name expansion in the header (not $GH_TOKEN): bash does not
       // apply prefix assignments to later words on the same simple command.
       expect(pushCommand).toContain(
-        "http.https://github.com/.extraheader=AUTHORIZATION: bearer $GITHUB_TOKEN_ACME_WIDGETS",
+        "'http.https://github.example.com/acme/widgets.git.extraheader'=\"AUTHORIZATION: bearer $GITHUB_TOKEN_ACME_WIDGETS",
       )
       expect(pushCommand).not.toContain("bearer $GH_TOKEN")
     }))
 
-  it("falls back to the ambient token when Keymaxxer fails to resolve the native push secret", () =>
+  it.each([
+    [
+      "[rejected] example (non-fast-forward)",
+      "remote branch has newer commits",
+    ],
+    ["pre-push hook failed", "hook blocked the push"],
+    ["Could not resolve host", "could not reach the remote"],
+  ])("classifies %s without exposing git output", (stderr, reason) =>
     withTemp(async (root) => {
-      const bare = await mkdtemp(join(tmpdir(), "rfa-create-pr-bare-"))
-      try {
-        const initBare = Bun.spawn(
-          ["git", "init", "--bare", "-b", "main", bare],
-          { stdout: "pipe", stderr: "pipe" },
-        )
-        await initBare.exited
-        await Bun.spawn(["git", "remote", "add", "origin", bare], {
-          cwd: root,
-          stdout: "pipe",
-          stderr: "pipe",
-        }).exited
+      let prompt = ""
+      await run(createPr(baseContext(root)), {
+        keymaxxer: stubKeymaxxer({
+          runWithSecrets: () =>
+            Effect.succeed({
+              exitCode: 1,
+              stdout: "private-value",
+              stderr: `${stderr} private-value`,
+            }),
+        }),
+        github: stubGitHub({
+          findOpenPullRequestNumber: () => Effect.succeed(prompt ? 654 : null),
+        }),
+        opencode: stubOpencode({
+          continueTurn: (input) => {
+            prompt = input.prompt
+            return Effect.succeed({
+              sessionId: input.sessionId,
+              assistantText: "",
+            })
+          },
+        }),
+      })
+      expect(prompt).toContain(reason)
+      expect(prompt).not.toContain("private-value")
+    }),
+  )
 
-        const context = baseContext(root, { issueNumber: 512 })
-        const branch = workItemBranchName({
-          forge: "github",
-          forgeHost: "github.com",
-          projectPath: "acme/widgets",
-          issueNumber: 512,
-          workItemId: context.workItemId,
-        })
-        for (const args of [
-          ["config", "user.email", "test@example.com"],
-          ["config", "user.name", "Test"],
-          ["add", "README.md"],
-          ["commit", "--no-verify", "-m", "init"],
-          ["checkout", "-b", branch],
-        ] as const) {
-          await Bun.spawn(["git", "-c", "commit.gpgsign=false", ...args], {
-            cwd: root,
-            stdout: "pipe",
-            stderr: "pipe",
-          }).exited
-        }
+  it("stops on GitHub push rejection without forwarding token-bearing output", () =>
+    withTemp(async (root) => {
+      const error = await run(createPr(baseContext(root)).pipe(Effect.flip), {
+        keymaxxer: stubKeymaxxer({
+          runWithSecrets: () =>
+            Effect.succeed({
+              exitCode: 128,
+              stdout: "private",
+              stderr: "fatal: Authentication failed for private",
+            }),
+        }),
+        github: stubGitHub({
+          findOpenPullRequestNumber: () => Effect.succeed(null),
+        }),
+        opencode: stubOpencode({
+          continueTurn: () => Effect.die("no agent retry"),
+        }),
+      })
+      expect(error).toMatchObject({
+        _tag: "CreatePrCredentialError",
+        message:
+          "GitHub rejected the push using GITHUB_TOKEN_ACME_WIDGETS for acme/widgets.",
+      })
+    }))
 
-        let continueCalls = 0
-        let runWithSecretsCalls = 0
-        const logs: unknown[] = []
-        const logger = Logger.make(({ message }) => {
-          logs.push(message)
-        })
-
-        const result = await Effect.runPromise(
-          createPr(context).pipe(
-            Effect.provide(
-              Layer.mergeAll(
-                stubDb,
-                stubGitHub({
-                  findOpenPullRequestNumber: () => Effect.succeed(null),
-                  createDraftPullRequest: () => Effect.succeed(512),
-                }),
-                stubGitLab(),
-                stubAzureDevOps(),
-                stubKeymaxxer({
-                  // Native push secret lookup fails outright (vault down),
-                  // yet the ambient path (plain push to the configured
-                  // remote) still works — the fallback must use it instead
-                  // of raising a fatal credential error.
-                  findSecret: () =>
-                    Effect.fail(
-                      new KeymaxxerError({
-                        operation: "findSecret",
-                        message: "vault sidecar unreachable",
-                      }),
-                    ),
-                  runWithSecrets: () => {
-                    runWithSecretsCalls += 1
-                    return Effect.succeed({
-                      exitCode: 0,
-                      stdout: "",
-                      stderr: "",
-                    })
-                  },
-                }),
-                stubOpencode({
-                  continueTurn: () => {
-                    continueCalls += 1
-                    return Effect.succeed({
-                      sessionId: "ses",
-                      assistantText: "",
-                    })
-                  },
-                }),
-                stubActiveAgentBackendLayer(),
-                Logger.layer([logger]),
-              ),
+  it("stops before native push or agent fallback when GitHub lookup fails", () =>
+    withTemp(async (root) => {
+      const error = await run(createPr(baseContext(root)).pipe(Effect.flip), {
+        keymaxxer: stubKeymaxxer({
+          findSecret: () =>
+            Effect.fail(
+              new KeymaxxerError({
+                operation: "findSecret",
+                message: "sensitive details",
+              }),
             ),
-            Effect.provide(PlatformLayer),
-          ),
-        )
-
-        expect(result.pullRequestNumber).toBe(512)
-        expect(result.completion).toBe("native")
-        expect(continueCalls).toBe(0)
-        expect(runWithSecretsCalls).toBe(0)
-        expect(logs).toContainEqual([
-          "Keymaxxer lookup failed for native push; falling back to ambient credential",
-          expect.objectContaining({
-            step: "create_pr",
-            forge: "github",
-          }),
-        ])
-      } finally {
-        await rm(bare, { recursive: true, force: true })
-      }
+          runWithSecrets: () => Effect.die("must not push"),
+        }),
+        github: stubGitHub({
+          findOpenPullRequestNumber: () => Effect.succeed(null),
+        }),
+      })
+      expect(error).toMatchObject({
+        _tag: "CreatePrCredentialError",
+        message:
+          "Could not look up GitHub credentials in Keymaxxer: GITHUB_TOKEN_ACME_WIDGETS for acme/widgets.",
+      })
     }))
 
   it("accepts create number when post-create soft lookup fails", () =>
@@ -1640,7 +1628,7 @@ describe("createPr", () => {
       })
       expect(error).toBeInstanceOf(CreatePrCredentialError)
       expect((error as CreatePrCredentialError).message).toContain(
-        "No GitHub credential is configured for acme/widgets",
+        "Missing Keymaxxer secret GITHUB_TOKEN_ACME_WIDGETS for acme/widgets",
       )
     }))
 

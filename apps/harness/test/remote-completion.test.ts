@@ -317,7 +317,9 @@ const makeLayer = (world: World, baseUrl: string) => {
       // A push must never take the token from the Harness host.
       Layer.mock(KeymaxxerService, {
         findSecret: () =>
-          Effect.succeed(Schema.decodeUnknownSync(SecretName)("REPO_TOKEN")),
+          Effect.succeed(
+            Schema.decodeUnknownSync(SecretName)("GITHUB_TOKEN_ACME_WIDGETS"),
+          ),
       }),
     ),
     Layer.provide(Layer.mock(AgentBackend, {})),
@@ -672,7 +674,7 @@ test("repairs commit and push hooks in the MicroVM and opens one pull request", 
         expect(push?.prompt).toContain("pre-push-refused")
         for (const { prompt, cwd } of world.prompts) {
           expect(cwd).toBe(`${machine}:~/repo`)
-          expect(prompt).not.toContain("REPO_TOKEN")
+          expect(prompt).not.toContain("GITHUB_TOKEN_ACME_WIDGETS")
         }
       }),
     )
@@ -865,7 +867,7 @@ test("repairs a failed check in the MicroVM and completes the same pull request"
         expect(recovery?.prompt).toContain("lint-refused")
         for (const turn of [repair, recovery]) {
           expect(turn?.cwd).toBe(`${machine}:~/repo`)
-          expect(turn?.prompt).not.toContain("REPO_TOKEN")
+          expect(turn?.prompt).not.toContain("GITHUB_TOKEN_ACME_WIDGETS")
         }
       }),
     )

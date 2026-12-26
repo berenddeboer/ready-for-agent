@@ -2198,8 +2198,8 @@ describe("GraphQL API", () => {
     expect(body.data.repositories).toHaveLength(4)
     expect(body.data.repositoryCredentials).toEqual([
       {
-        configured: true,
-        githubTokenSecretName: "MY_GITHUB_TOKEN",
+        configured: false,
+        githubTokenSecretName: "GITHUB_TOKEN_ACME_WIDGETS",
         githubTokenCreationUrl: expect.stringContaining(
           "github.com/settings/personal-access-tokens/new",
         ),
@@ -2258,7 +2258,7 @@ describe("GraphQL API", () => {
             Effect.map(() => {
               addCalls += 1
               addedInput = input
-              tokenName = "RENAMED_GITHUB_TOKEN"
+              tokenName = "GITHUB_TOKEN_ACME_WIDGETS"
               return true
             }),
           ),
@@ -2299,7 +2299,7 @@ describe("GraphQL API", () => {
         addRepositoryGitHubToken: {
           repositoryId: repository.id,
           configured: true,
-          githubTokenSecretName: "RENAMED_GITHUB_TOKEN",
+          githubTokenSecretName: "GITHUB_TOKEN_ACME_WIDGETS",
         },
       },
     }
@@ -4965,7 +4965,7 @@ describe("GraphQL API", () => {
     {
       enabled: true,
       source: "keymaxxer",
-      fix: "rotate the GitHub secret in Keymaxxer.",
+      fix: "check GITHUB_TOKEN_ACME_WIDGETS for acme/widgets in Keymaxxer.",
     },
   ])(
     "githubConnection reports saved $source status without an outside call",

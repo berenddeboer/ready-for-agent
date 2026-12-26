@@ -1,5 +1,6 @@
 import { GraphQLError } from "graphql"
 import { isGitHubAuthenticationError } from "@ready-for-agent/github-service"
+import { githubCredentialLabel } from "@ready-for-agent/keymaxxer-service"
 import { formatIssueDisplayId } from "@ready-for-agent/lifecycle-model"
 
 type TaggedError = {
@@ -24,6 +25,7 @@ type TaggedError = {
   readonly activeBackendId?: string
   readonly unfinishedWorkItemCount?: number
   readonly scope?: string
+  readonly credentialProjectPath?: string
   readonly authenticationSource?: string
   readonly retryAt?: number
   readonly sessionId?: string
@@ -33,9 +35,12 @@ type TaggedError = {
 
 export const githubAuthenticationRemediation = (
   source: "ambient" | "keymaxxer",
+  paths: readonly string[] = [],
 ): string =>
   source === "keymaxxer"
-    ? "GitHub authentication failed — rotate the GitHub secret in Keymaxxer."
+    ? paths.length > 0
+      ? `GitHub authentication failed — check ${paths.map(githubCredentialLabel).join(", ")} in Keymaxxer.`
+      : "GitHub authentication failed — rotate the GitHub secret in Keymaxxer."
     : "GitHub authentication failed — run gh auth login."
 
 const isTaggedError = (error: unknown): error is TaggedError =>
@@ -363,6 +368,7 @@ export const toGraphQLError = (error: unknown): GraphQLError => {
             error.authenticationSource === "keymaxxer"
               ? "keymaxxer"
               : "ambient",
+            error.credentialProjectPath ? [error.credentialProjectPath] : [],
           ),
           "GITHUB_AUTH_FAILED",
         )

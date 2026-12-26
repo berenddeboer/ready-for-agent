@@ -2,6 +2,7 @@ import { Cause, Effect, Option } from "effect"
 import {
   KeymaxxerService,
   type KeymaxxerToolClient,
+  findGitHubToken,
   isKeymaxxerAvailable,
   keymaxxerEnvironment,
   keymaxxerMcpCommand,
@@ -80,6 +81,50 @@ describe("MCP Keymaxxer layer", () => {
     )
 
     expect(name).toBe("GITHUB_TOKEN_PROCESSFOCUS_MONOREPO")
+  })
+
+  test("GitHub requires exact name and ownership, independently for each repository", async () => {
+    const expected = "GITHUB_TOKEN_PROCESSFOCUS_MONOREPO"
+    const unrelated = "PF_MONOREPO_READ_TOKEN"
+    const account = "processfocus/monorepo"
+    let names: string[] = []
+    const client: KeymaxxerToolClient = {
+      callTool: async () =>
+        textResult(
+          JSON.stringify([
+            ...names.map((name) => ({ name, provider: "github", account })),
+            {
+              name: "GITHUB_TOKEN_FOO_BAR_BAZ",
+              provider: "github",
+              account: "foo-bar/baz",
+            },
+          ]),
+        ),
+      close: async () => {},
+    }
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const vault = yield* KeymaxxerService
+        for (const entries of [
+          [],
+          [unrelated],
+          [expected.toLowerCase()],
+          [unrelated, expected],
+          [expected],
+        ]) {
+          names = entries
+          expect(yield* findGitHubToken(vault, account)).toBe(
+            entries.includes(expected) ? expected : null,
+          )
+          expect(yield* findGitHubToken(vault, "foo-bar/baz")).toBe(
+            "GITHUB_TOKEN_FOO_BAR_BAZ",
+          )
+          expect(yield* findGitHubToken(vault, "foo/bar-baz")).toBeNull()
+        }
+      }).pipe(
+        Effect.provide(mcpKeymaxxerLayer({ createClient: async () => client })),
+      ),
+    )
   })
 
   test("finds multiple secrets with one vault listing", async () => {

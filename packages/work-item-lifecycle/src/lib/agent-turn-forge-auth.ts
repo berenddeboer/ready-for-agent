@@ -17,7 +17,11 @@ import {
   type GitLabRepository,
   gitlabVaultAccount,
 } from "@ready-for-agent/gitlab-service"
-import { KeymaxxerService } from "@ready-for-agent/keymaxxer-service"
+import {
+  KeymaxxerService,
+  findGitHubToken,
+  githubCredentialLabel,
+} from "@ready-for-agent/keymaxxer-service"
 import type { Forge } from "@ready-for-agent/lifecycle-model"
 import {
   CurrentCapturedAgentBackendId,
@@ -157,10 +161,13 @@ const resolveAgentTurnKeymaxxerAuth = (input: {
     if (!effective) {
       return { _tag: "ambient" } satisfies AgentTurnForgeAuth
     }
-    const lookup = keymaxxer.findSecret({
-      provider: input.provider,
-      account: input.account,
-    })
+    const lookup =
+      input.provider === "github"
+        ? findGitHubToken(keymaxxer, input.account)
+        : keymaxxer.findSecret({
+            provider: input.provider,
+            account: input.account,
+          })
     const tokenName =
       input.vaultMetadataBudget === undefined
         ? yield* lookup
@@ -176,7 +183,10 @@ const resolveAgentTurnKeymaxxerAuth = (input: {
         return { _tag: "ambient" } satisfies AgentTurnForgeAuth
       }
       return yield* new AgentTurnForgeCredentialMissingError({
-        message: `No ${input.credentialDescription} is configured for ${input.account}`,
+        message:
+          input.provider === "github"
+            ? `Missing Keymaxxer secret ${githubCredentialLabel(input.account)}.`
+            : `No ${input.credentialDescription} is configured for ${input.account}`,
       })
     }
     return {

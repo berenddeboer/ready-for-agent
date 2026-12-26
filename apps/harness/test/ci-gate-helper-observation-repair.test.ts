@@ -173,7 +173,7 @@ const githubFromHelper = (readStdout: () => string) =>
     Layer.provide(
       Layer.succeed(KeymaxxerService, {
         initialize: Effect.void,
-        findSecret: () => Effect.succeed("GITHUB_TOKEN_PROCESSFOCUS"),
+        findSecret: ({ name }) => Effect.succeed(name ?? null),
         findSecrets: () => Effect.die("not used"),
         hasSecret: () => Effect.die("not used"),
         addSecret: () => Effect.die("not used"),
