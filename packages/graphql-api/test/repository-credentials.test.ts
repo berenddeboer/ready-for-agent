@@ -211,7 +211,11 @@ describe("activatePollingIfCredentialed (GitHub)", () => {
         activatePollingIfCredentialed(githubRepo).pipe(Random.withSeed(1)),
       )
       expect(findSecretCalls).toEqual([
-        { provider: "github", account: "acme/widgets" },
+        {
+          provider: "github",
+          account: "acme/widgets",
+          name: "GITHUB_TOKEN_ACME_WIDGETS",
+        },
       ])
       expect(activated).toEqual([githubRepo.id])
     } finally {
@@ -768,16 +772,18 @@ describe("saved credential details", () => {
         expect(await it.details()).toEqual([null, null])
         expect(it.changes()).toBe(0)
 
-        it.answerWith(answer.found("MY_TOKEN"))
+        const token =
+          forge === "github" ? "GITHUB_TOKEN_ACME_WIDGETS" : "MY_TOKEN"
+        it.answerWith(answer.found(token))
         expect(await it.check()).toBe(true)
         expect(await it.check()).toBe(true)
         await Bun.sleep(5)
-        expect(await it.details()).toEqual([true, "MY_TOKEN"])
+        expect(await it.details()).toEqual([true, token])
         expect(it.changes()).toBe(1)
 
         it.answerWith(answer.locked)
         expect(await it.check()).toBe(true)
-        expect(await it.details()).toEqual([true, "MY_TOKEN"])
+        expect(await it.details()).toEqual([true, token])
 
         it.answerWith(answer.missing)
         expect(await it.check()).toBe(false)
@@ -816,13 +822,13 @@ describe("saved credential details", () => {
     try {
       const beforeSetup = await it.start()
       const credential = await it.runtime.runPromise(
-        completeTokenSetup(beforeSetup, "NEW_TOKEN"),
+        completeTokenSetup(beforeSetup, "GITHUB_TOKEN_ACME_WIDGETS"),
       )
       expect(credential.configured).toBe(true)
-      expect(await it.details()).toEqual([true, "NEW_TOKEN"])
+      expect(await it.details()).toEqual([true, "GITHUB_TOKEN_ACME_WIDGETS"])
       it.answerWith(answer.missing)
       await it.check(beforeSetup)
-      expect(await it.details()).toEqual([true, "NEW_TOKEN"])
+      expect(await it.details()).toEqual([true, "GITHUB_TOKEN_ACME_WIDGETS"])
     } finally {
       await it.runtime.dispose()
     }

@@ -93,10 +93,10 @@ describe("Keymaxxer-backed GitHub layer", () => {
         const lookups: string[] = []
         const keymaxxerLayer = Layer.succeed(KeymaxxerService, {
           initialize: Effect.void,
-          findSecret: ({ account }) =>
+          findSecret: ({ account, name }) =>
             Effect.sync(() => {
               lookups.push(account)
-              return account
+              return name ?? null
             }),
           findSecrets: () => Effect.die("not used"),
           hasSecret: () => Effect.die("not used"),
@@ -136,8 +136,8 @@ describe("Keymaxxer-backed GitHub layer", () => {
           yield* TestClock.adjust("10 minutes")
           expect(lookups).toEqual([healthy.projectPath])
 
-          expired.add(acmeWidgets.projectPath)
-          expired.add(acmeGadgets.projectPath)
+          expired.add("GITHUB_TOKEN_ACME_WIDGETS")
+          expired.add("GITHUB_TOKEN_ACME_GADGETS")
           const failure = yield* Effect.flip(
             github.listReadyIssues(acmeWidgets),
           )
@@ -155,7 +155,7 @@ describe("Keymaxxer-backed GitHub layer", () => {
           ])
           expect(recovered).toBe(0)
 
-          expired.delete(acmeGadgets.projectPath)
+          expired.delete("GITHUB_TOKEN_ACME_GADGETS")
           login = "rotated"
           yield* TestClock.adjust("2 minutes")
           expect(lookups.at(-1)).toBe(acmeGadgets.projectPath)
@@ -163,7 +163,7 @@ describe("Keymaxxer-backed GitHub layer", () => {
           expect(yield* github.getAuthenticatedUserLogin(healthy)).toBe(
             "rotated",
           )
-          expired.delete(acmeWidgets.projectPath)
+          expired.delete("GITHUB_TOKEN_ACME_WIDGETS")
           yield* TestClock.adjust("2 minutes")
           expect(lookups.at(-1)).toBe(acmeWidgets.projectPath)
           expect(recovered).toBe(2)
@@ -190,7 +190,7 @@ describe("Keymaxxer-backed GitHub layer", () => {
           findSecret: () =>
             lookupFails
               ? Effect.fail(unavailable)
-              : Effect.succeed("TOKEN_WIDGETS"),
+              : Effect.succeed("GITHUB_TOKEN_ACME_WIDGETS"),
           findSecrets: () => Effect.die("not used"),
           hasSecret: () => Effect.die("not used"),
           addSecret: () => Effect.die("not used"),
@@ -236,7 +236,7 @@ describe("Keymaxxer-backed GitHub layer", () => {
         )
         const credentials = Layer.succeed(KeymaxxerService, {
           initialize: Effect.void,
-          findSecret: () => Effect.succeed("TOKEN_WIDGETS"),
+          findSecret: () => Effect.succeed("GITHUB_TOKEN_ACME_WIDGETS"),
           findSecrets: () => Effect.die("not used"),
           hasSecret: () => Effect.die("not used"),
           addSecret: () => Effect.die("not used"),
@@ -283,7 +283,7 @@ describe("Keymaxxer-backed GitHub layer", () => {
           findSecret: () =>
             Effect.sync(() => {
               credentialLookups += 1
-              return "TOKEN_WIDGETS"
+              return "GITHUB_TOKEN_ACME_WIDGETS"
             }),
           findSecrets: () => Effect.die("not used"),
           hasSecret: () => Effect.die("not used"),
@@ -328,10 +328,10 @@ describe("Keymaxxer-backed GitHub layer", () => {
   )
 
   it.effect(
-    "refreshes the cached login when the observed Keymaxxer credential changes or disappears",
+    "refreshes the cached login when the observed Keymaxxer credential disappears",
     () =>
       Effect.gen(function* () {
-        let tokenName: string | null = "TOKEN_FIRST"
+        let tokenName: string | null = "GITHUB_TOKEN_ACME_WIDGETS"
         const runs: RunWithSecretsInput[] = []
         const keymaxxerLayer = Layer.succeed(KeymaxxerService, {
           initialize: Effect.void,
@@ -344,7 +344,7 @@ describe("Keymaxxer-backed GitHub layer", () => {
             return Effect.succeed({
               exitCode: 0,
               stdout: input.command.includes("get-authenticated-user-login")
-                ? input.secrets[0] === "TOKEN_FIRST"
+                ? runs.length === 1
                   ? "first"
                   : "second"
                 : "1",
@@ -361,25 +361,9 @@ describe("Keymaxxer-backed GitHub layer", () => {
           expect(yield* github.getAuthenticatedUserLogin(acmeWidgets)).toBe(
             "first",
           )
-          tokenName = "TOKEN_SECOND"
-          // A local identity hit does not acquire a Keymaxxer credential.
-          expect(yield* github.getAuthenticatedUserLogin(acmeWidgets)).toBe(
-            "first",
-          )
-          // The next authenticated operation observes the changed credential
-          // path and invalidates the cached identity.
-          expect(
-            yield* github.getOpenPullRequestNumber(acmeWidgets, "branch"),
-          ).toBe(1)
-          expect(yield* github.getAuthenticatedUserLogin(acmeWidgets)).toBe(
-            "second",
-          )
-          tokenName = "TOKEN_FIRST"
-          expect(
-            yield* github.getOpenPullRequestNumber(acmeWidgets, "branch"),
-          ).toBe(1)
-          expect(yield* github.getAuthenticatedUserLogin(acmeWidgets)).toBe(
-            "first",
+          tokenName = "UNRELATED_TOKEN"
+          yield* Effect.flip(
+            github.getOpenPullRequestNumber(acmeWidgets, "branch"),
           )
           tokenName = null
           expect(
@@ -389,19 +373,15 @@ describe("Keymaxxer-backed GitHub layer", () => {
               ),
             ),
           ).toBe(true)
-          tokenName = "TOKEN_SECOND"
+          tokenName = "GITHUB_TOKEN_ACME_WIDGETS"
           expect(yield* github.getAuthenticatedUserLogin(acmeWidgets)).toBe(
             "second",
           )
         }).pipe(Effect.provide(layer))
 
         expect(runs.map(({ secrets }) => secrets)).toEqual([
-          ["TOKEN_FIRST"],
-          ["TOKEN_SECOND"],
-          ["TOKEN_SECOND"],
-          ["TOKEN_FIRST"],
-          ["TOKEN_FIRST"],
-          ["TOKEN_SECOND"],
+          ["GITHUB_TOKEN_ACME_WIDGETS"],
+          ["GITHUB_TOKEN_ACME_WIDGETS"],
         ])
       }),
   )
@@ -411,8 +391,8 @@ describe("Keymaxxer-backed GitHub layer", () => {
     () =>
       Effect.gen(function* () {
         const tokens = new Map([
-          ["acme/widgets", "TOKEN_WIDGETS"],
-          ["acme/gadgets", "TOKEN_GADGETS"],
+          ["acme/widgets", "GITHUB_TOKEN_ACME_WIDGETS"],
+          ["acme/gadgets", "GITHUB_TOKEN_ACME_GADGETS"],
         ])
         const keymaxxerLayer = Layer.succeed(KeymaxxerService, {
           initialize: Effect.void,
@@ -425,7 +405,9 @@ describe("Keymaxxer-backed GitHub layer", () => {
             Effect.succeed({
               exitCode: 0,
               stdout:
-                input.secrets[0] === "TOKEN_WIDGETS" ? "widgets" : "gadgets",
+                input.secrets[0] === "GITHUB_TOKEN_ACME_WIDGETS"
+                  ? "widgets"
+                  : "gadgets",
               stderr: successfulHelperControl,
             }),
         })
@@ -532,100 +514,36 @@ describe("Keymaxxer-backed GitHub layer", () => {
       }),
   )
 
-  it.effect("selects colliding token names by Repository account", () =>
-    Effect.gen(function* () {
-      const runs: RunWithSecretsInput[] = []
-      const tokens = new Map([
-        ["foo-bar/baz", "TOKEN_FOR_FIRST_REPOSITORY"],
-        ["foo/bar-baz", "TOKEN_FOR_SECOND_REPOSITORY"],
-      ])
-      const keymaxxerLayer = Layer.succeed(KeymaxxerService, {
-        initialize: Effect.void,
-        findSecret: ({ account }) =>
-          Effect.succeed(tokens.get(account) ?? null),
-        findSecrets: () => Effect.die("not used"),
-        hasSecret: () => Effect.die("not used"),
-        addSecret: () => Effect.die("not used"),
-        runWithSecrets: (input) => {
-          runs.push(input)
-          return Effect.succeed({
-            exitCode: 0,
-            stdout: "[]",
-            stderr: successfulHelperControl,
-          })
-        },
-      })
-      const layer = keymaxxerGitHubLayer({ workspaceRoot: "/workspace" }).pipe(
-        Layer.provide(keymaxxerLayer),
-      )
-
-      yield* Effect.gen(function* () {
-        const github = yield* GitHubService
-        yield* github.listReadyIssues({
-          forge: "github",
-          forgeHost: "github.com",
-          projectPath: "foo-bar/baz",
-        })
-        yield* github.listReadyIssues({
-          forge: "github",
-          forgeHost: "github.com",
-          projectPath: "foo/bar-baz",
-        })
-      }).pipe(Effect.provide(layer))
-
-      expect(runs.map(({ secrets }) => secrets)).toEqual([
-        ["TOKEN_FOR_FIRST_REPOSITORY"],
-        ["TOKEN_FOR_SECOND_REPOSITORY"],
-      ])
-    }),
-  )
-
   it.effect(
-    "uses the credential path that selected the identity cache entry",
+    "refuses an unrelated secret even when the lookup returns only that match",
     () =>
       Effect.gen(function* () {
-        const observedTokenNames = ["TOKEN_FIRST", "TOKEN_SECOND"]
-        const runs: RunWithSecretsInput[] = []
-        const keymaxxerLayer = Layer.succeed(KeymaxxerService, {
-          initialize: Effect.void,
-          findSecret: () =>
-            Effect.sync(() => observedTokenNames.shift() ?? "TOKEN_SECOND"),
-          findSecrets: () => Effect.die("not used"),
-          hasSecret: () => Effect.die("not used"),
-          addSecret: () => Effect.die("not used"),
-          runWithSecrets: (input) => {
-            runs.push(input)
-            return Effect.succeed({
-              exitCode: 0,
-              stdout: input.command.includes("list-ready-issues")
-                ? "[]"
-                : input.secrets[0] === "TOKEN_FIRST"
-                  ? "first"
-                  : "second",
-              stderr: successfulHelperControl,
-            })
-          },
-        })
         const layer = keymaxxerGitHubLayer({
           workspaceRoot: "/workspace",
-        }).pipe(Layer.provide(keymaxxerLayer))
-
-        yield* Effect.gen(function* () {
+        }).pipe(
+          Layer.provide(
+            Layer.succeed(KeymaxxerService, {
+              initialize: Effect.void,
+              findSecret: () => Effect.succeed("PF_MONOREPO_READ_TOKEN"),
+              findSecrets: () => Effect.die("not used"),
+              hasSecret: () => Effect.die("not used"),
+              addSecret: () => Effect.die("not used"),
+              runWithSecrets: () => Effect.die("must not launch a command"),
+            }),
+          ),
+        )
+        const error = yield* Effect.gen(function* () {
           const github = yield* GitHubService
-          expect(yield* github.getAuthenticatedUserLogin(acmeWidgets)).toBe(
-            "first",
-          )
-          yield* github.listReadyIssues(acmeWidgets)
-          expect(yield* github.getAuthenticatedUserLogin(acmeWidgets)).toBe(
-            "second",
+          return yield* Effect.flip(
+            github.listReadyIssues({
+              ...acmeWidgets,
+              projectPath: "processfocus/monorepo",
+            }),
           )
         }).pipe(Effect.provide(layer))
-
-        expect(runs.map(({ secrets }) => secrets)).toEqual([
-          ["TOKEN_FIRST"],
-          ["TOKEN_SECOND"],
-          ["TOKEN_SECOND"],
-        ])
+        expect(error.message).toBe(
+          "Missing Keymaxxer secret GITHUB_TOKEN_PROCESSFOCUS_MONOREPO for processfocus/monorepo.",
+        )
       }),
   )
 
@@ -636,7 +554,7 @@ describe("Keymaxxer-backed GitHub layer", () => {
         let identityLookups = 0
         const keymaxxerLayer = Layer.succeed(KeymaxxerService, {
           initialize: Effect.void,
-          findSecret: () => Effect.succeed("TOKEN_WIDGETS"),
+          findSecret: () => Effect.succeed("GITHUB_TOKEN_ACME_WIDGETS"),
           findSecrets: () => Effect.die("not used"),
           hasSecret: () => Effect.die("not used"),
           addSecret: () => Effect.die("not used"),
@@ -686,7 +604,7 @@ describe("Keymaxxer-backed GitHub layer", () => {
         let login = "old"
         const keymaxxerLayer = Layer.succeed(KeymaxxerService, {
           initialize: Effect.void,
-          findSecret: () => Effect.succeed("TOKEN_WIDGETS"),
+          findSecret: () => Effect.succeed("GITHUB_TOKEN_ACME_WIDGETS"),
           findSecrets: () => Effect.die("not used"),
           hasSecret: () => Effect.die("not used"),
           addSecret: () => Effect.die("not used"),
@@ -731,7 +649,7 @@ describe("Keymaxxer-backed GitHub layer", () => {
       Effect.gen(function* () {
         const keymaxxerLayer = Layer.succeed(KeymaxxerService, {
           initialize: Effect.void,
-          findSecret: () => Effect.succeed("TOKEN_WIDGETS"),
+          findSecret: () => Effect.succeed("GITHUB_TOKEN_ACME_WIDGETS"),
           findSecrets: () => Effect.die("not used"),
           hasSecret: () => Effect.die("not used"),
           addSecret: () => Effect.die("not used"),
@@ -774,7 +692,7 @@ describe("Keymaxxer-backed GitHub layer", () => {
       Effect.gen(function* () {
         const keymaxxerLayer = Layer.succeed(KeymaxxerService, {
           initialize: Effect.void,
-          findSecret: () => Effect.succeed("TOKEN_WIDGETS"),
+          findSecret: () => Effect.succeed("GITHUB_TOKEN_ACME_WIDGETS"),
           findSecrets: () => Effect.die("not used"),
           hasSecret: () => Effect.die("not used"),
           addSecret: () => Effect.die("not used"),
@@ -802,7 +720,9 @@ describe("Keymaxxer-backed GitHub layer", () => {
           return
         }
         expect(error.statusCode).toBe(401)
-        expect(error.message).not.toContain("Bad credentials")
+        expect(error.message).toBe(
+          "GitHub rejected Keymaxxer secret GITHUB_TOKEN_ACME_WIDGETS for acme/widgets.",
+        )
       }),
   )
 
@@ -1396,7 +1316,8 @@ describe("Keymaxxer-backed GitHub layer", () => {
         const ansiDump = `{\n  ${esc}[0m_tag${esc}[2m:${esc}[0m ${esc}[32m"GitHubRequestError"${esc}[0m,\n  ${esc}[0mmessage${esc}[2m:${esc}[0m ${esc}[32m"HTTP 401: Bad credentials ${secret}"${esc}[0m,\n}`
         const keymaxxerLayer = Layer.succeed(KeymaxxerService, {
           initialize: Effect.void,
-          findSecret: () => Effect.succeed("GITHUB_TOKEN_ACME_WIDGETS"),
+          findSecret: () =>
+            Effect.succeed("GITHUB_TOKEN_PROCESSFOCUS_MONOREPO"),
           findSecrets: () => Effect.die("not used"),
           hasSecret: () => Effect.die("not used"),
           addSecret: () => Effect.die("not used"),
@@ -1715,8 +1636,8 @@ describe("Keymaxxer-backed GitHub layer", () => {
       Effect.gen(function* () {
         const runs: RunWithSecretsInput[] = []
         const tokens = new Map([
-          ["acme/widgets", "TOKEN_WIDGETS"],
-          ["acme/gadgets", "TOKEN_GADGETS"],
+          ["acme/widgets", "GITHUB_TOKEN_ACME_WIDGETS"],
+          ["acme/gadgets", "GITHUB_TOKEN_ACME_GADGETS"],
         ])
         const keymaxxerLayer = Layer.succeed(KeymaxxerService, {
           initialize: Effect.void,
@@ -1727,7 +1648,8 @@ describe("Keymaxxer-backed GitHub layer", () => {
           addSecret: () => Effect.die("not used"),
           runWithSecrets: (input) => {
             runs.push(input)
-            const stdout = input.secrets[0] === "TOKEN_WIDGETS" ? "2" : "9"
+            const stdout =
+              input.secrets[0] === "GITHUB_TOKEN_ACME_WIDGETS" ? "2" : "9"
             return Effect.succeed({
               exitCode: 0,
               stdout,
@@ -1753,8 +1675,8 @@ describe("Keymaxxer-backed GitHub layer", () => {
         expect(counts).toEqual([2, 9])
         expect(runs).toHaveLength(2)
         expect(runs.map(({ secrets }) => secrets).sort()).toEqual([
-          ["TOKEN_GADGETS"],
-          ["TOKEN_WIDGETS"],
+          ["GITHUB_TOKEN_ACME_GADGETS"],
+          ["GITHUB_TOKEN_ACME_WIDGETS"],
         ])
       }),
   )
@@ -1797,7 +1719,7 @@ describe("Keymaxxer-backed GitHub layer", () => {
                           type: "text",
                           text: JSON.stringify([
                             {
-                              name: "DEMO",
+                              name: "GITHUB_TOKEN_ACME_WIDGETS",
                               provider: "github",
                               account: acmeWidgets.projectPath,
                             },
@@ -1839,7 +1761,7 @@ describe("Keymaxxer-backed GitHub layer", () => {
           const holder = yield* keymaxxer
             .runWithSecrets({
               command: "holder",
-              secrets: ["DEMO"],
+              secrets: ["GITHUB_TOKEN_ACME_WIDGETS"],
               cwd: "/workspace",
               timeoutMs: 60_000,
             })

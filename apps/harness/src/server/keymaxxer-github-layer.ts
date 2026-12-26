@@ -40,7 +40,11 @@ import {
   parseGitHubHelperControl,
   resolveGitHubHelperChildSpawn,
 } from "@ready-for-agent/github-service"
-import { KeymaxxerService } from "@ready-for-agent/keymaxxer-service"
+import {
+  KeymaxxerService,
+  findGitHubToken,
+  githubCredentialLabel,
+} from "@ready-for-agent/keymaxxer-service"
 import {
   type ForgeHelperInvocation,
   SerializedCiGateCatalog,
@@ -111,17 +115,6 @@ const requestError = (
   operation: string,
   _detail?: string,
 ) => makeRequestError(GitHubRequestError)(repository, operation)
-
-const authenticationError = (
-  repository: GitHubRepository,
-  operation: string,
-  detail?: string,
-) =>
-  new GitHubRequestError({
-    message: requestError(repository, operation, detail).message,
-    statusCode: 401,
-    authenticationSource: "keymaxxer",
-  })
 
 const permissionError = (
   repository: GitHubRepository,
@@ -238,13 +231,6 @@ export const keymaxxerGitHubLayer = (options: {
       const recovery = yield* GitHubCredentialRecovery
       const db = yield* DbService
       const layerScope = yield* Effect.scope
-      const ensureToken = Effect.fn("KeymaxxerGitHub.ensureToken")(
-        (repository: GitHubRepository) =>
-          keymaxxer.findSecret({
-            provider: "github",
-            account: repository.projectPath,
-          }),
-      )
       const runGitHubBin = Effect.fn("KeymaxxerGitHub.runHelper")(
         (
           tokenName: string,
@@ -266,11 +252,6 @@ export const keymaxxerGitHubLayer = (options: {
       let invalidateAuthenticatedUser = (
         _repository: GitHubRepository,
       ): Effect.Effect<void> => Effect.void
-      let observeCredential = (
-        _repository: GitHubRepository,
-        _tokenName: string | null,
-      ): Effect.Effect<void> => Effect.void
-
       /**
        * Shared Keymaxxer helper invocation: token lookup, repository arg
        * encoding, exit-code mapping, stdout decode, and KeymaxxerError →
@@ -292,28 +273,27 @@ export const keymaxxerGitHubLayer = (options: {
           .execute({
             origin: input.origin ?? "lifecycle",
             operation: Effect.gen(function* () {
-              const tokenName = yield* ensureToken(input.repository).pipe(
-                Effect.mapError(() =>
-                  input.operation === "rerun-failed-jobs"
-                    ? new GitHubRequestError({
-                        message: `Could not look up GitHub credentials for ${input.repository.projectPath}. Check that Keymaxxer is available.`,
-                        requestNotSent: true,
-                      })
-                    : requestError(input.repository, input.describe),
+              const { projectPath } = input.repository
+              const tokenName = yield* findGitHubToken(
+                keymaxxer,
+                projectPath,
+              ).pipe(
+                Effect.mapError(
+                  (error) =>
+                    new GitHubRequestError({
+                      message: error.message,
+                      requestNotSent: true,
+                      credentialProjectPath: projectPath,
+                    }),
                 ),
               )
-              yield* observeCredential(input.repository, tokenName)
               if (tokenName === null) {
-                if (
-                  input.operation === "read-ci-repair-run" ||
-                  input.operation === "rerun-failed-jobs"
-                ) {
-                  return yield* new GitHubRequestError({
-                    message: `No GitHub credential is configured for ${input.repository.projectPath}. Configure a token with Actions read/write access.`,
-                    retryable: false,
-                  })
-                }
-                return yield* requestError(input.repository, input.describe)
+                return yield* new GitHubRequestError({
+                  message: `Missing Keymaxxer secret ${githubCredentialLabel(projectPath)}.`,
+                  retryable: false,
+                  requestNotSent: true,
+                  credentialProjectPath: projectPath,
+                })
               }
               const invocation = yield* prepareForgeHelper(input)
               if (invocation === null)
@@ -350,10 +330,12 @@ export const keymaxxerGitHubLayer = (options: {
                     Effect.andThen(Cache.invalidateAll(authenticatedUserCache)),
                   ),
                 })
-                return yield* authenticationError(
-                  input.repository,
-                  input.describe,
-                )
+                return yield* new GitHubRequestError({
+                  message: `GitHub rejected Keymaxxer secret ${githubCredentialLabel(projectPath)}.`,
+                  statusCode: 401,
+                  authenticationSource: "keymaxxer",
+                  credentialProjectPath: projectPath,
+                })
               }
               if (
                 result.exitCode !== 0 &&
@@ -423,7 +405,12 @@ export const keymaxxerGitHubLayer = (options: {
               return value
             }).pipe(
               Effect.catchTag("KeymaxxerError", () =>
-                Effect.fail(requestError(input.repository, input.describe)),
+                Effect.fail(
+                  new GitHubRequestError({
+                    message: `Keymaxxer could not run ${input.describe} with ${githubCredentialLabel(input.repository.projectPath)}.`,
+                    credentialProjectPath: input.repository.projectPath,
+                  }),
+                ),
               ),
               recordGitHubAuthentication(db, input.repository.projectPath),
               // Allow the refresh deadline to stop a lookup inside the permit.
@@ -434,8 +421,12 @@ export const keymaxxerGitHubLayer = (options: {
           })
           .pipe(
             Effect.tapError((error) =>
-              error._tag === "GitHubRequestError" && error.statusCode === 401
-                ? invalidateAuthenticatedUser(input.repository)
+              error._tag === "GitHubRequestError" &&
+              error.credentialProjectPath !== undefined
+                ? Effect.andThen(
+                    Effect.logWarning(error.message),
+                    invalidateAuthenticatedUser(input.repository),
+                  )
                 : Effect.void,
             ),
           )
@@ -465,10 +456,6 @@ export const keymaxxerGitHubLayer = (options: {
           readonly origin: GitHubOperationOrigin
         }
       >()
-      const authenticatedUserCredentialNamesByRepository = new Map<
-        string,
-        string
-      >()
       const authenticatedUserCache = yield* Cache.makeWith(
         (key: string) => {
           const lookup = authenticatedUserLookupsByCacheKey.get(key)
@@ -494,25 +481,6 @@ export const keymaxxerGitHubLayer = (options: {
         const key = authenticatedUserCacheKey(repository)
         authenticatedUserLookupsByCacheKey.delete(key)
         return Cache.invalidate(authenticatedUserCache, key)
-      }
-
-      observeCredential = (repository, tokenName) => {
-        const repositoryKey = authenticatedUserCacheKey(repository)
-        const previousTokenName =
-          authenticatedUserCredentialNamesByRepository.get(repositoryKey)
-        if (tokenName === null) {
-          if (previousTokenName === undefined) return Effect.void
-          authenticatedUserCredentialNamesByRepository.delete(repositoryKey)
-          return invalidateAuthenticatedUser(repository)
-        }
-        if (previousTokenName === tokenName) return Effect.void
-        authenticatedUserCredentialNamesByRepository.set(
-          repositoryKey,
-          tokenName,
-        )
-        return previousTokenName === undefined
-          ? Effect.void
-          : invalidateAuthenticatedUser(repository)
       }
 
       const getAuthenticatedUserLogin = Effect.fn(

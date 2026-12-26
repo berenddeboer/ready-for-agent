@@ -26,6 +26,34 @@ export interface KeymaxxerServiceShape {
   ) => Effect.Effect<RunWithSecretsResult, KeymaxxerError>
 }
 
+export const githubTokenSecretName = ({
+  projectPath,
+}: {
+  readonly projectPath: string
+}) => `GITHUB_TOKEN_${projectPath}`.replace(/[^A-Za-z0-9_]/g, "_").toUpperCase()
+
+export const githubCredentialLabel = (projectPath: string) =>
+  `${githubTokenSecretName({ projectPath })} for ${projectPath}`
+
+/** Verify ownership too: different repository paths can normalize to the same name. */
+export const findGitHubToken = (
+  keymaxxer: KeymaxxerServiceShape,
+  projectPath: string,
+) => {
+  const name = githubTokenSecretName({ projectPath })
+  return keymaxxer
+    .findSecret({ provider: "github", account: projectPath, name })
+    .pipe(
+      Effect.map((found) => (found === name ? name : null)),
+      Effect.mapError(() =>
+        keymaxxerError(
+          "findSecret",
+          `Could not look up GitHub credentials in Keymaxxer: ${githubCredentialLabel(projectPath)}.`,
+        ),
+      ),
+    )
+}
+
 export class KeymaxxerService extends Context.Service<
   KeymaxxerService,
   KeymaxxerServiceShape

@@ -569,9 +569,12 @@ const classifyHandlerFailure = (
         reasonMessage: handlerFailureMessage(error),
       }
     }
+    const exitError = findAgentBackendExitError(error)
     return {
       reasonCode: STEP_RUN_REASON.handlerFailed,
-      reasonMessage: handlerFailureMessage(error),
+      reasonMessage: exitError?.operatorActionable
+        ? exitError.message
+        : handlerFailureMessage(error),
     }
   }
 

@@ -37,7 +37,7 @@ import { afterEach, expect, test } from "bun:test"
 
 const CLI_MESSAGE = "GitHub authentication failed — run gh auth login."
 const KEYMAXXER_MESSAGE =
-  "GitHub authentication failed — rotate the GitHub secret in Keymaxxer."
+  "GitHub authentication failed — check GITHUB_TOKEN_ACME_GADGETS for acme/gadgets in Keymaxxer."
 
 const forgeRepository = (projectPath: string) => ({
   forge: "github" as const,
@@ -294,8 +294,14 @@ test("the throttle warning follows the coordinator's in-memory deadline", async 
 
 test("Keymaxxer credentials fail and recover independently, and removal clears the warning", async () => {
   const exitCodes = new Map([
-    ["SECRET_WIDGETS", GITHUB_HELPER_AUTHENTICATION_EXIT_CODE as number],
-    ["SECRET_GADGETS", GITHUB_HELPER_AUTHENTICATION_EXIT_CODE as number],
+    [
+      "GITHUB_TOKEN_ACME_WIDGETS",
+      GITHUB_HELPER_AUTHENTICATION_EXIT_CODE as number,
+    ],
+    [
+      "GITHUB_TOKEN_ACME_GADGETS",
+      GITHUB_HELPER_AUTHENTICATION_EXIT_CODE as number,
+    ],
   ])
   let vaultCalls = 0
   const keymaxxer = Layer.succeed(KeymaxxerService, {
@@ -304,8 +310,8 @@ test("Keymaxxer credentials fail and recover independently, and removal clears t
       Effect.sync(() => {
         vaultCalls += 1
         return account === widgets.projectPath
-          ? "SECRET_WIDGETS"
-          : "SECRET_GADGETS"
+          ? "GITHUB_TOKEN_ACME_WIDGETS"
+          : "GITHUB_TOKEN_ACME_GADGETS"
       }),
     findSecrets: () => Effect.die("not used"),
     hasSecret: () => Effect.die("not used"),
@@ -328,23 +334,28 @@ test("Keymaxxer credentials fail and recover independently, and removal clears t
   await harness.refresh(widgets)
   await harness.refresh(gadgets)
   const callsBeforeRead = vaultCalls
-  expect((await harness.status()).authenticationError).toBe(KEYMAXXER_MESSAGE)
+  const warning = (await harness.status()).authenticationError
+  expect(warning).toContain("GITHUB_TOKEN_ACME_WIDGETS for acme/widgets")
+  expect(warning).toContain("GITHUB_TOKEN_ACME_GADGETS for acme/gadgets")
   expect(vaultCalls).toBe(callsBeforeRead)
 
-  exitCodes.set("SECRET_WIDGETS", 0)
+  exitCodes.set("GITHUB_TOKEN_ACME_WIDGETS", 0)
   await harness.refresh(widgets)
   expect((await harness.status()).authenticationError).toBe(KEYMAXXER_MESSAGE)
 
   // After a restart, only the credential saved as failing is rechecked.
-  exitCodes.set("SECRET_GADGETS", 0)
+  exitCodes.set("GITHUB_TOKEN_ACME_GADGETS", 0)
   const callsBeforeResume = vaultCalls
   await harness.runtime.runPromise(resumeGitHubCredentialRecovery("keymaxxer"))
   expect(vaultCalls).toBe(callsBeforeResume + 1)
   expect((await harness.status()).authenticationError).toBeNull()
-  exitCodes.set("SECRET_GADGETS", GITHUB_HELPER_AUTHENTICATION_EXIT_CODE)
+  exitCodes.set(
+    "GITHUB_TOKEN_ACME_GADGETS",
+    GITHUB_HELPER_AUTHENTICATION_EXIT_CODE,
+  )
   await harness.refresh(gadgets)
 
-  exitCodes.set("SECRET_GADGETS", GITHUB_HELPER_PERMISSION_EXIT_CODE)
+  exitCodes.set("GITHUB_TOKEN_ACME_GADGETS", GITHUB_HELPER_PERMISSION_EXIT_CODE)
   await harness.refresh(gadgets)
   expect((await harness.status()).authenticationError).toBe(KEYMAXXER_MESSAGE)
 

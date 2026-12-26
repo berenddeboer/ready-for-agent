@@ -58,7 +58,10 @@ import {
   gitlabVaultAccount,
 } from "@ready-for-agent/gitlab-service"
 import { typeDefs } from "@ready-for-agent/graphql-schema"
-import { KeymaxxerService } from "@ready-for-agent/keymaxxer-service"
+import {
+  KeymaxxerService,
+  findGitHubToken,
+} from "@ready-for-agent/keymaxxer-service"
 import {
   classifyIntakeCandidates,
   isIssueTracker,
@@ -1053,11 +1056,15 @@ export const createGraphqlApi = <R>(
                 const keymaxxer = yield* KeymaxxerService
                 const source =
                   keymaxxer.enabled === false ? "ambient" : "keymaxxer"
+                const failures =
+                  yield* db.listGitHubAuthenticationFailures(source)
                 return {
                   authenticationError:
-                    (yield* db.listGitHubAuthenticationFailures(source))
-                      .length > 0
-                      ? githubAuthenticationRemediation(source)
+                    failures.length > 0
+                      ? githubAuthenticationRemediation(
+                          source,
+                          failures.map(({ projectPath }) => projectPath),
+                        )
                       : null,
                   throttleRetryAtMs: options.githubThrottleRetryAt?.() ?? null,
                 }
@@ -2863,10 +2870,7 @@ export const createGraphqlApi = <R>(
                     const keymaxxer = yield* KeymaxxerService
                     const account = repository.projectPath
                     const existingToken = yield* withKeymaxxerMetadataTimeout(
-                      keymaxxer.findSecret({
-                        provider: "github",
-                        account,
-                      }),
+                      findGitHubToken(keymaxxer, account),
                       keymaxxerMetadataTimeout,
                       "findSecret",
                     )
@@ -2902,10 +2906,7 @@ export const createGraphqlApi = <R>(
                         })
                       }
                       tokenName = yield* withKeymaxxerMetadataTimeout(
-                        keymaxxer.findSecret({
-                          provider: "github",
-                          account,
-                        }),
+                        findGitHubToken(keymaxxer, account),
                         keymaxxerMetadataTimeout,
                         "findSecret",
                       )

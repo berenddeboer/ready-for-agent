@@ -107,7 +107,8 @@ const scenario = async (
   const root = await mkdtemp(join(tmpdir(), "rfa-remote-layer-"))
   const aws = await makeMicrovmAws(root)
   const connections = makeConnections()
-  const secret = options.secret === undefined ? "REPO_TOKEN" : options.secret
+  const secret =
+    options.secret === undefined ? "GITHUB_TOKEN_ACME_WIDGETS" : options.secret
   const layer = (reconcile = true) =>
     remoteWorkItemCheckoutLayer({
       reconcile,
@@ -579,7 +580,9 @@ test("requires the Repository's own GitHub token", () =>
         const { message } = yield* remote
           .requireReady(repository, bootstrap)
           .pipe(Effect.flip)
-        expect(message).toContain("Configure a GitHub token")
+        expect(message).toContain(
+          "Missing Keymaxxer secret GITHUB_TOKEN_ACME_WIDGETS for acme/widgets",
+        )
       }),
     { secret: null },
   ))

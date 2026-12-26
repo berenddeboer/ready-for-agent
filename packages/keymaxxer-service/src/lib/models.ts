@@ -29,6 +29,7 @@ export const HasSecretInput = Schema.Struct({ name: SecretName })
 export type HasSecretInput = { readonly name: string }
 
 export const FindSecretInput = Schema.Struct({
+  name: Schema.optionalKey(Schema.String),
   provider: Schema.String,
   account: Schema.String,
 })

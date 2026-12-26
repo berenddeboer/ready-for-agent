@@ -24,13 +24,18 @@ import {
 import {
   type GitHubService,
   type GitHubThrottledError,
+  isGitHubRequestError,
   isGitHubThrottledError,
 } from "@ready-for-agent/github-service"
 import {
   type GitLabService,
   resolveGlabHostToken,
 } from "@ready-for-agent/gitlab-service"
-import { KeymaxxerService } from "@ready-for-agent/keymaxxer-service"
+import {
+  KeymaxxerService,
+  findGitHubToken,
+  githubCredentialLabel,
+} from "@ready-for-agent/keymaxxer-service"
 import {
   publicationCopyOptions,
   workItemOriginPolicy,
@@ -287,19 +292,32 @@ const nativePushVaultAccount = (repository: RepositoryRecord): string => {
   }
 }
 
-/**
- * Vault secret name for native push when Keymaxxer is enabled; null for
- * ambient (Keymaxxer disabled, no repository secret configured, or a
- * Keymaxxer failure resolving the secret). Vault-first with ambient
- * fallback on failure — mirrors `resolveAgentTurnForgeAuth`'s
- * vault-first/ambient-fallback behavior rather than raising a fatal
- * credential error while the ambient token may still work.
- */
+/** GitHub fails closed; GitLab and Azure DevOps retain ambient fallback. */
 const resolveNativePushTokenName = (repository: RepositoryRecord) =>
   Effect.gen(function* () {
     const keymaxxer = yield* KeymaxxerService
     if (keymaxxer.enabled === false) {
       return null
+    }
+    if (repository.forge === "github") {
+      const name = yield* findGitHubToken(
+        keymaxxer,
+        repository.projectPath,
+      ).pipe(
+        Effect.mapError(
+          (error) =>
+            new CreatePrCredentialError({
+              repositoryId: repository.id,
+              message: error.message,
+            }),
+        ),
+      )
+      if (name === null)
+        return yield* new CreatePrCredentialError({
+          repositoryId: repository.id,
+          message: `Missing Keymaxxer secret ${githubCredentialLabel(repository.projectPath)}.`,
+        })
+      return name
     }
     return yield* keymaxxer
       .findSecret({
@@ -461,6 +479,21 @@ const attemptAzureDevOpsHttpsPush = (
     return { ok: true as const }
   })
 
+// Return fixed descriptions only: Git or a hook can echo credential values.
+const pushFailureReason = (stderr: string) => {
+  if (/non-fast-forward|\[rejected\].*fetch first/i.test(stderr))
+    return "The remote branch has newer commits."
+  if (/hook declined|pre-push hook|hook failed/i.test(stderr))
+    return "A Git hook blocked the push."
+  if (
+    /could not resolve host|failed to connect|connection timed out|connection reset/i.test(
+      stderr,
+    )
+  )
+    return "Git could not reach the remote."
+  return "Git did not report a recognized cause."
+}
+
 /**
  * Push the Work Item branch via the harness credential path when a vault
  * secret is available (Keymaxxer runWithSecrets + HTTPS Authorization header).
@@ -517,6 +550,9 @@ const attemptNativePush = (
     }
 
     const keymaxxer = yield* KeymaxxerService
+    // Push to the authenticated HTTPS endpoint without replacing branch
+    // tracking with a literal URL or inheriting an SSH push URL from origin.
+    const pushUrl = `https://${repository.forgeHost}/${repository.projectPath}.git`
     // Keymaxxer injects vault secrets into the child env by secret name.
     // Put the secret-name expansion in the Authorization header directly —
     // bash does not apply prefix assignments (`GH_TOKEN=… git … $GH_TOKEN`)
@@ -525,6 +561,8 @@ const attemptNativePush = (
     // expands from the injected env (or Keymaxxer command substitution).
     // Also export GH_TOKEN/GITHUB_TOKEN for any helper that reads them.
     const command = [
+      "GIT_TERMINAL_PROMPT=0",
+      "GIT_ASKPASS=false",
       `GH_TOKEN="$${tokenName}"`,
       `GITHUB_TOKEN="$${tokenName}"`,
       SANITIZED_REPOSITORY_SHELL_PREFIX,
@@ -532,10 +570,13 @@ const attemptNativePush = (
       "-C",
       shellQuote(worktreePath),
       "-c",
-      `"http.https://github.com/.extraheader=AUTHORIZATION: bearer $${tokenName}"`,
+      "credential.helper=",
+      "-c",
+      "http.extraheader=",
+      "-c",
+      `${shellQuote(`http.${pushUrl}.extraheader`)}="AUTHORIZATION: bearer $${tokenName}"`,
       "push",
-      "-u",
-      "origin",
+      shellQuote(pushUrl),
       shellQuote(branch),
     ].join(" ")
 
@@ -547,25 +588,25 @@ const attemptNativePush = (
         timeoutMs: NATIVE_PUSH_TIMEOUT_MS,
       })
       .pipe(
-        Effect.catch((cause) =>
-          Effect.succeed({
-            exitCode: 1,
-            stdout: "",
-            stderr: `Keymaxxer runWithSecrets failed: ${errorMessage(cause)}`,
-          }),
+        Effect.mapError(
+          () =>
+            new CreatePrCredentialError({
+              repositoryId: repository.id,
+              message: `Keymaxxer could not run git push with ${githubCredentialLabel(repository.projectPath)}.`,
+            }),
         ),
       )
 
     if (result.exitCode !== 0) {
-      const output = [result.stdout, result.stderr]
-        .map((part) => part.trim())
-        .filter((part) => part.length > 0)
-        .join("\n")
+      // Git and hooks may echo the authorization header. Never forward their output.
+      if (isRejectedByGitHub(result.stderr))
+        return yield* new CreatePrCredentialError({
+          repositoryId: repository.id,
+          message: `GitHub rejected the push using ${githubCredentialLabel(repository.projectPath)}.`,
+        })
       return {
         ok: false as const,
-        diagnostics: boundDiagnostics(
-          `credentialed git push failed (exit ${result.exitCode})\n${output}`,
-        ),
+        diagnostics: `Credentialed git push failed (exit ${result.exitCode}) for ${repository.projectPath}. ${pushFailureReason(result.stderr)}`,
       }
     }
     return { ok: true as const }
@@ -689,14 +730,23 @@ const attemptNativeCreateDraft = (
           pullRequestNumber,
         })),
         Effect.catch((cause) =>
-          isGitHubThrottledError(cause)
-            ? Effect.fail(cause)
-            : Effect.succeed({
-                ok: false as const,
-                diagnostics: boundDiagnostics(
-                  `createDraftPullRequest failed: ${errorMessage(cause)}`,
-                ),
-              }),
+          Effect.gen(function* () {
+            if (isGitHubThrottledError(cause)) return yield* cause
+            if (
+              isGitHubRequestError(cause) &&
+              cause.credentialProjectPath !== undefined
+            )
+              return yield* new CreatePrCredentialError({
+                repositoryId: repository.id,
+                message: cause.message,
+              })
+            return {
+              ok: false as const,
+              diagnostics: boundDiagnostics(
+                `createDraftPullRequest failed: ${errorMessage(cause)}`,
+              ),
+            }
+          }),
         ),
       )
   })
