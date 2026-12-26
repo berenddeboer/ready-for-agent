@@ -17,6 +17,9 @@ import { expect, test } from "bun:test"
 
 const token = "synthetic_github_token"
 const id = "mvm-test"
+/** AWS gives a MicroVM's hostname an ID unrelated to its own. */
+const endpointHost =
+  "fad157ee-0000-4000-8000-62b6bab58dbe.lambda-microvm.ap-southeast-2.on.aws"
 const arn =
   "arn:aws:lambda:ap-southeast-2:123456789012:microvm-image:ready-for-agent-arm-64-4096"
 const branch = "rfa/owner-repo/12/wi-test"
@@ -180,7 +183,7 @@ case "$2" in
       echo '{"state":"TERMINATED","terminatedAt":${JSON.stringify(timestamp("2026-12-23T00:01:00Z"))}}'
     else
       state=$(cat '${join(host, "vm-state")}' 2>/dev/null || echo RUNNING)
-      echo '{"state":"'$state'","startedAt":${JSON.stringify(timestamp("2026-12-23T00:00:00Z"))},"endpoint":"${id}.lambda-microvm.ap-southeast-2.on.aws"}'
+      echo '{"state":"'$state'","startedAt":${JSON.stringify(timestamp("2026-12-23T00:00:00Z"))},"endpoint":"${endpointHost}${mode === "untrusted-endpoint" ? ".example.com" : ""}"}'
     fi ;;
   create-microvm-auth-token) echo '{"authToken":{"X-aws-proxy-auth":"synthetic.aws.token"}}' ;;
   suspend-microvm) echo SUSPENDED > '${join(host, "vm-state")}' ;;
@@ -370,7 +373,7 @@ const config = await Bun.file(process.argv[process.argv.indexOf("--config") + 1]
 if (config.includes("${token}")) process.exit(9)
 const lines = config.trim().split("\\n")
 const url = new URL(JSON.parse(lines[0].slice("url = ".length)))
-if (url.origin !== "https://${id}.lambda-microvm.ap-southeast-2.on.aws") process.exit(8)
+if (url.origin !== "https://${endpointHost}") process.exit(8)
 const headers = lines.slice(1).map(line => JSON.parse(line.slice("header = ".length)).split(": "))
 const body = await Bun.stdin.text()
 const response = await fetch("${vmUrl}" + url.pathname, { method: "POST", headers, body })
@@ -420,6 +423,7 @@ process.stdout.write(String(response.status))
       ["missing-task", "declaring a bootstrap task"],
       ["failed-bootstrap", "mise bootstrap failed"],
       ["github-auth", "GitHub rejected the repository token"],
+      ["untrusted-endpoint", "did not return a trusted HTTPS"],
       ["aws-auth", "AWS rejected MicroVM ingress authentication"],
       ["connection", "Machine connection failed"],
       ["cleanup", "Could not confirm termination"],
@@ -513,9 +517,15 @@ process.stdout.write(String(response.status))
     expect(calls).toContain("--maximum-duration-in-seconds 1234")
     expect(calls).toContain(`--image-identifier ${arn} --image-version 1.0`)
     expect(calls).toContain("--profile=runtime --region ap-southeast-2")
-    if (!launchUnconfirmed)
+    if (mode === "untrusted-endpoint")
+      expect(calls).not.toContain("create-microvm-auth-token")
+    else if (!launchUnconfirmed)
       expect(calls).toContain("--expiration-in-minutes 20 --allowed-ports")
-    expect(sends).toBe(mode === "aws-auth" || launchUnconfirmed ? 0 : 1)
+    expect(sends).toBe(
+      mode === "aws-auth" || mode === "untrusted-endpoint" || launchUnconfirmed
+        ? 0
+        : 1,
+    )
     expect(await Bun.file(join(host, "terminated")).exists()).toBe(
       !terminationFails && !launchUnconfirmed,
     )
@@ -559,6 +569,7 @@ for (const mode of [
   "missing-task",
   "failed-bootstrap",
   "github-auth",
+  "untrusted-endpoint",
   "aws-auth",
   "connection",
   "cleanup",
