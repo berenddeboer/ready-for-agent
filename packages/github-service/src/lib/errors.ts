@@ -29,6 +29,7 @@ export class GitHubRequestError extends Schema.TaggedError<GitHubRequestError>()
     message: Schema.String,
     cause: Schema.optional(Schema.Defect()),
     statusCode: Schema.optional(Schema.Finite),
+    credentialProjectPath: Schema.optional(Schema.String),
     authenticationSource: Schema.optional(Schema.Literal("keymaxxer")),
     /**
      * Machine-readable discriminator lifted from the nested cause chain

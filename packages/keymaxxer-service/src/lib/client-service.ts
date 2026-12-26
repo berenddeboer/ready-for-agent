@@ -190,17 +190,13 @@ export const makeKeymaxxerClientService = (
   }
 
   const findSecretNames = Effect.fn("KeymaxxerService.findSecretNames")(
-    function* (
-      inputs: readonly {
-        readonly provider: string
-        readonly account: string
-      }[],
-    ) {
+    function* (inputs: readonly FindSecretInput[]) {
       const secrets = yield* listSecrets(true)
       const names: Array<string | null> = []
       for (const input of inputs) {
         const matches = secrets.filter(
           (secret) =>
+            (input.name === undefined || secret.name === input.name) &&
             secret.provider?.toLowerCase() === input.provider.toLowerCase() &&
             secret.account?.toLowerCase() === input.account.toLowerCase(),
         )

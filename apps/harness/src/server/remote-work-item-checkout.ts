@@ -6,7 +6,11 @@ import {
   RemoteExecution,
   type RepositoryRecord,
 } from "@ready-for-agent/db-service"
-import { KeymaxxerService } from "@ready-for-agent/keymaxxer-service"
+import {
+  KeymaxxerService,
+  findGitHubToken,
+  githubCredentialLabel,
+} from "@ready-for-agent/keymaxxer-service"
 import {
   OWNED_OPENCODE_SERVER_MISSING_MESSAGE,
   type OwnedOpenCodeServer,
@@ -172,18 +176,13 @@ export const remoteWorkItemCheckoutLayer = (options: {
           const openCode = options.openCodeServer
           if (openCode === undefined || openCode.assertAvailable())
             return yield* unavailable(OWNED_OPENCODE_SERVER_MISSING_MESSAGE)
-          const secret = yield* keymaxxer
-            .findSecret({ provider: "github", account: repository.projectPath })
-            .pipe(
-              Effect.mapError(() =>
-                unavailable(
-                  "Could not look up the repository GitHub credential in Keymaxxer.",
-                ),
-              ),
-            )
+          const secret = yield* findGitHubToken(
+            keymaxxer,
+            repository.projectPath,
+          ).pipe(Effect.mapError((error) => unavailable(error.message)))
           if (!secret)
             return yield* unavailable(
-              "Configure a GitHub token for this repository in Keymaxxer.",
+              `Missing Keymaxxer secret ${githubCredentialLabel(repository.projectPath)}.`,
             )
           return { settings, openCode, secret }
         })
