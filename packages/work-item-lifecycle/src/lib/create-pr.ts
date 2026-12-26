@@ -404,7 +404,7 @@ const attemptAzureDevOpsHttpsPush = (
       // Empty-username Basic auth: expand the vault secret inside the
       // Keymaxxer child, then base64. Real assignment + `&&` — not a
       // simple-command prefix assignment (same gotcha documented for the
-      // GitHub bearer and GitLab Basic auth paths above).
+      // GitHub and GitLab push paths).
       const command = [
         `BASIC="$(printf ':%s' "$${tokenName}" | (base64 -w0 2>/dev/null || base64 | tr -d '\\n'))"`,
         "&&",
@@ -553,28 +553,34 @@ const attemptNativePush = (
     // Push to the authenticated HTTPS endpoint without replacing branch
     // tracking with a literal URL or inheriting an SSH push URL from origin.
     const pushUrl = `https://${repository.forgeHost}/${repository.projectPath}.git`
-    // Keymaxxer injects vault secrets into the child env by secret name.
-    // Put the secret-name expansion in the Authorization header directly —
-    // bash does not apply prefix assignments (`GH_TOKEN=… git … $GH_TOKEN`)
-    // to parameter expansion of later words on the same simple command, so
-    // `bearer $GH_TOKEN` would expand empty. Prefer $${tokenName} which
-    // expands from the injected env (or Keymaxxer command substitution).
+    // Git over HTTPS needs Basic auth: GitHub's Git endpoint rejects Bearer.
+    // Encode inside the Keymaxxer child (printf is a bash builtin) and hand Git
+    // the header by variable name, so neither the token nor its encoding is ever
+    // a process argument. `$${tokenName}` expands from the injected env; bash
+    // does not apply prefix assignments to later words of the same command.
     // Also export GH_TOKEN/GITHUB_TOKEN for any helper that reads them.
     const command = [
       "GIT_TERMINAL_PROMPT=0",
       "GIT_ASKPASS=false",
       `GH_TOKEN="$${tokenName}"`,
       `GITHUB_TOKEN="$${tokenName}"`,
+      `RFA_GIT_AUTHORIZATION="Authorization: Basic $(printf 'x-access-token:%s' "$${tokenName}" | base64 | tr -d '\\n')"`,
       SANITIZED_REPOSITORY_SHELL_PREFIX,
       "git",
       "-C",
       shellQuote(worktreePath),
+      // Shut out the operator's own credentials: helpers, URL rewrites (often to
+      // SSH) and headers. Only a reset as specific as the push URL clears a
+      // host-scoped header.
       "-c",
       "credential.helper=",
       "-c",
-      "http.extraheader=",
+      shellQuote(`url.${pushUrl}.pushInsteadOf=${pushUrl}`),
       "-c",
-      `${shellQuote(`http.${pushUrl}.extraheader`)}="AUTHORIZATION: bearer $${tokenName}"`,
+      shellQuote(`http.${pushUrl}.extraheader=`),
+      shellQuote(
+        `--config-env=http.${pushUrl}.extraheader=RFA_GIT_AUTHORIZATION`,
+      ),
       "push",
       shellQuote(pushUrl),
       shellQuote(branch),
@@ -633,7 +639,7 @@ const attemptGitLabHttpsPush = (
       // Expand the vault secret inside the Keymaxxer child, then base64.
       // Use a real assignment + `&&` — not a simple-command prefix assignment
       // (`BASIC=… git … $BASIC`), which bash does not apply to later-word
-      // expansion (same gotcha documented for the GitHub bearer path above).
+      // expansion (same gotcha documented for the GitHub push path above).
       const command = [
         `BASIC="$(printf 'oauth2:%s' "$${tokenName}" | (base64 -w0 2>/dev/null || base64 | tr -d '\\n'))"`,
         "&&",
