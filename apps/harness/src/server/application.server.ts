@@ -146,7 +146,7 @@ type OpenCodeRuntimeConnection =
     }
   | { readonly kind: "default" }
 
-const toOpenCodeRuntimeConnection = (
+export const toOpenCodeRuntimeConnection = (
   connection: ReturnType<typeof selectHarnessOpenCodeConnection>,
   owned: OwnedOpenCodeServer | undefined,
 ): OpenCodeRuntimeConnection => {
@@ -157,16 +157,8 @@ const toOpenCodeRuntimeConnection = (
       message: OWNED_OPENCODE_SERVER_MISSING_MESSAGE,
     }
   }
-  return {
-    kind: "dedicated",
-    server: {
-      baseUrl: owned.baseUrl,
-      password: owned.password,
-      headers: owned.headers,
-      pid: owned.pid,
-      assertAvailable: owned.assertAvailable,
-    },
-  }
+  const { dispose: _, ...server } = owned
+  return { kind: "dedicated", server }
 }
 
 const openCodeExplicitServer = (
