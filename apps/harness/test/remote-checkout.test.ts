@@ -13,7 +13,7 @@ import {
   suspendRecordedMicrovm,
 } from "../src/server/remote-checkout.js"
 import { sendCheckoutCredential } from "../src/server/remote-checkout-credential.js"
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 
 const token = "synthetic_github_token"
 const id = "mvm-test"
@@ -598,4 +598,48 @@ test.each([
       },
     }),
   ).rejects.toThrow(expected)
+})
+
+test.each([
+  {
+    name: "Keymaxxer failure",
+    run: Effect.fail(
+      new KeymaxxerError({
+        operation: "runWithSecrets",
+        message: "Keymaxxer sidecar request failed",
+        reason: "HTTP 500",
+      }),
+    ),
+    logged: ["Keymaxxer sidecar request failed", "HTTP 500"],
+  },
+  {
+    name: "curl failure",
+    run: Effect.succeed({ exitCode: 28, stdout: "000", stderr: token }),
+    logged: ["28", "000"],
+  },
+  {
+    name: "unexpected output",
+    run: Effect.succeed({ exitCode: 1, stdout: token, stderr: token }),
+    logged: ["exitCode"],
+  },
+])("logs why the credential was not sent: $name", async ({ run, logged }) => {
+  const log = spyOn(console, "log").mockImplementation(() => undefined)
+  let output = ""
+  try {
+    await expect(
+      sendCheckoutCredential({
+        secret: "REPOSITORY_TOKEN",
+        cwd: tmpdir(),
+        url: `https://${endpointHost}/checkout`,
+        headers: { authorization: "synthetic-header" },
+        keymaxxer: { runWithSecrets: () => run },
+      }),
+    ).rejects.toThrow()
+    output = Bun.inspect(log.mock.calls)
+  } finally {
+    log.mockRestore()
+  }
+  for (const text of logged) expect(output).toContain(text)
+  for (const text of [token, "curl", endpointHost, "synthetic-header"])
+    expect(output).not.toContain(text)
 })

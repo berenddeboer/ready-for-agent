@@ -1,3 +1,5 @@
+import { StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
+import { McpError } from "@modelcontextprotocol/sdk/types.js"
 import { Effect, Result } from "effect"
 import {
   type AddSecretInput,
@@ -63,6 +65,51 @@ export type ClientServiceDeps = {
   readonly initialize?: Effect.Effect<void, KeymaxxerError>
 }
 
+/** One client and the requests using it. */
+type Connection = {
+  readonly client: Promise<KeymaxxerToolClient>
+  inUse: number
+  closing: Promise<void> | null
+}
+
+/**
+ * Describe a failure by its code, its cause's code or its class name: error
+ * messages can contain the sidecar URL, the command or a response body.
+ */
+const failureReason = (error: unknown): string | undefined => {
+  if (!(error instanceof Error)) return undefined
+  const code = "code" in error ? error.code : undefined
+  if (error instanceof StreamableHTTPError && typeof code === "number") {
+    return code > 0 ? `HTTP ${code}` : "unexpected HTTP response"
+  }
+  if (error instanceof McpError) return `MCP error ${error.code}`
+  if (typeof code === "string" && /^\w{1,40}$/.test(code)) return code
+  return failureReason(error.cause) ?? error.name
+}
+
+const REFUSALS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/^error:\s*denied:/i, "denied by the operator"],
+  [/^error:\s*unknown secret/i, "unknown secret"],
+  [
+    /^error:\s*(vault unlock failed|wrong passphrase|no passphrase)/i,
+    "vault is locked",
+  ],
+  [/^error:\s*no vault found/i, "no vault found"],
+  [
+    /^error:\s*this vault uses an external key/i,
+    "vault needs KEYMAXXER_MASTER_KEY",
+  ],
+  [
+    /^error:\s*KEYMAXXER_MASTER_KEY must be/i,
+    "KEYMAXXER_MASTER_KEY is malformed",
+  ],
+]
+
+/** Name a Keymaxxer refusal without its text, which may be sensitive. */
+const refusalReason = (text: string): string =>
+  REFUSALS.find(([pattern]) => pattern.test(text))?.[1] ??
+  "unrecognized Keymaxxer error"
+
 /**
  * Shared Effect-native KeymaxxerService over an MCP tool client.
  * `tryPromise` is confined to MCP SDK connect/callTool; domain work uses Effect.gen / Effect.fn.
@@ -73,40 +120,72 @@ export const makeKeymaxxerClientService = (
   readonly service: KeymaxxerServiceShape
   readonly close: Effect.Effect<void>
 } => {
-  let clientPromise: Promise<KeymaxxerToolClient> | null = null
+  let current: Connection | null = null
+  const connections = new Set<Connection>()
   let secretsCache: readonly SecretMetadata[] | null = null
   let secretsInFlight: Effect.Effect<
     readonly SecretMetadata[],
     KeymaxxerError
   > | null = null
 
-  const resetClient = (): Effect.Effect<void> =>
-    Effect.promise(async () => {
-      const failed = clientPromise
-      clientPromise = null
-      secretsCache = null
-      secretsInFlight = null
-      if (failed === null) return
-      await failed.then((client) => client.close()).catch(() => undefined)
-    })
+  const acquire = (): Connection => {
+    if (current === null) {
+      const client = (async () => deps.createClient())()
+      // An interrupted request may never await it; those that do still fail.
+      client.catch(() => undefined)
+      current = { client, inUse: 0, closing: null }
+      connections.add(current)
+    }
+    current.inUse += 1
+    return current
+  }
 
-  const getClient = (): Effect.Effect<KeymaxxerToolClient, KeymaxxerError> =>
-    Effect.tryPromise({
-      try: () => {
-        clientPromise ??= deps.createClient()
-        return clientPromise
-      },
-      catch: () => keymaxxerError("connect", deps.failureMessage("connect")),
-    }).pipe(Effect.tapError(() => resetClient()))
+  const closeConnection = (connection: Connection): Promise<void> => {
+    connection.closing ??= connection.client
+      .then((client) => client.close())
+      .catch(() => undefined)
+      .finally(() => connections.delete(connection))
+    return connection.closing
+  }
 
-  const callTool = Effect.fn("KeymaxxerService.callTool")(function* (
+  /** Send later requests over a new connection. */
+  const retire = (connection: Connection) => {
+    if (current !== connection) return
+    current = null
+    secretsCache = null
+    secretsInFlight = null
+  }
+
+  /** The last request on a retired connection closes it, without waiting. */
+  const release = (connection: Connection) => {
+    connection.inUse -= 1
+    if (connection !== current && connection.inUse === 0) {
+      void closeConnection(connection)
+    }
+  }
+
+  const closeAll = Effect.promise(async () => {
+    if (current !== null) retire(current)
+    await Promise.all([...connections].map(closeConnection))
+  })
+
+  const request = Effect.fnUntraced(function* (
+    connection: Connection,
     operation: string,
     name: string,
     args: Record<string, unknown>,
     deadlineMs?: number,
   ) {
-    const client = yield* getClient()
-    const result = yield* Effect.tryPromise({
+    const client = yield* Effect.tryPromise({
+      try: () => connection.client,
+      catch: (error) =>
+        keymaxxerError(
+          "connect",
+          deps.failureMessage("connect"),
+          failureReason(error),
+        ),
+    })
+    return yield* Effect.tryPromise({
       try: (signal) =>
         deadlineMs === undefined
           ? client.callTool({ name, arguments: args })
@@ -134,9 +213,26 @@ export const makeKeymaxxerClientService = (
           timedOut
             ? `${deps.failureMessage(operation)}: timed out`
             : deps.failureMessage(operation),
+          failureReason(error),
         )
       },
-    }).pipe(Effect.tapError(() => resetClient()))
+    })
+  })
+
+  const callTool = Effect.fn("KeymaxxerService.callTool")(function* (
+    operation: string,
+    name: string,
+    args: Record<string, unknown>,
+    deadlineMs?: number,
+  ) {
+    const result = yield* Effect.acquireUseRelease(
+      Effect.sync(acquire),
+      (connection) =>
+        request(connection, operation, name, args, deadlineMs).pipe(
+          Effect.tapError(() => Effect.sync(() => retire(connection))),
+        ),
+      (connection) => Effect.sync(() => release(connection)),
+    )
 
     return {
       isError: result.isError === true,
@@ -306,6 +402,8 @@ export const makeKeymaxxerClientService = (
             `${deps.failureMessage("runWithSecrets")}: execution failed`,
           )
         }
+        const { operation, message } = decodedRun.failure
+        return yield* keymaxxerError(operation, message, refusalReason(text))
       }
 
       return yield* decodedRun.failure
@@ -321,5 +419,5 @@ export const makeKeymaxxerClientService = (
     runWithSecrets,
   }
 
-  return { service, close: resetClient() }
+  return { service, close: closeAll }
 }

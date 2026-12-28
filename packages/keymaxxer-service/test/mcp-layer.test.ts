@@ -494,6 +494,50 @@ describe("MCP Keymaxxer layer", () => {
     expect(closed).toBe(true)
   })
 
+  test.each([
+    [
+      "error: Denied: use of A_SECRET was not approved by the user.",
+      "denied by the operator",
+    ],
+    ["error: Unknown secret(s): A_SECRET.", "unknown secret"],
+    ["error: vault unlock failed after 3 attempts", "vault is locked"],
+    ["error: no vault found. Run `keymaxxer init` first.", "no vault found"],
+    [
+      "error: this vault uses an external key — set KEYMAXXER_MASTER_KEY.",
+      "vault needs KEYMAXXER_MASTER_KEY",
+    ],
+    [
+      "error: KEYMAXXER_MASTER_KEY must be 64 hex characters.",
+      "KEYMAXXER_MASTER_KEY is malformed",
+    ],
+    ["error: something with sensitive text", "unrecognized Keymaxxer error"],
+  ])("gives a safe reason for a refused command: %s", async (text, reason) => {
+    const error = await Effect.runPromise(
+      Effect.gen(function* () {
+        const keymaxxer = yield* KeymaxxerService
+        return yield* Effect.flip(
+          keymaxxer.runWithSecrets({
+            command: "true",
+            cwd: "/tmp",
+            secrets: ["A_SECRET"],
+            timeoutMs: 1,
+          }),
+        )
+      }).pipe(
+        Effect.provide(
+          mcpKeymaxxerLayer({
+            createClient: async () => ({
+              callTool: async () => textResult(text, true),
+              close: async () => {},
+            }),
+          }),
+        ),
+      ),
+    )
+    expect(error.reason).toBe(reason)
+    expect(error.message).toBe("Keymaxxer returned an invalid command result")
+  })
+
   test("does not turn list failures into missing secrets", async () => {
     const client: KeymaxxerToolClient = {
       callTool: async () => textResult("vault unavailable", true),

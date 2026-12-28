@@ -19,6 +19,9 @@ result; transport, protocol, and execution failures use `KeymaxxerError`.
   `tryPromise` only at MCP SDK connect/callTool. Layer release terminates the
   Layer A Streamable HTTP session (`DELETE` then local close) without stopping
   the Sidecar process or the shared Layer B vault session.
+  After a failed request, later requests use a new connection; the old one closes
+  once its remaining requests finish. `KeymaxxerError.reason` names the cause
+  for logs, without secrets, commands or URLs.
 - `mcpKeymaxxerLayer()` — lazy stdio MCP client (tests / direct keyholder).
 - `testKeymaxxerLayer(secretNames)` — in-memory implementation for tests.
 - `disabledKeymaxxerLayer` — ambient-env command runner when Keymaxxer is off
