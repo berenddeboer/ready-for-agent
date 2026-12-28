@@ -26,6 +26,7 @@ export const githubRejectionRemedy = (output: string): string | null => {
 }
 
 const AUTHORIZATION = "RFA_GIT_AUTHORIZATION"
+const ORIGIN = "RFA_GIT_ORIGIN"
 
 /** Options and environment that let one Git command authenticate to a Forge. */
 export type ForgeGitAccess = {
@@ -103,17 +104,22 @@ export const originGitAccess = (
       // to SSH) and headers. Only a reset as specific as the URL clears a
       // host-scoped header, and only a full address outranks other rewrites.
       args: [
+        "-c",
         "credential.helper=",
-        ...addresses.flatMap((address) => [
-          `url.${url}.insteadOf=${address}`,
-          `url.${url}.pushInsteadOf=${address}`,
+        // An address can hold a password, so it is not an argument either.
+        ...addresses.flatMap((_, index) => [
+          `--config-env=url.${url}.insteadOf=${ORIGIN}_${index}`,
+          `--config-env=url.${url}.pushInsteadOf=${ORIGIN}_${index}`,
         ]),
+        "-c",
         `http.${url}.extraheader=`,
-      ]
-        .flatMap((setting) => ["-c", setting])
-        .concat(authorization.args),
+        ...authorization.args,
+      ],
       env: {
         ...authorization.env,
+        ...Object.fromEntries(
+          addresses.map((address, index) => [`${ORIGIN}_${index}`, address]),
+        ),
         GIT_TERMINAL_PROMPT: "0",
         GIT_ASKPASS: "false",
       },

@@ -166,6 +166,7 @@ const publish = async (
     const configPath = join(worktree, ".git/config")
     const before = await readFile(configPath, "utf8")
     const logs: unknown[] = []
+    const harnessArguments: string[] = []
     const unused = <S>() => ({}) as S
 
     const exit = await Effect.runPromise(
@@ -227,6 +228,7 @@ const publish = async (
               spawn: (spawner, command) => {
                 if (command._tag !== "StandardCommand")
                   throw new Error("expected one command")
+                harnessArguments.push(...command.args)
                 return localCheckoutExecution.spawn(
                   spawner,
                   ChildProcess.make(command.command, command.args, {
@@ -268,7 +270,9 @@ const publish = async (
       authorizations,
       exposed: [
         processArguments,
-        after,
+        harnessArguments.join("\n"),
+        // An origin that holds a password was configured that way.
+        after.replaceAll(origin, ""),
         JSON.stringify(logs),
         Bun.inspect(exit),
       ].join("\n"),
@@ -321,6 +325,20 @@ describe("Create PR push to GitHub over HTTPS", () => {
       origin,
     ),
   )
+
+  it("keeps a password in the origin address out of process arguments", () =>
+    publish(
+      CLI_TOKEN,
+      (result) => {
+        expect(result.exit).toEqual({ ok: true, number: 180 })
+        expect(result.remoteOid).toBe(result.localOid)
+        expect(new Set(result.authorizations)).toEqual(
+          new Set([`Basic ${basic(CLI_TOKEN)}`]),
+        )
+        expectNoCredentials(result.exposed)
+      },
+      `https://someone:${OTHER_TOKEN}@localhost/acme/widgets.git`,
+    ))
 
   it("stops when that login is rejected, even if another stored credential would work", () =>
     publish(OTHER_TOKEN, (result) => {

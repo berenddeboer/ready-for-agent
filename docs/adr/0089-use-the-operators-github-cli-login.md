@@ -9,6 +9,11 @@ and uses it for GitHub API calls, for its own Git fetches and pushes, and for
 remote work. As in `gh`, `GH_TOKEN` and then `GITHUB_TOKEN` take precedence
 over the stored login. There is no other source and no fallback.
 
+For its own Git commands the Harness passes the token in an environment
+variable, never as an argument or in Git configuration. Local Git hooks, such as
+pre-push, inherit it. We accept that because hooks run as the operator, who can
+already run `gh auth token`.
+
 Keymaxxer is removed. It needed its own sidecar process, approval prompts,
 helper processes and, for OpenCode, a private long-lived server. When that
 server exited, Settings showed no models and could not recover while the

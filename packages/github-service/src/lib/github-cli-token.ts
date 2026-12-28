@@ -32,7 +32,10 @@ export const githubCliLoginError = (
  */
 export const resolveGitHubCliToken = (
   host: string,
-  options: { readonly cwd?: string } = {},
+  options: {
+    readonly cwd?: string
+    readonly timeout?: Duration.Input
+  } = {},
 ): Effect.Effect<
   string,
   GitHubRequestError,
@@ -58,10 +61,12 @@ export const resolveGitHubCliToken = (
       return Number(exitCode) === 0 ? output.trim() : ""
     }),
   ).pipe(
-    Effect.timeout(GITHUB_CLI_TOKEN_TIMEOUT),
+    Effect.timeout(options.timeout ?? GITHUB_CLI_TOKEN_TIMEOUT),
     Effect.mapError((cause) =>
       githubCliLoginError(
-        `Could not run the GitHub CLI. Install \`gh\` on the Harness host. ${githubCliLoginRemedy(host)}`,
+        cause._tag === "TimeoutError"
+          ? `The GitHub CLI did not answer in time. Check that \`gh auth token --hostname ${host}\` works on the Harness host, then try again.`
+          : `Could not run the GitHub CLI. Install \`gh\` on the Harness host. ${githubCliLoginRemedy(host)}`,
         cause,
       ),
     ),

@@ -19,6 +19,7 @@ case "$4" in
   github.com) echo "\${GH_TOKEN:-\${GITHUB_TOKEN:-stored-login}}" ;;
   signed-out.example) echo "leaked-detail no oauth token" >&2; exit 1 ;;
   broken.example) echo "leaked-detail"; exit 1 ;;
+  slow.example) exec sleep 30 ;;
   multiline.example) printf "leaked-detail\\nX-Injected: 1\\n" ;;
 esac
 `
@@ -81,5 +82,16 @@ describe("resolveGitHubCliToken", () => {
     expect(await failure()).toMatchObject({
       message: expect.stringContaining("Install `gh`"),
     })
+  })
+
+  it("does not say to install a gh that is too slow", async () => {
+    const error = await Effect.runPromise(
+      resolveGitHubCliToken("slow.example", { timeout: "200 millis" }).pipe(
+        Effect.flip,
+        Effect.provide(BunServices.layer),
+      ),
+    )
+    expect(error.message).toContain("did not answer in time")
+    expect(error.message).not.toContain("Install")
   })
 })
