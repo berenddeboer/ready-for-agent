@@ -26,7 +26,6 @@ import type {
   GitLabProjectUnavailableError,
   GitLabRequestError,
 } from "@ready-for-agent/gitlab-service"
-import type { KeymaxxerError } from "@ready-for-agent/keymaxxer-service"
 import type {
   LinearNotConfiguredError,
   LinearRequestError,
@@ -218,7 +217,6 @@ export type LifecycleStepError =
   | AzureDevOpsNotImplementedError
   | LinearRequestError
   | LinearNotConfiguredError
-  | KeymaxxerError
   | PlatformError
   | SqlError
 

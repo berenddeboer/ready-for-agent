@@ -98,25 +98,21 @@ describe("Agent Backend registry", () => {
     expect(opencode).toBeDefined()
     expect(capabilitySupported(opencode!, "SessionTelemetry")).toBe(true)
     expect(capabilitySupported(opencode!, "AgentTurnTail")).toBe(true)
-    expect(capabilitySupported(opencode!, "KeymaxxerMcp")).toBe(true)
 
     const grok = getBuiltInAgentBackend(AGENT_BACKEND_IDS.grok)
     expect(grok).toBeDefined()
     expect(capabilitySupported(grok!, "SessionTelemetry")).toBe(true)
     expect(capabilitySupported(grok!, "AgentTurnTail")).toBe(true)
-    expect(capabilitySupported(grok!, "KeymaxxerMcp")).toBe(false)
 
     const codex = getBuiltInAgentBackend(AGENT_BACKEND_IDS.codex)
     expect(codex).toBeDefined()
     expect(capabilitySupported(codex!, "SessionTelemetry")).toBe(true)
     expect(capabilitySupported(codex!, "AgentTurnTail")).toBe(true)
-    expect(capabilitySupported(codex!, "KeymaxxerMcp")).toBe(false)
 
     const claude = getBuiltInAgentBackend(AGENT_BACKEND_IDS.claude)
     expect(claude).toBeDefined()
     expect(capabilitySupported(claude!, "SessionTelemetry")).toBe(true)
     expect(capabilitySupported(claude!, "AgentTurnTail")).toBe(true)
-    expect(capabilitySupported(claude!, "KeymaxxerMcp")).toBe(false)
   })
 })
 

@@ -36,29 +36,6 @@ export const AZURE_DEVOPS_FORGE_HOST = "dev.azure.com" as const
 /** Environment variable carrying the Azure DevOps Personal Access Token. */
 export const AZURE_DEVOPS_PAT_ENV_VAR = "AZURE_DEVOPS_EXT_PAT" as const
 
-/**
- * Keymaxxer vault account identity for an Azure DevOps Repository:
- * Project Path (`<organization>/<project>`, or `<organization>/<project>/<repository>`
- * when the Git repository name differs from the project) with provider
- * `azure-devops`. Forge Host is always the canonical `dev.azure.com`, so —
- * unlike GitLab, which must fold a variable self-hosted Forge Host into the
- * account — the Project Path alone is already a stable, unique account key.
- * A PAT is scoped per-organization in practice, so folding the repository
- * name in here too (rather than keying only on `<organization>/<project>`)
- * is harmless even though it means two differently-named repos in the same
- * project get distinct vault entries.
- */
-export const azureDevOpsVaultAccount = (
-  repository: AzureDevOpsRepository,
-): string => repository.projectPath
-
-/**
- * Shared vault metadata budget (seconds) before ambient fallback.
- * Mirrors GitLab's permissive posture: a vault miss/timeout/error falls back
- * to the ambient `AZURE_DEVOPS_EXT_PAT` rather than failing closed.
- */
-export const AZURE_DEVOPS_VAULT_METADATA_BUDGET_SECONDS = 20 as const
-
 export type AzureDevOpsProjectIdentity = {
   readonly organization: string
   readonly project: string

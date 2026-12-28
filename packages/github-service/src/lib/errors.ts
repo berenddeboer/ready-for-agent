@@ -29,8 +29,8 @@ export class GitHubRequestError extends Schema.TaggedError<GitHubRequestError>()
     message: Schema.String,
     cause: Schema.optional(Schema.Defect()),
     statusCode: Schema.optional(Schema.Finite),
-    credentialProjectPath: Schema.optional(Schema.String),
-    authenticationSource: Schema.optional(Schema.Literal("keymaxxer")),
+    /** The GitHub CLI gave no token, so no request was sent. */
+    authenticationSource: Schema.optional(Schema.Literal("gh")),
     /**
      * Machine-readable discriminator lifted from the nested cause chain
      * (e.g. `SELF_SIGNED_CERT_IN_CHAIN`, `ENOTFOUND`) when available.
@@ -99,15 +99,11 @@ export const isGitHubRequestError = (
   "_tag" in value &&
   value._tag === "GitHubRequestError"
 
-export const GITHUB_CLI_AUTHENTICATION_ERROR_MESSAGE =
-  "Failed to resolve GitHub CLI authentication"
-
 export const isGitHubAuthenticationError = (error: unknown): boolean =>
   isGitHubRequestError(error) &&
-  (error.statusCode === 401 ||
-    error.message === GITHUB_CLI_AUTHENTICATION_ERROR_MESSAGE)
+  (error.statusCode === 401 || error.authenticationSource === "gh")
 
-/** HTTP 403 permission (secret too narrow). Distinct from 401 authentication. */
+/** HTTP 403 permission (token too narrow). Distinct from 401 authentication. */
 export const isGitHubPermissionError = (
   value: unknown,
 ): value is GitHubRequestError =>

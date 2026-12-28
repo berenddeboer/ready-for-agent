@@ -1,15 +1,11 @@
 import { createHash } from "node:crypto"
-import { OpenCode } from "@opencode/client"
+import type { OpenCode } from "@opencode/client"
 import { Effect } from "effect"
 import {
   AgentBackendConfigError,
   type AgentBackendError,
   type AttachedImplementStop,
 } from "@ready-for-agent/agent-backend"
-import {
-  OWNED_OPENCODE_SERVER_UNAVAILABLE_MESSAGE,
-  type OwnedOpenCodeServer,
-} from "./owned-server.js"
 
 export type StopCapture = (
   args: ReadonlyArray<string>,
@@ -29,40 +25,11 @@ export const jsonRecord = (
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
 
-type OwnedIdentityEndpoint = Pick<
-  OwnedOpenCodeServer,
-  "baseUrl" | "headers" | "pid"
->
-
-const fetchWithoutRedirects = Object.assign(
-  (...[url, init]: Parameters<typeof fetch>) =>
-    fetch(url, { ...init, redirect: "error" }),
-  { preconnect: fetch.preconnect },
-)
-
-const readOwnedImplementServerInfo = (server: OwnedIdentityEndpoint) =>
-  Effect.tryPromise({
-    try: (signal) =>
-      OpenCode.make({
-        baseUrl: server.baseUrl,
-        headers: server.headers,
-        fetch: fetchWithoutRedirects,
-      }).server.info({
-        signal: AbortSignal.any([signal, AbortSignal.timeout(3_000)]),
-      }),
-    // Do not forward client errors: they can include raw request/response data.
-    catch: () =>
-      new AgentBackendConfigError({
-        message: OWNED_OPENCODE_SERVER_UNAVAILABLE_MESSAGE,
-      }),
-  })
-
 const identifyTarget = (input: {
   readonly sessionId: string
   readonly serverUrl: string
   readonly local: boolean
   readonly serverInfo: Effect.Effect<unknown, AgentBackendError>
-  readonly expectedPid?: number
 }): Effect.Effect<AttachedImplementStop, AgentBackendError> =>
   Effect.gen(function* () {
     const info = yield* input.serverInfo
@@ -70,12 +37,6 @@ const identifyTarget = (input: {
     if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0) {
       return yield* new AgentBackendConfigError({
         message: "OpenCode did not identify the server process for Implement.",
-      })
-    }
-    if (input.expectedPid !== undefined && pid !== input.expectedPid) {
-      return yield* new AgentBackendConfigError({
-        message:
-          "The owned OpenCode endpoint belongs to a different server process.",
       })
     }
     return {
@@ -99,30 +60,19 @@ export const identifyImplementTarget = (input: {
   readonly serverUrl: string
   readonly local: boolean
   readonly capture: StopCapture
-  readonly ownedServer: OwnedIdentityEndpoint | undefined
-}) => {
-  const owned = input.ownedServer
-  return identifyTarget({
+}) =>
+  identifyTarget({
     ...input,
-    ...(owned === undefined
-      ? {
-          serverInfo: input
-            .capture(["api", "get", "/api/info"])
-            .pipe(Effect.map(({ stdout }) => jsonRecord(stdout))),
-        }
-      : {
-          serverInfo: readOwnedImplementServerInfo(owned),
-          expectedPid: owned.pid,
-        }),
+    serverInfo: input
+      .capture(["api", "get", "/api/info"])
+      .pipe(Effect.map(({ stdout }) => jsonRecord(stdout))),
   })
-}
 
 export const identifyQueuedImplementTarget = (input: {
   readonly sessionId: string
   readonly serverUrl: string
   readonly local: boolean
   readonly client: Pick<ReturnType<typeof OpenCode.make>, "server">
-  readonly expectedPid?: number
 }) =>
   identifyTarget({
     ...input,

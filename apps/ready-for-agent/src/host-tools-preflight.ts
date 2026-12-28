@@ -1,4 +1,3 @@
-import { isKeymaxxerAvailable } from "@ready-for-agent/keymaxxer-service"
 import { FORGES, type Forge, isForge } from "@ready-for-agent/lifecycle-model"
 
 type HostTool = {
@@ -50,13 +49,6 @@ export type HostToolsPreflightOptions = {
   readonly repositoryForges?: ReadonlyArray<string>
   /** Injectable for tests; defaults to reading `process.env`. */
   readonly hasEnvVar?: (name: string) => boolean
-  /**
-   * When true, Keymaxxer can actually run (existing sidecar URL or
-   * available entrypoint), so a vault secret may already exist or be
-   * stored from the repo card. When false/omitted, an Azure Repository
-   * still requires `AZURE_DEVOPS_EXT_PAT`.
-   */
-  readonly keymaxxerEnabled?: boolean
 }
 
 export type HostToolsPreflightResult =
@@ -96,27 +88,6 @@ const defaultHasEnvVar = (name: string): boolean => {
   return typeof value === "string" && value.trim() !== ""
 }
 
-/**
- * Whether Keymaxxer will actually run for this process: not explicitly
- * disabled, and either a sidecar URL is already set or Keymaxxer is
- * available to spawn one. Same predicate as production lifecycle mode.
- */
-export const keymaxxerCanResolveVault = (
-  environment: Partial<Record<string, string | undefined>> = process.env,
-  keymaxxerAvailable: (
-    environment: Partial<Record<string, string | undefined>>,
-  ) => boolean = isKeymaxxerAvailable,
-): boolean => {
-  const explicitlyDisabled =
-    environment.KEYMAXXER_ENABLED?.trim().toLowerCase() === "false"
-  const existingUrl = environment.KEYMAXXER_SIDECAR_URL?.trim()
-  return (
-    !explicitlyDisabled &&
-    ((existingUrl !== undefined && existingUrl !== "") ||
-      keymaxxerAvailable(environment))
-  )
-}
-
 export const checkHostTools = (
   commandExists: (command: string) => boolean,
   options: HostToolsPreflightOptions = {},
@@ -134,10 +105,9 @@ export const checkHostTools = (
     (tool) => !commandExists(tool.name),
   )
 
-  const azureDevOpsCredentialResolved =
-    hasEnvVar(AZURE_DEVOPS_PAT_ENV_VAR) || options.keymaxxerEnabled === true
   const missingEnvRequirements: ReadonlyArray<HostTool> =
-    repositoryForges.includes("azure-devops") && !azureDevOpsCredentialResolved
+    repositoryForges.includes("azure-devops") &&
+    !hasEnvVar(AZURE_DEVOPS_PAT_ENV_VAR)
       ? [AZURE_DEVOPS_ENV_REQUIREMENT]
       : []
 
@@ -153,7 +123,6 @@ export const checkHostTools = (
     "",
     "Install the tools above, then run ready-for-agent again.",
     "Agent Backend executables are checked after start and never block the Harness UI.",
-    "Keymaxxer is optional and does not block start.",
   ]
 
   return {

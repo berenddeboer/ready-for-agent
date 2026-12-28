@@ -7,12 +7,12 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { discoverOpenCodeHandoffEndpoint } from "../src/lib/opencode-v2-client.js"
-import { openCodeBasicAuthHeaders } from "../src/lib/owned-server.js"
 import {
   mintOpenCodeSessionHandoff,
   selectOpenCodeHandoffServer,
 } from "../src/lib/session-handoff.js"
 import { openCodeSessionWebUrl } from "../src/lib/session-web-url.js"
+import { openCodeBasicAuthHeaders } from "../src/lib/temporary-server.js"
 import { describe, expect, it } from "bun:test"
 
 const passwordFor = () => `handoff-${crypto.randomUUID()}`
@@ -158,7 +158,7 @@ describe("OpenCode session handoff against an isolated V2 server", () => {
       try {
         const selected = selectOpenCodeHandoffServer({
           connection: {
-            kind: "dedicated",
+            kind: "explicit",
             baseUrl: target.baseUrl,
             headers: openCodeBasicAuthHeaders(target.password),
           },

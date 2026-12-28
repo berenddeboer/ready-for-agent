@@ -8,7 +8,6 @@ import {
   type AgentBackendError,
   AgentBackendMalformedOutputError,
   AgentBackendNotInstalledError,
-  AgentBackendTimeoutError,
   type AgentTurnResult,
   type AttachedImplementStop,
   type ContinueTurnInput,
@@ -24,7 +23,6 @@ import {
 } from "@ready-for-agent/agent-backend"
 import {
   buildCommandApiArgs,
-  buildCommandApiRequest,
   buildCreateSessionApiArgs,
   buildModelCatalogApiArgs,
   buildRunArgs,
@@ -52,7 +50,6 @@ import {
 } from "./opencode-db-path.js"
 import { readRegisteredEndpoint } from "./opencode-v2-client.js"
 import { classifyOpencodeReadError } from "./opencode-v2-compatibility.js"
-import { startTemporaryOpenCodeServer } from "./owned-server.js"
 import { parseAssistantTextFromLine } from "./parse-assistant-text.js"
 import { parseCommandTaskResultFromLine } from "./parse-command-task-result.js"
 import {
@@ -100,6 +97,7 @@ import {
   makeStartupReaderResolver,
   observeOpencodeStartupActivity,
 } from "./startup-activity.js"
+import { startTemporaryOpenCodeServer } from "./temporary-server.js"
 import type { OpencodeLayerOptions } from "./types.js"
 
 const DEFAULT_TIMEOUT = Duration.minutes(30)
@@ -117,63 +115,6 @@ const OPENCODE_BACKEND = {
   label: "OpenCode",
 } as const
 
-const submitOwnedOpenCodeCommand = (
-  input: Parameters<typeof buildCommandApiRequest>[0] & {
-    readonly server: NonNullable<OpencodeLayerOptions["dedicatedServer"]>
-    readonly timeout: Duration.Input
-  },
-) => {
-  const { path, body, directory } = buildCommandApiRequest(input)
-  const unconfirmed = `OpenCode did not confirm the Agent Command for session ${input.sessionId}. It may have been accepted; the harness did not resend it.`
-  const uncertain = () => new AgentBackendConfigError({ message: unconfirmed })
-
-  return Effect.tryPromise({
-    try: async (signal) => {
-      const response = await fetch(new URL(path, input.server.baseUrl), {
-        method: "POST",
-        headers: {
-          ...input.server.headers,
-          "content-type": "application/json",
-          "x-opencode-directory": encodeURIComponent(directory),
-        },
-        body,
-        signal,
-        // The known loopback endpoint is the only recipient of this POST.
-        proxy: false,
-        redirect: "error",
-        keepalive: false,
-      })
-      await response.arrayBuffer()
-      return response.status
-    },
-    // Client failures may include the payload or credentials. Do not log them
-    // or retry: OpenCode may already have applied the POST.
-    catch: uncertain,
-  }).pipe(
-    Effect.flatMap((status) =>
-      status === 204
-        ? Effect.void
-        : Effect.fail(
-            status >= 400 && status < 500
-              ? new AgentBackendConfigError({
-                  message: `OpenCode rejected the Agent Command for session ${input.sessionId} (HTTP ${status}).`,
-                })
-              : uncertain(),
-          ),
-    ),
-    Effect.timeoutOrElse({
-      duration: input.timeout,
-      orElse: () =>
-        new AgentBackendTimeoutError({
-          cwd: directory,
-          timeoutMs: Duration.toMillis(input.timeout),
-          sessionId: input.sessionId,
-          message: unconfirmed,
-        }),
-    }),
-  )
-}
-
 export type OpencodeLayerError = OpencodeConfigError
 
 /**
@@ -188,7 +129,6 @@ export const Opencode = {
         const binary = options.binary ?? DEFAULT_BINARY
         const defaultTimeout = options.defaultTimeout ?? DEFAULT_TIMEOUT
         const environment = yield* makeOpencodeEnvironment({
-          keymaxxerMcpUrl: options.keymaxxerMcpUrl,
           environment: options.environment,
         }).pipe(
           Effect.mapError(
@@ -240,33 +180,8 @@ export const Opencode = {
             }),
           )
 
-        const dedicated = options.dedicatedServer
-        const blockedReason = options.openCodeBlockedReason
-        const explicitServerUrl = dedicated?.baseUrl ?? options.server?.baseUrl
-        const readerServer =
-          dedicated === undefined
-            ? options.server
-            : {
-                baseUrl: dedicated.baseUrl,
-                headers: dedicated.headers,
-              }
-
-        const requireOwnedServer = (): Effect.Effect<
-          void,
-          AgentBackendConfigError
-        > => {
-          if (blockedReason !== undefined && blockedReason.length > 0) {
-            return Effect.fail(
-              new AgentBackendConfigError({ message: blockedReason }),
-            )
-          }
-          if (dedicated === undefined) return Effect.void
-          const unavailable = dedicated.assertAvailable()
-          if (unavailable === undefined) return Effect.void
-          return Effect.fail(
-            new AgentBackendConfigError({ message: unavailable }),
-          )
-        }
+        const readerServer = options.server
+        const explicitServerUrl = readerServer?.baseUrl
 
         const inspect = Effect.fn("Opencode.inspect")(function* (
           input: InspectInput,
@@ -274,7 +189,6 @@ export const Opencode = {
           const timeout = input.timeout ?? defaultTimeout
           const timeoutMs = Duration.toMillis(Duration.fromInputUnsafe(timeout))
           const settleWindowMs = Math.min(CATALOG_SETTLE_TIMEOUT_MS, timeoutMs)
-          yield* requireOwnedServer()
           yield* assertOpenCodeV2({ cwd: input.cwd, timeout })
           const env = turnEnvironment(input.cwd)
 
@@ -346,10 +260,6 @@ export const Opencode = {
           // V2 `opencode run` resolves the project from PWD before process cwd.
           // Inherited PWD is the Harness directory, so each turn must pin it.
           PWD: cwd,
-          // CLI `--server` auth. Memory-only; not written to config files.
-          ...(dedicated === undefined
-            ? {}
-            : { OPENCODE_PASSWORD: dedicated.password }),
         })
 
         const captureAt =
@@ -374,14 +284,13 @@ export const Opencode = {
 
         const implementConnection = (cwd: string, startShared: boolean) =>
           Effect.gen(function* () {
-            yield* requireOwnedServer()
             const env = turnEnvironment(cwd)
             if (explicitServerUrl !== undefined) {
               return {
                 kind: "attached" as const,
                 url: explicitServerUrl,
                 env,
-                local: dedicated !== undefined,
+                local: false,
               }
             }
             // Use normal CLI discovery/startup. Then pin this invocation and
@@ -475,9 +384,6 @@ export const Opencode = {
               serverUrl: connection.url,
               local: connection.local,
               client,
-              ...(dedicated === undefined
-                ? {}
-                : { expectedPid: dedicated.pid }),
             })
             yield* requireOriginalImplementServer(input, current)
             return client
@@ -526,7 +432,6 @@ export const Opencode = {
                 serverUrl: connection.url,
                 local: connection.local,
                 capture,
-                ownedServer: dedicated,
               })
               yield* requireOriginalImplementServer(input, current)
             }
@@ -577,9 +482,6 @@ export const Opencode = {
                   serverUrl: connection.url,
                   local: connection.local,
                   client,
-                  ...(dedicated === undefined
-                    ? {}
-                    : { expectedPid: dedicated.pid }),
                 })
                 yield* requireOriginalImplementServer(input, current)
               }
@@ -629,7 +531,7 @@ export const Opencode = {
         ): I =>
           machineOfDirectory(input.cwd) === undefined
             ? input
-            : { ...input, cwd: dedicated?.remoteSessionDirectory ?? homedir() }
+            : { ...input, cwd: options.remoteSessionDirectory ?? homedir() }
 
         /**
          * Run a turn in the checkout its directory names. A remote session is
@@ -644,23 +546,22 @@ export const Opencode = {
           const machine = machineOfDirectory(input.cwd)
           if (machine === undefined) return run(input)
           return Effect.gen(function* () {
-            yield* requireOwnedServer()
-            if (dedicated?.remoteSessionDirectory === undefined)
+            if (options.remoteCheckoutServer === undefined)
               return yield* new AgentBackendConfigError({
-                message:
-                  "A remote checkout requires the harness-owned OpenCode server.",
+                message: "This Harness has no remote checkout support.",
               })
+            const server = yield* options.remoteCheckoutServer
             const place = Effect.gen(function* () {
               const sessionId =
                 input.sessionId ??
-                (yield* createRemoteSession(dedicated, input.cwd))
+                (yield* createRemoteSession(server, input.cwd))
               if (input.sessionId !== undefined)
-                yield* assignRemoteSession(dedicated, input.cwd, sessionId)
-              yield* enterRemoteCheckout(dedicated, machine, sessionId)
+                yield* assignRemoteSession(server, input.cwd, sessionId)
+              yield* enterRemoteCheckout(server, machine, sessionId)
               return sessionId
             })
             return yield* whileConnected(
-              dedicated,
+              server,
               machine,
               place.pipe(
                 Effect.flatMap((sessionId) =>
@@ -683,15 +584,6 @@ export const Opencode = {
               readonly reservedSessionId?: string
             },
         ): Effect.Effect<AgentTurnResult, AgentBackendError> => {
-          const unavailable =
-            blockedReason !== undefined && blockedReason.length > 0
-              ? blockedReason
-              : dedicated?.assertAvailable()
-          if (unavailable !== undefined) {
-            return Effect.fail(
-              new AgentBackendConfigError({ message: unavailable }),
-            )
-          }
           const command = input.command
           const scopedReply =
             command === undefined && Boolean(input.replyToPromptOnly)
@@ -733,7 +625,6 @@ export const Opencode = {
           const timeout = input.timeout ?? defaultTimeout
           if (
             command !== undefined &&
-            dedicated === undefined &&
             commandBodyExceedsArgvLimit({
               command,
               prompt,
@@ -902,9 +793,6 @@ export const Opencode = {
                   serverUrl: connection.url,
                   local: connection.local,
                   client,
-                  ...(dedicated === undefined
-                    ? {}
-                    : { expectedPid: dedicated.pid }),
                 })
                 return yield* runQueuedPrompt({
                   client,
@@ -1002,7 +890,6 @@ export const Opencode = {
                     serverUrl: connection.url,
                     local: connection.local,
                     capture,
-                    ownedServer: dedicated,
                   })
                   // Implement needs the original process. Other turns only
                   // need the session idle at the configured address, or a
@@ -1036,21 +923,6 @@ export const Opencode = {
                   command,
                   prompt,
                   directory: input.cwd,
-                }
-                if (dedicated !== undefined) {
-                  const assistantText = yield* stoppable(
-                    sessionId,
-                    submitOwnedOpenCodeCommand({
-                      ...request,
-                      server: dedicated,
-                      timeout,
-                    }).pipe(
-                      Effect.andThen(
-                        collectCommandResult(turnCapture, sessionId, command),
-                      ),
-                    ),
-                  )
-                  return { sessionId, assistantText }
                 }
                 turnArgs = withOpenCodeServer(
                   buildCommandApiArgs(request),
@@ -1228,8 +1100,7 @@ export const Opencode = {
           continueTurn: Effect.fn("Opencode.continueTurn")(
             (input: ContinueTurnInput) =>
               inCheckout(input, (placed) =>
-                placed.trackImplementStop !== undefined ||
-                (dedicated !== undefined && placed.command !== undefined)
+                placed.trackImplementStop !== undefined
                   ? runTurn(placed)
                   : retrySilentKnownSessionStartup(() => runTurn(placed), {
                       sessionId: placed.sessionId,
@@ -1242,7 +1113,6 @@ export const Opencode = {
       }),
     ),
 
-  /** Test/integration helper with Keymaxxer enabled by default. */
-  layerForTests: (keymaxxerMcpUrl = "http://127.0.0.1:6057/test-cap/mcp") =>
-    Opencode.layer({ keymaxxerMcpUrl }),
+  /** Test/integration helper. */
+  layerForTests: () => Opencode.layer({}),
 }

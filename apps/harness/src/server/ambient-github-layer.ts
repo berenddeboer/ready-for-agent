@@ -9,11 +9,10 @@ import {
   Option,
 } from "effect"
 import { identity } from "effect/Function"
-import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { ChildProcessSpawner } from "effect/process"
 import { DbService } from "@ready-for-agent/db-service"
-import { extractErrorCode } from "@ready-for-agent/forge-contract"
 import {
-  GITHUB_CLI_AUTHENTICATION_ERROR_MESSAGE,
+  GITHUB_HOST,
   type GitHubOperationOptions,
   type GitHubRepository,
   GitHubRequestError,
@@ -21,8 +20,11 @@ import {
   type GitHubServiceError,
   type GitHubServiceShape,
   type GitHubThrottledError,
+  githubCliLoginError,
+  githubCliLoginRemedy,
   isGitHubThrottledError,
   makeGitHubServiceFromToken,
+  resolveGitHubCliToken,
 } from "@ready-for-agent/github-service"
 import {
   GitHubCredentialRecovery,
@@ -33,7 +35,9 @@ import {
   type GitHubOperationOrigin,
 } from "./github-operation-coordinator.js"
 
-/** Unit key for the process-wide ambient GitHub CLI token cache. */
+/** How long to use a token before asking `gh` for it again. */
+const TOKEN_REUSE = Duration.minutes(1)
+/** Unit key for the process-wide GitHub CLI token cache. */
 const TOKEN_CACHE_KEY = true as const
 
 const ciRepairUnavailable = Effect.fail(
@@ -65,15 +69,6 @@ const repositoryKey = (repository: {
     repository.forgeHost.toLowerCase(),
     repository.projectPath.toLowerCase(),
   ].join("\0")
-
-const authenticationError = (cause: unknown) => {
-  const code = extractErrorCode(cause)
-  return new GitHubRequestError({
-    message: GITHUB_CLI_AUTHENTICATION_ERROR_MESSAGE,
-    cause,
-    ...(code !== undefined ? { code } : {}),
-  })
-}
 
 export const ambientGitHubLayer = (options: {
   readonly workspaceRoot: string
@@ -113,42 +108,37 @@ export const ambientGitHubLayer = (options: {
             () => clock.currentTimeMillisUnsafe(),
           ))
 
-      const resolveGhToken = Effect.fn("AmbientGitHub.resolveGhToken")(
-        function* () {
-          const output = yield* spawner
-            .string(
-              ChildProcess.make("gh", ["auth", "token"], {
-                cwd: options.workspaceRoot,
-                stdin: "ignore",
-                stderr: "inherit",
-              }),
+      const injectedResolveToken = options.resolveToken
+      const resolveToken = Effect.fn("AmbientGitHub.resolveToken")(() =>
+        injectedResolveToken === undefined
+          ? resolveGitHubCliToken(GITHUB_HOST, {
+              cwd: options.workspaceRoot,
+            }).pipe(
+              Effect.provideService(
+                ChildProcessSpawner.ChildProcessSpawner,
+                spawner,
+              ),
             )
-            .pipe(Effect.timeout(Duration.seconds(60)))
-          const token = output.trim()
-          if (token === "") {
-            return yield* authenticationError(
-              "GitHub CLI did not return an authentication token",
-            )
-          }
-          return token
-        },
-        Effect.mapError(authenticationError),
+          : Effect.tryPromise({
+              try: injectedResolveToken,
+              catch: (cause) =>
+                githubCliLoginError(
+                  `The GitHub CLI has no login for ${GITHUB_HOST}. ${githubCliLoginRemedy()}`,
+                  cause,
+                ),
+            }),
       )
 
-      const injectedResolveToken = options.resolveToken
-      const resolveToken =
-        injectedResolveToken === undefined
-          ? resolveGhToken
-          : Effect.fn("AmbientGitHub.resolveInjectedToken")(function* () {
-              return yield* Effect.tryPromise({
-                try: injectedResolveToken,
-                catch: authenticationError,
-              })
-            })
+      // Ambient authentication has one process-wide credential. A 401 or a
+      // repository-unavailable (wrong-account token that still authenticates)
+      // means every Repository-scoped identity derived from it is stale, even
+      // when a different Repository observed the failure.
+      let invalidateAuthenticatedUsers: Effect.Effect<void> = Effect.void
 
       // Single-flight success cache: concurrent callers share one lookup;
-      // failures expire immediately (TTL zero, not reused); success lives until
-      // a 401 or repository-unavailable invalidate. Cache.get is forked into the
+      // failures expire immediately (TTL zero, not reused); success lives for a
+      // minute, so `gh auth switch` takes effect, or until a 401 or
+      // repository-unavailable invalidate. Cache.get is forked into the
       // layer scope so canceling one requester cannot abort a shared in-flight
       // lookup for joiners. The join stays interruptible: Effect 4 closes a
       // ManagedRuntime's fiber scope before this layer scope, and the GitHub
@@ -156,12 +146,21 @@ export const ambientGitHubLayer = (options: {
       // shutdown on the scope-owned lookup. Nested consumers must build this
       // layer with Layer.buildWithScope (not a short-lived Effect.provide) so
       // that scope stays open.
+      let latestToken: string | undefined
       const tokenCache = yield* Cache.makeWith(
-        (_key: typeof TOKEN_CACHE_KEY) => resolveToken(),
+        (_key: typeof TOKEN_CACHE_KEY) =>
+          resolveToken().pipe(
+            Effect.tap((token) => {
+              const replaced =
+                latestToken !== undefined && latestToken !== token
+              latestToken = token
+              return replaced ? invalidateAuthenticatedUsers : Effect.void
+            }),
+          ),
         {
           capacity: 1,
           timeToLive: (exit) =>
-            Exit.isSuccess(exit) ? Duration.infinity : Duration.zero,
+            Exit.isSuccess(exit) ? TOKEN_REUSE : Duration.zero,
         },
       )
 
@@ -174,12 +173,6 @@ export const ambientGitHubLayer = (options: {
         },
       )
 
-      // Ambient authentication has one process-wide credential. A 401 or a
-      // repository-unavailable (wrong-account token that still authenticates)
-      // means every Repository-scoped identity derived from it is stale, even
-      // when a different Repository observed the failure.
-      let invalidateAuthenticatedUsers: Effect.Effect<void> = Effect.void
-
       const coordinated = <A>(
         origin: GitHubOperationOrigin,
         operation: Effect.Effect<A, GitHubServiceError>,
@@ -191,7 +184,7 @@ export const ambientGitHubLayer = (options: {
             Effect.catchIf(isGitHubThrottledError, (throttle) =>
               Effect.fail(coordinator.reportThrottle(throttle)),
             ),
-            recordGitHubAuthentication(db, "ambient"),
+            recordGitHubAuthentication(db),
             // A refresh deadline covers everything holding the permit,
             // including an authentication write waiting on SQLite.
             refreshDeadlineMs !== undefined ? Effect.interruptible : identity,
@@ -199,9 +192,8 @@ export const ambientGitHubLayer = (options: {
         })
 
       const reportAuthenticationFailure = (repository: GitHubRepository) =>
-        recovery.reportFailure({
-          account: null,
-          probe: coordinated(
+        recovery.reportFailure(
+          coordinated(
             "polling",
             Effect.gen(function* () {
               // Bypass both caches: a probe must check the current CLI token
@@ -215,7 +207,7 @@ export const ambientGitHubLayer = (options: {
               ).getAuthenticatedUserLogin(repository, { origin: "polling" })
             }),
           ),
-        })
+        )
 
       const run = Effect.fn("AmbientGitHub.runAuthenticated")(function* <A>(
         repository: GitHubRepository,
@@ -293,7 +285,9 @@ export const ambientGitHubLayer = (options: {
           const lookup = authenticatedUserLookupsByCacheKey.get(key)
           if (lookup === undefined) {
             return Effect.fail(
-              authenticationError("Missing Repository identity cache key"),
+              new GitHubRequestError({
+                message: "Missing Repository identity cache key",
+              }),
             )
           }
           return authenticated(lookup.origin, lookup.repository, (service) =>

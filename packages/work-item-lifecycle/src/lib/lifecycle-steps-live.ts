@@ -12,7 +12,6 @@ import { AzureDevOpsService } from "@ready-for-agent/azure-devops-service"
 import { DbService } from "@ready-for-agent/db-service"
 import { GitHubService } from "@ready-for-agent/github-service"
 import { GitLabService } from "@ready-for-agent/gitlab-service"
-import { KeymaxxerService } from "@ready-for-agent/keymaxxer-service"
 import { LinearService } from "@ready-for-agent/linear-service"
 import { assessChanges } from "./assess-changes.js"
 import {
@@ -67,7 +66,6 @@ import { validateSpec } from "./validate-spec.js"
 
 type StepServices =
   | DbService
-  | KeymaxxerService
   | FileSystem.FileSystem
   | Path.Path
   | ChildProcessSpawner.ChildProcessSpawner
@@ -82,7 +80,7 @@ type StepServices =
 /**
  * Production LifecycleSteps: Create Worktree through local cleanup, including
  * Assess Changes (git then optional OpenCode confirm) and Close Issue for
- * No-Change Outcomes. Captures platform, database, Keymaxxer, GitHub, GitLab,
+ * No-Change Outcomes. Captures platform, database, GitHub, GitLab,
  * Azure DevOps, Active Agent Backend, and Agent Backend services so handlers
  * remain `Effect<A, E>` with no requirements.
  */
@@ -90,7 +88,6 @@ export const LifecycleStepsLive = Layer.effect(
   LifecycleSteps,
   Effect.gen(function* () {
     const db = yield* DbService
-    const keymaxxer = yield* KeymaxxerService
     const checkout = yield* CheckoutExecution
     const remoteCheckout = yield* RemoteCheckout
     const fs = yield* FileSystem.FileSystem
@@ -196,7 +193,6 @@ export const LifecycleStepsLive = Layer.effect(
 
     const services = Layer.mergeAll(
       Layer.succeed(DbService, db),
-      Layer.succeed(KeymaxxerService, keymaxxer),
       Layer.succeed(CheckoutExecution, checkout),
       Layer.succeed(RemoteCheckout, remoteCheckout),
       Layer.succeed(SharedCapacityGate, gate),

@@ -1,9 +1,6 @@
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { Effect, Schema } from "effect"
-import { KeymaxxerError, SecretName } from "@ready-for-agent/keymaxxer-service"
-import { startOwnedOpenCodeServer } from "@ready-for-agent/opencode"
 import {
   type MachineConnection,
   connectRecordedCheckout,
@@ -16,6 +13,8 @@ import { sendCheckoutCredential } from "../src/server/remote-checkout-credential
 import { expect, spyOn, test } from "bun:test"
 
 const token = "synthetic_github_token"
+/** The operator signed in again while the MicroVM existed. */
+const nextToken = "synthetic_next_token"
 const id = "mvm-test"
 /** AWS gives a MicroVM's hostname an ID unrelated to its own. */
 const endpointHost =
@@ -91,10 +90,6 @@ async function scenario(mode: string) {
     },
   })
   let worker: Bun.Subprocess<"ignore", "pipe", "pipe"> | undefined
-  let owned: Awaited<ReturnType<typeof startOwnedOpenCodeServer>> | undefined
-  let startOwned:
-    | (() => ReturnType<typeof startOwnedOpenCodeServer>)
-    | undefined
   let checkout: Awaited<ReturnType<typeof launchRemoteCheckout>> | undefined
   try {
     runGit(source, "init", "-b", "integration")
@@ -119,6 +114,7 @@ case "$1" in
 esac
 `,
     )
+    await script(join(guest, "gh"), `#!/bin/sh\nprintf '%s' "$GH_TOKEN $*"\n`)
     await writeFile(
       join(source, "bootstrap.sh"),
       `#!/bin/sh
@@ -209,45 +205,10 @@ else
 fi
 `,
     )
-    // The ordinary suite simulates OpenCode's peer; the optional baseline
-    // run below exercises the very same tunnel against native protocol 3.
-    if (process.env.RFA_REMOTE_TEST_OPENCODE && mode === "success") {
-      const build = await Bun.build({
-        entrypoints: [
-          join(
-            import.meta.dir,
-            "../../../packages/opencode/src/lib/machine-worker.ts",
-          ),
-        ],
-        target: "bun",
-        outdir: guest,
-        define: { __dirname: "import.meta.dir" },
-        naming: { asset: "[name].[ext]" },
-      })
-      expect(build.success).toBe(true)
-      const environment = {
-        HOME: host,
-        PATH: originalPath,
-        XDG_CONFIG_HOME: join(host, "config"),
-        XDG_DATA_HOME: join(host, "data"),
-        XDG_STATE_HOME: join(host, "state"),
-        XDG_CACHE_HOME: join(host, "cache"),
-        OPENCODE_FLAGS: "machines",
-        OPENCODE_DISABLE_AUTOUPDATE: "1",
-        OPENCODE_DISABLE_MODELS_FETCH: "1",
-      }
-      startOwned = () =>
-        startOwnedOpenCodeServer({
-          binary: process.env.RFA_REMOTE_TEST_OPENCODE,
-          keymaxxerMcpUrl: `${api.url.origin}/unused`,
-          environment,
-          cwd: host,
-        })
-      owned = await startOwned()
-    } else {
-      await writeFile(
-        join(guest, "machine-worker.js"),
-        `
+    // This simulates OpenCode's peer. The CLI contract runs a real one.
+    await writeFile(
+      join(guest, "machine-worker.js"),
+      `
 // Like the real worker, it is invited once and reconnects without invitation.
 const invitation = await Bun.stdin.text()
 const paired = await Bun.file("paired").exists()
@@ -261,8 +222,7 @@ socket.onmessage = ({ data }) => {
   socket.send(Buffer.from("paired"))
 }
 `,
-      )
-    }
+    )
     // The worker image bundles this entry and its sibling Machine executable.
     await Bun.write(
       join(guest, "checkout-server.ts"),
@@ -366,63 +326,37 @@ if (${mode === "relay-backpressure"}) {
         })
       },
     }
-    await script(
-      join(host, "curl"),
-      `#!${process.execPath}
-const config = await Bun.file(process.argv[process.argv.indexOf("--config") + 1]).text()
-if (config.includes("${token}")) process.exit(9)
-const lines = config.trim().split("\\n")
-const url = new URL(JSON.parse(lines[0].slice("url = ".length)))
-if (url.origin !== "https://${endpointHost}") process.exit(8)
-const headers = lines.slice(1).map(line => JSON.parse(line.slice("header = ".length)).split(": "))
-const body = await Bun.stdin.text()
-const response = await fetch("${vmUrl}" + url.pathname, { method: "POST", headers, body })
-process.stdout.write(String(response.status))
-`,
-    )
+    const send =
+      (login: string) =>
+      async (request: {
+        url: string
+        headers: Record<string, string>
+        signal?: AbortSignal
+      }) => {
+        sends += 1
+        await sendCheckoutCredential({
+          ...request,
+          token: login,
+          fetch: async (url, init) => {
+            expect(new URL(url).origin).toBe(`https://${endpointHost}`)
+            return fetch(vmUrl + new URL(url).pathname, init)
+          },
+        })
+      }
     const attempt = scope.launch({
       settings,
       project,
       branch,
-      openCode: owned ?? { baseUrl: api.url.origin, headers: {} },
+      openCode: { baseUrl: api.url.origin, headers: {} },
       attemptsDirectory: join(host, "attempts"),
       network,
       awsBinary: join(host, "aws"),
-      async sendCredential(request) {
-        sends += 1
-        await sendCheckoutCredential({
-          ...request,
-          secret: Schema.decodeUnknownSync(SecretName)("REPOSITORY_TOKEN"),
-          cwd: host,
-          keymaxxer: {
-            runWithSecrets: (input) =>
-              Effect.promise(async () => {
-                expect(input.command).not.toContain(token)
-                const proc = Bun.spawn(["sh", "-ec", input.command], {
-                  cwd: host,
-                  stdin: "ignore",
-                  stdout: "pipe",
-                  stderr: "pipe",
-                  env: {
-                    PATH: `${host}:${originalPath}`,
-                    REPOSITORY_TOKEN: token,
-                  },
-                })
-                const [exitCode, stdout, stderr] = await Promise.all([
-                  proc.exited,
-                  new Response(proc.stdout).text(),
-                  new Response(proc.stderr).text(),
-                ])
-                return { exitCode, stdout, stderr }
-              }),
-          },
-        })
-      },
+      sendCredential: send(token),
     })
     const failure = new Map([
       ["missing-task", "declaring a bootstrap task"],
       ["failed-bootstrap", "mise bootstrap failed"],
-      ["github-auth", "GitHub rejected the repository token"],
+      ["github-auth", "GitHub rejected your GitHub CLI login"],
       ["untrusted-endpoint", "did not return a trusted HTTPS"],
       ["aws-auth", "AWS rejected MicroVM ingress authentication"],
       ["connection", "Machine connection failed"],
@@ -479,7 +413,9 @@ process.stdout.write(String(response.status))
       const reconnect = () =>
         reconnectRemoteCheckout({
           ...microvm,
-          openCode: owned ?? { baseUrl: api.url.origin, headers: {} },
+          openCode: { baseUrl: api.url.origin, headers: {} },
+          project,
+          sendCredential: send(nextToken),
           connectCheckout: (input) =>
             connectRecordedCheckout({ ...input, network }),
         })
@@ -487,11 +423,6 @@ process.stdout.write(String(response.status))
       checkout.connection.close()
       await suspendRecordedMicrovm(microvm)
       expect(await checkout.connection.isAlive()).toBe(false)
-      if (owned) {
-        // The pairing also outlives the Harness's OpenCode server.
-        await owned.dispose()
-        owned = await startOwned?.()
-      }
       const resumed: MachineConnection = await reconnect()
       expect(await resumed.isAlive()).toBe(true)
       // The MicroVM has not noticed that this connection is gone.
@@ -499,6 +430,30 @@ process.stdout.write(String(response.status))
       expect(await replacement.isAlive()).toBe(true)
       expect(await resumed.isAlive()).toBe(false)
       expect(await Bun.file(join(repo, "unpushed")).text()).toBe("kept\n")
+      // Git and gh in the checkout now use the operator's current login.
+      // Never the credentials of whoever runs this test: only this checkout's
+      // own configuration counts, and a failure prints no credential.
+      const credential = Bun.spawnSync([git, "credential", "fill"], {
+        cwd: repo,
+        env: {
+          PATH: originalPath,
+          HOME: guest,
+          GIT_CONFIG_GLOBAL: "/dev/null",
+          GIT_CONFIG_NOSYSTEM: "1",
+          GIT_TERMINAL_PROMPT: "0",
+          GIT_ASKPASS: "false",
+        },
+        stdin: Buffer.from(
+          `protocol=https\nhost=github.com\npath=${project}.git\n\n`,
+        ),
+      })
+      expect(
+        credential.stdout.toString().includes(`password=${nextToken}\n`),
+      ).toBe(true)
+      expect(
+        Bun.spawnSync([join(root, "bin/gh"), "api", "user"]).stdout.toString(),
+      ).toBe(`${nextToken} api user`)
+      expect((await stat(join(root, ".github-token"))).mode & 0o777).toBe(0o600)
       replacement.close()
       await checkout.dispose()
     }
@@ -524,8 +479,13 @@ process.stdout.write(String(response.status))
     expect(sends).toBe(
       mode === "aws-auth" || mode === "untrusted-endpoint" || launchUnconfirmed
         ? 0
-        : 1,
+        : failure
+          ? 1
+          : 3,
     )
+    // A checkout that could not be prepared keeps no credential.
+    if (["missing-task", "failed-bootstrap", "github-auth"].includes(mode))
+      expect(await Bun.file(join(root, ".github-token")).exists()).toBe(false)
     expect(await Bun.file(join(host, "terminated")).exists()).toBe(
       !terminationFails && !launchUnconfirmed,
     )
@@ -544,12 +504,11 @@ process.stdout.write(String(response.status))
     }
     worker.kill()
     await worker.exited
-    expect(
-      [journal, calls, report, ...(await workerOutput)].join(""),
-    ).not.toContain(token)
+    const diagnostics = [journal, calls, report, ...(await workerOutput)]
+    for (const secret of [token, nextToken])
+      expect(diagnostics.join("")).not.toContain(secret)
   } finally {
     await scope.dispose()
-    await owned?.dispose()
     api.stop(true)
     worker?.kill()
     await worker?.exited
@@ -578,68 +537,76 @@ for (const mode of [
   test(`remote checkout: ${mode}`, () => scenario(mode), 30_000)
 
 test.each([
-  ["Keymaxxer sidecar request failed: timed out", /Keymaxxer was busy.*Retry/],
-  [
-    "Keymaxxer sidecar request failed",
-    /^Could not send the configured GitHub credential through Keymaxxer\.$/,
-  ],
-])("credential send failure: %s", async (message, expected) => {
-  await expect(
-    sendCheckoutCredential({
-      secret: "REPOSITORY_TOKEN",
-      cwd: tmpdir(),
-      url: `https://${endpointHost}/checkout`,
-      headers: {},
-      keymaxxer: {
-        runWithSecrets: () =>
-          Effect.fail(
-            new KeymaxxerError({ operation: "runWithSecrets", message }),
-          ),
-      },
-    }),
-  ).rejects.toThrow(expected)
-})
-
-test.each([
   {
-    name: "Keymaxxer failure",
-    run: Effect.fail(
-      new KeymaxxerError({
-        operation: "runWithSecrets",
-        message: "Keymaxxer sidecar request failed",
-        reason: "HTTP 500",
-      }),
-    ),
-    logged: ["Keymaxxer sidecar request failed", "HTTP 500"],
+    name: "an earlier worker image",
+    answer: async () => new Response(null, { status: 409 }),
+    message: "Deploy the current worker image",
+    logged: "409",
   },
   {
-    name: "curl failure",
-    run: Effect.succeed({ exitCode: 28, stdout: "000", stderr: token }),
-    logged: ["28", "000"],
+    name: "an unusable token",
+    answer: async () => new Response(token, { status: 422 }),
+    message: "gh auth status",
+    logged: "422",
   },
   {
-    name: "unexpected output",
-    run: Effect.succeed({ exitCode: 1, stdout: token, stderr: token }),
-    logged: ["exitCode"],
+    name: "AWS ingress",
+    answer: async () => new Response(null, { status: 403 }),
+    message: "AWS rejected MicroVM ingress authentication",
+    logged: "403",
   },
-])("logs why the credential was not sent: $name", async ({ run, logged }) => {
+  {
+    name: "an unexpected answer",
+    answer: async () => new Response(token, { status: 500 }),
+    message: "did not accept your GitHub login",
+    logged: "500",
+  },
+  {
+    name: "a failed connection",
+    answer: () => Promise.reject(new Error(`${endpointHost} ${token}`)),
+    message: "Could not send your GitHub login",
+    logged: "connection",
+  },
+])("reports $name without the token", async ({ answer, message, logged }) => {
   const log = spyOn(console, "log").mockImplementation(() => undefined)
   let output = ""
   try {
-    await expect(
-      sendCheckoutCredential({
-        secret: "REPOSITORY_TOKEN",
-        cwd: tmpdir(),
-        url: `https://${endpointHost}/checkout`,
-        headers: { authorization: "synthetic-header" },
-        keymaxxer: { runWithSecrets: () => run },
-      }),
-    ).rejects.toThrow()
-    output = Bun.inspect(log.mock.calls)
+    output = await sendCheckoutCredential({
+      token,
+      url: `https://${endpointHost}/checkout`,
+      headers: { authorization: "synthetic-header" },
+      fetch: answer,
+    }).then(
+      () => "Unexpected success",
+      (error: unknown) => Bun.inspect(error),
+    )
+    expect(output).toContain(message)
+    expect(Bun.inspect(log.mock.calls)).toContain(logged)
+    output += Bun.inspect(log.mock.calls)
   } finally {
     log.mockRestore()
   }
-  for (const text of logged) expect(output).toContain(text)
-  for (const text of [token, "curl", endpointHost, "synthetic-header"])
+  for (const text of [token, endpointHost, "synthetic-header"])
     expect(output).not.toContain(text)
+})
+
+test("sends the token only as the body of an HTTPS request", async () => {
+  const sent: Array<{ url: string; init: RequestInit }> = []
+  const send = (url: string) =>
+    sendCheckoutCredential({
+      token,
+      url,
+      headers: {},
+      fetch: async (target, init) => {
+        sent.push({ url: target, init })
+        return new Response(null, { status: 202 })
+      },
+    })
+  await expect(send(`http://${endpointHost}/checkout`)).rejects.toThrow("HTTPS")
+  expect(sent).toEqual([])
+  await send(`https://${endpointHost}/checkout`)
+  expect(sent).toHaveLength(1)
+  const [{ url, init }] = sent as [(typeof sent)[0]]
+  expect(init).toMatchObject({ method: "POST", body: token, redirect: "error" })
+  expect(url + JSON.stringify(init.headers)).not.toContain(token)
 })

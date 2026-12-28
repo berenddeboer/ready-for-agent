@@ -9,14 +9,6 @@ import {
   Schema,
 } from "effect"
 
-const RequiredString = Schema.String.pipe(
-  Schema.check(
-    Schema.makeFilter((value: string) =>
-      value.trim() === "" ? "Expected a non-empty string" : undefined,
-    ),
-  ),
-)
-
 const Port = Schema.FiniteFromString.pipe(
   Schema.check(Schema.isInt()),
   Schema.check(Schema.isBetween({ minimum: 1, maximum: 65_535 })),
@@ -41,25 +33,15 @@ export const environmentConfigLayer = (
 class ApplicationConfig extends Context.Service<
   ApplicationConfig,
   {
-    readonly keymaxxerSidecarUrl: string | undefined
     readonly hostToolCwd: string
   }
 >()("ready-for-agent/harness/ApplicationConfig") {
   static readonly layer = Layer.effect(
     ApplicationConfig,
     Effect.gen(function* () {
-      const enabledValue = yield* Config.option(
-        Config.String("KEYMAXXER_ENABLED"),
-      )
-      const enabled =
-        Option.getOrUndefined(enabledValue)?.trim().toLowerCase() !== "false"
-      const sidecarUrl = enabled
-        ? yield* Config.schema(RequiredString, "KEYMAXXER_SIDECAR_URL")
-        : undefined
       const home = yield* Config.option(Config.String("HOME"))
 
       return {
-        keymaxxerSidecarUrl: sidecarUrl?.trim(),
         hostToolCwd: Option.getOrUndefined(home)?.trim() || homedir(),
       }
     }),

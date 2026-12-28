@@ -36,8 +36,7 @@ export type RepositoryMembershipLiveQuery = {
 }
 
 /**
- * Actionable Repository-subscription diagnostics. Never includes secret values
- * or the Keymaxxer Sidecar capability URL.
+ * Actionable Repository-subscription diagnostics. Never includes secret values.
  */
 export type RepositoryLiveDiagnostic =
   | {

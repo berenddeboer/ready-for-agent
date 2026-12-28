@@ -603,7 +603,7 @@ export const buildRemotePushRepairPrompt = (input: {
     `The current Work Item branch is ${input.branch}. Keep this branch checked out. Do not create or switch to another branch.`,
     "Repair the problem in this checkout, for example a failing pre-push hook, and commit the repair. Do not bypass hooks.",
     "Exclude harness-owned diagnostic artifacts such as `.ready-for-agent/`.",
-    "Do not push or open a pull request. The harness does both after this turn; GitHub credentials are unavailable here.",
+    "Do not push or open a pull request. The harness does both after this turn.",
     "",
     "Bounded native failure diagnostics:",
     promptUserContentSection("diagnostics", input.diagnostics),

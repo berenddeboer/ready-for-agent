@@ -2,12 +2,9 @@ import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 import {
   Clock,
-  Config,
   Duration,
   Effect,
-  FileSystem,
-  Layer,
-  Redacted,
+  type FileSystem,
   Result,
   Schedule,
   Schema,
@@ -88,11 +85,8 @@ import {
   isGitHubAuthenticationError,
   isGitHubThrottledError,
 } from "./errors.js"
-import {
-  type GitHubCiRepairRun,
-  GitHubService,
-  type GitHubServiceShape,
-} from "./github-service.js"
+import { githubCliLoginRemedy } from "./github-cli-token.js"
+import type { GitHubCiRepairRun, GitHubServiceShape } from "./github-service.js"
 import {
   githubThrottleFromResponse,
   githubThrottleFromSuccessfulResponse,
@@ -230,6 +224,25 @@ const repositoryFromGraphqlNotFound = (
   return { owner: "", name: "" }
 }
 
+/**
+ * What the operator must do about their GitHub CLI login, when GitHub says so.
+ * GraphQL reports missing SSO or scopes in its errors, REST in a 403 body.
+ */
+const githubAccessRemedy = (cause: unknown): string | undefined => {
+  if (cause instanceof GitHubHttpError) {
+    if (cause.statusCode === 401)
+      return `GitHub rejected the GitHub CLI login: it expired or was revoked. ${githubCliLoginRemedy()}`
+    if (cause.statusCode !== 403) return undefined
+  } else if (!(cause instanceof GenqlError)) return undefined
+  if (/SAML/i.test(cause.message))
+    return "This organization requires single sign-on. Run `gh auth refresh --hostname github.com` on the Harness host and authorize the organization in the browser, or authorize the personal access token for it on GitHub."
+  if (/required scopes/i.test(cause.message))
+    return "The GitHub CLI login lacks a required scope. Run `gh auth refresh --hostname github.com --scopes repo,workflow,read:org` on the Harness host."
+  if (/resource not accessible by/i.test(cause.message))
+    return "The GitHub token has no access to this. Sign in with an account or token that has it."
+  return undefined
+}
+
 type GitHubRequestFailure =
   | GitHubRequestError
   | GitHubThrottledError
@@ -262,12 +275,14 @@ const githubRequest = <A>(
           )
         }
         const code = extractErrorCode(cause)
+        const failure =
+          options?.includeHttpMessage === true &&
+          cause instanceof GitHubHttpError
+            ? cause.message
+            : message
+        const remedy = githubAccessRemedy(cause)
         return new GitHubRequestError({
-          message:
-            options?.includeHttpMessage === true &&
-            cause instanceof GitHubHttpError
-              ? cause.message
-              : message,
+          message: remedy === undefined ? failure : `${failure}. ${remedy}`,
           cause,
           ...(code !== undefined ? { code } : {}),
           ...(cause instanceof GitHubHttpError
@@ -394,14 +409,21 @@ const classifyMergeCheckRollup = (
   return { _tag: "ok" }
 }
 
+/** GitHub wants a review the operator cannot give on their own pull request. */
+const isMissingReviewRejection = (message: string): boolean =>
+  /approving review|review from (?:a )?code owner|code owner review/i.test(
+    message,
+  )
+
 const isMergeGraphqlRejection = (error: GenqlError): boolean => {
   const message = error.message.toLowerCase()
   return (
+    isMissingReviewRejection(message) ||
+    message.includes("repository rule violations") ||
     message.includes("head branch was modified") ||
     message.includes("pull request is not mergeable") ||
     message.includes("protected branch") ||
     message.includes("required status check") ||
-    message.includes("required approving review") ||
     message.includes("merging is blocked") ||
     message.includes("merge is not allowed")
   )
@@ -3063,6 +3085,18 @@ const makeGitHubApiService = (
         return yield* new GitHubRequestError({
           message: `GitHub returned invalid mergeability after merge for ${repository.owner}/${repository.name}:${headRefName}`,
         })
+      }
+      if (
+        Result.isFailure(mutationResult) &&
+        mutationResult.failure._tag === "GitHubRequestError" &&
+        mutationResult.failure.cause instanceof GenqlError &&
+        isMissingReviewRejection(mutationResult.failure.cause.message)
+      ) {
+        return {
+          _tag: "needs_human",
+          reason: "merge_rejected",
+          message: `GitHub requires an independent review before merging ${repository.owner}/${repository.name}:${headRefName}. The Harness opened this pull request with your GitHub login, and GitHub does not let authors approve their own pull requests. Ask another reviewer to approve it, then merge it on GitHub.`,
+        } satisfies MergePullRequestResult
       }
       return {
         _tag: "needs_human",
@@ -6213,25 +6247,3 @@ export const makeGitHubServiceFromToken = (
       rerunGitHubFailedJobs(token, observingFetch, repository, runId, now),
   })
 }
-
-/** Builds a live service and optionally observes successful final-quota use. */
-export const makeGitHubServiceLive = (
-  observeThrottle?: GitHubThrottleObserver,
-): Layer.Layer<GitHubService, Config.ConfigError, FileSystem.FileSystem> =>
-  Layer.effect(
-    GitHubService,
-    Effect.gen(function* () {
-      const token = yield* Config.Redacted("GITHUB_TOKEN")
-      const fs = yield* FileSystem.FileSystem
-      const clock = yield* Clock.Clock
-      return makeGitHubServiceFromToken(
-        Redacted.value(token),
-        fetch,
-        fs,
-        observeThrottle,
-        () => clock.currentTimeMillisUnsafe(),
-      )
-    }),
-  )
-
-export const GitHubServiceLive = makeGitHubServiceLive()

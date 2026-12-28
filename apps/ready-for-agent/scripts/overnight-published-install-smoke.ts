@@ -256,12 +256,10 @@ try {
     PATH: restrictedBin,
     PORT: String(18_600 + Math.floor(Math.random() * 400)),
     SQLITE_DATABASE_PATH: databasePath,
-    KEYMAXXER_ENABLED: "false",
     NO_BROWSER: "1",
-    KEYMAXXER_ENTRYPOINT: "",
   }
 
-  for (const forbidden of ["bun", "nx", "keymaxxer", "opencode"] as const) {
+  for (const forbidden of ["bun", "nx", "opencode"] as const) {
     const which = spawnSync(
       "bash",
       ["-lc", `command -v ${forbidden} || true`],

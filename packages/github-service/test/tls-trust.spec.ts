@@ -1,10 +1,5 @@
 import { describe, expect, it } from "vitest"
 import {
-  githubHelperTlsTrust,
-  parseGitHubHelperControl,
-  serializeGitHubHelperControl,
-} from "../src/lib/github-helper-protocol.js"
-import {
   findTlsTrustCode,
   formatTlsTrustRemediation,
   isTlsTrustFailure,
@@ -48,30 +43,5 @@ describe("TLS trust helpers", () => {
     expect(message).toContain("Netskope Inc. / certadmin")
     expect(message).toContain("NODE_EXTRA_CA_CERTS")
     expect(message).toContain("OS trust store")
-  })
-
-  it("round-trips non-secret TLS trust helper control records", () => {
-    const serialized = serializeGitHubHelperControl(
-      githubHelperTlsTrust({
-        host: "api.github.com",
-        code: "SELF_SIGNED_CERT_IN_CHAIN",
-      }),
-    )
-    expect(parseGitHubHelperControl(serialized)).toEqual({
-      version: 1,
-      kind: "github-tls-trust",
-      host: "api.github.com",
-      code: "SELF_SIGNED_CERT_IN_CHAIN",
-    })
-    expect(
-      parseGitHubHelperControl(
-        JSON.stringify({
-          version: 1,
-          kind: "github-tls-trust",
-          host: "",
-          code: "SELF_SIGNED_CERT_IN_CHAIN",
-        }),
-      ),
-    ).toBeUndefined()
   })
 })

@@ -1,14 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import {
-  Config,
-  Duration,
-  Effect,
-  Layer,
-  Redacted,
-  Result,
-  Schema,
-} from "effect"
+import { Duration, Effect, Result, Schema } from "effect"
 import {
   type CiGateCatalogEntry,
   type CiGateDefinitionObservation,
@@ -23,10 +15,9 @@ import {
   extractErrorCode,
 } from "@ready-for-agent/forge-contract"
 import { GitLabProjectUnavailableError, GitLabRequestError } from "./errors.js"
-import {
-  GitLabService,
-  type GitLabServiceError,
-  type GitLabServiceShape,
+import type {
+  GitLabServiceError,
+  GitLabServiceShape,
 } from "./gitlab-service.js"
 import {
   GITLAB_CI_GATE_KIND,
@@ -2372,16 +2363,3 @@ export const makeGitLabServiceFromToken = (
   token: string,
   fetchImpl: GitLabFetch = fetch,
 ) => makeGitLabService({ token, fetch: fetchImpl })
-
-/**
- * Helper-process Live layer: reads `GITLAB_TOKEN` from the environment.
- * Keymaxxer injects the named vault secret aliased as `GITLAB_TOKEN` so the
- * raw token never enters the Harness process.
- */
-export const GitLabServiceLive = Layer.effect(
-  GitLabService,
-  Effect.gen(function* () {
-    const token = yield* Config.Redacted("GITLAB_TOKEN")
-    return makeGitLabServiceFromToken(Redacted.value(token))
-  }),
-)

@@ -739,9 +739,6 @@ function RepositoryCard({
   const dismissSettingsRef = useRef<
     (options?: { ignoreBlocker?: boolean }) => void
   >(() => {})
-  const [githubTokenCreated, setGithubTokenCreated] = useState(false)
-  const [gitlabTokenCreated, setGitlabTokenCreated] = useState(false)
-  const [azureDevOpsTokenCreated, setAzureDevOpsTokenCreated] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [awaitingRefresh, setAwaitingRefresh] = useState(false)
   const issuesChangeCountOnRefresh = useRef(issuesChangeCount)
@@ -765,7 +762,6 @@ function RepositoryCard({
   const [linearWorkflowStatuses, setLinearWorkflowStatuses] = useState(() => [
     ...repository.linearWorkflowStatuses,
   ])
-  const [linearTokenCreated, setLinearTokenCreated] = useState(false)
   const linearEnabled = issueTracker === "linear"
   const linearCredential = useQuery({
     queryKey: ["linearCredential"],
@@ -774,7 +770,7 @@ function RepositoryCard({
       const result = await graphql.query({
         linearCredential: {
           configured: true,
-          secretName: true,
+          setupInstructions: true,
           creationUrl: true,
         },
       })
@@ -859,22 +855,6 @@ function RepositoryCard({
     })
   }, [linearWorkflow.data])
 
-  const addLinearApiKey = useMutation({
-    mutationFn: async () => {
-      const result = await graphql.mutation({
-        addLinearApiKey: {
-          configured: true,
-          secretName: true,
-          creationUrl: true,
-        },
-      })
-      return result.addLinearApiKey
-    },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["linearCredential"] })
-      void queryClient.invalidateQueries({ queryKey: ["linearProjects"] })
-    },
-  })
   const [forge, setForge] = useState<Forge>(repository.forge)
   const [forgeHost, setForgeHost] = useState(repository.forgeHost)
   const [projectPath, setProjectPath] = useState(repository.projectPath)
@@ -1141,7 +1121,6 @@ function RepositoryCard({
     setIssueTracker(repository.issueTracker)
     setLinearProjectId(repository.linearProjectId ?? "")
     setLinearWorkflowStatuses([...repository.linearWorkflowStatuses])
-    setLinearTokenCreated(false)
     setWaitForReadyForReviewChecks(repository.waitForReadyForReviewChecks)
     setAutomaticCiRepair(repository.automaticCiRepair)
     setSelectedCiGateIdentities(
@@ -1816,84 +1795,6 @@ function RepositoryCard({
     nowMs,
   )
 
-  const addGitHubToken = useMutation({
-    mutationFn: async () => {
-      const result = await graphql.mutation({
-        addRepositoryGitHubToken: {
-          __args: { repositoryId: repository.id },
-          repositoryId: true,
-          configured: true,
-          githubTokenSecretName: true,
-          githubTokenCreationUrl: true,
-        },
-      })
-      return result.addRepositoryGitHubToken
-    },
-    onSuccess: (credential) => {
-      queryClient.setQueryData<readonly Repository[]>(
-        repositoriesQuery.queryKey,
-        (repositories) =>
-          repositories?.map((candidate) =>
-            candidate.id === repository.id
-              ? { ...candidate, credential }
-              : candidate,
-          ),
-      )
-    },
-  })
-
-  const addGitLabToken = useMutation({
-    mutationFn: async () => {
-      const result = await graphql.mutation({
-        addRepositoryGitLabToken: {
-          __args: { repositoryId: repository.id },
-          repositoryId: true,
-          configured: true,
-          githubTokenSecretName: true,
-          githubTokenCreationUrl: true,
-        },
-      })
-      return result.addRepositoryGitLabToken
-    },
-    onSuccess: (credential) => {
-      queryClient.setQueryData<readonly Repository[]>(
-        repositoriesQuery.queryKey,
-        (repositories) =>
-          repositories?.map((candidate) =>
-            candidate.id === repository.id
-              ? { ...candidate, credential }
-              : candidate,
-          ),
-      )
-    },
-  })
-
-  const addAzureDevOpsToken = useMutation({
-    mutationFn: async () => {
-      const result = await graphql.mutation({
-        addRepositoryAzureDevOpsToken: {
-          __args: { repositoryId: repository.id },
-          repositoryId: true,
-          configured: true,
-          githubTokenSecretName: true,
-          githubTokenCreationUrl: true,
-        },
-      })
-      return result.addRepositoryAzureDevOpsToken
-    },
-    onSuccess: (credential) => {
-      queryClient.setQueryData<readonly Repository[]>(
-        repositoriesQuery.queryKey,
-        (repositories) =>
-          repositories?.map((candidate) =>
-            candidate.id === repository.id
-              ? { ...candidate, credential }
-              : candidate,
-          ),
-      )
-    },
-  })
-
   const updateRepositoryPaused = (updated: { id: string; paused: boolean }) => {
     queryClient.setQueryData<readonly Repository[]>(
       repositoriesQuery.queryKey,
@@ -2228,48 +2129,24 @@ function RepositoryCard({
                             className={ui.bannerCompact}
                             tone="alarm"
                             tag="Attention"
-                            role={addLinearApiKey.isError ? "alert" : "status"}
+                            role="status"
                             action={
-                              linearTokenCreated ? (
-                                <button
-                                  type="button"
-                                  className={ui.platePrimary}
-                                  disabled={addLinearApiKey.isPending}
-                                  onClick={() => addLinearApiKey.mutate()}
-                                >
-                                  {addLinearApiKey.isPending
-                                    ? "Waiting for Keymaxxer"
-                                    : "Store in Keymaxxer"}
-                                </button>
-                              ) : (
-                                <a
-                                  className={ui.platePrimary}
-                                  href={linearCredential.data.creationUrl}
-                                  onClick={() => setLinearTokenCreated(true)}
-                                  rel="noreferrer"
-                                  target="_blank"
-                                >
-                                  Create Linear API key
-                                </a>
-                              )
+                              <a
+                                className={ui.platePrimary}
+                                href={linearCredential.data.creationUrl}
+                                rel="noreferrer"
+                                target="_blank"
+                              >
+                                Create Linear API key
+                              </a>
                             }
                           >
                             <p className="m-0 font-semibold">
                               Linear API key required
                             </p>
                             <p className="m-0 mt-1">
-                              Store a personal Linear API key as{" "}
-                              <code className={ui.guidanceCode}>
-                                {linearCredential.data.secretName}
-                              </code>
-                              . It is independent of this Repository's GitHub
-                              token.
+                              {linearCredential.data.setupInstructions}
                             </p>
-                            {addLinearApiKey.isError ? (
-                              <p className="m-0 mt-1">
-                                Keymaxxer setup was cancelled or failed.
-                              </p>
-                            ) : null}
                           </Banner>
                         )}
                       {(linearCredential.isError ||
@@ -3029,253 +2906,43 @@ function RepositoryCard({
                 Checking {forgeDisplayName(repository.forge)} credential
               </Banner>
             )}
-            {repository.credential.configured === false &&
-              repository.forge === "github" && (
-                <Banner
-                  className="mt-5"
-                  tone="alarm"
-                  tag="Attention"
-                  role={addGitHubToken.isError ? "alert" : "status"}
-                  action={
-                    githubTokenCreated ? (
-                      <button
-                        type="button"
-                        className={ui.platePrimary}
-                        disabled={addGitHubToken.isPending}
-                        aria-busy={addGitHubToken.isPending || undefined}
-                        onClick={() => addGitHubToken.mutate()}
-                      >
-                        {addGitHubToken.isPending
-                          ? "Waiting for Keymaxxer"
-                          : "Store in Keymaxxer"}
-                      </button>
-                    ) : (
-                      <a
-                        className={ui.platePrimary}
-                        href={repository.credential.githubTokenCreationUrl}
-                        onClick={() => setGithubTokenCreated(true)}
-                        rel="noreferrer"
-                        target="_blank"
-                      >
-                        Create GitHub token
-                      </a>
-                    )
-                  }
-                >
-                  <p className="m-0 font-semibold">GitHub token required</p>
-                  {githubTokenCreated ? (
-                    <p className="m-0 mt-1">
-                      Store the generated token as{" "}
-                      <code className={ui.guidanceCode}>
-                        {repository.credential.githubTokenSecretName}
-                      </code>{" "}
-                      in Keymaxxer. Already-created tokens are not upgraded
-                      automatically — edit the token on GitHub or recreate it,
-                      then store the replacement.
-                    </p>
-                  ) : (
-                    <p className="m-0 mt-1">
-                      Create a fine-grained token, choose{" "}
-                      <strong>Only select repositories</strong>, select{" "}
-                      <code className={ui.guidanceCode}>
-                        {repository.projectPath.split("/").at(-1)}
-                      </code>
-                      , and allow <strong>Actions: Read and write</strong>{" "}
-                      (workflow reruns and CI logs) and{" "}
-                      <strong>Workflows: Read and write</strong> (required to
-                      push{" "}
-                      <code className={ui.guidanceCode}>
-                        .github/workflows/**
-                      </code>
-                      ). See{" "}
-                      <a
-                        href={FORGE_TOKEN_SCOPES_DOC_URL}
-                        className="text-ink underline underline-offset-2 hover:decoration-signal hover:decoration-2"
-                        rel="noreferrer"
-                        target="_blank"
-                      >
-                        required scopes
-                      </a>
-                      . Already-created tokens are not upgraded automatically —
-                      edit or recreate them if Workflows is missing, then
-                      replace the secret in Keymaxxer.
-                    </p>
-                  )}
-                  {addGitHubToken.isError ? (
-                    <p className="m-0 mt-1">
-                      Keymaxxer setup was cancelled or failed.
-                    </p>
-                  ) : null}
-                </Banner>
-              )}
-            {repository.credential.configured === false &&
-              repository.forge === "gitlab" && (
-                <Banner
-                  className="mt-5"
-                  tone="alarm"
-                  tag="Attention"
-                  role={addGitLabToken.isError ? "alert" : "status"}
-                  action={
-                    gitlabTokenCreated ? (
-                      <button
-                        type="button"
-                        className={ui.platePrimary}
-                        disabled={addGitLabToken.isPending}
-                        aria-busy={addGitLabToken.isPending || undefined}
-                        onClick={() => addGitLabToken.mutate()}
-                      >
-                        {addGitLabToken.isPending
-                          ? "Waiting for Keymaxxer"
-                          : "Store in Keymaxxer"}
-                      </button>
-                    ) : (
-                      <a
-                        className={ui.platePrimary}
-                        href={repository.credential.githubTokenCreationUrl}
-                        onClick={() => setGitlabTokenCreated(true)}
-                        rel="noreferrer"
-                        target="_blank"
-                      >
-                        Create GitLab token
-                      </a>
-                    )
-                  }
-                >
-                  <p className="m-0 font-semibold">
-                    GitLab authentication required
-                  </p>
-                  <p className="m-0 mt-1">
-                    {gitlabTokenCreated ? (
-                      <>
-                        Store the generated token as{" "}
-                        <code className={ui.guidanceCode}>
-                          {repository.credential.githubTokenSecretName}
-                        </code>{" "}
-                        in Keymaxxer when available (provider{" "}
-                        <code className={ui.guidanceCode}>gitlab</code>, account{" "}
-                        <code className={ui.guidanceCode}>
-                          {repository.forgeHost}/{repository.projectPath}
-                        </code>
-                        ). Or set ambient auth without Keymaxxer:{" "}
-                      </>
-                    ) : (
-                      <>
-                        Create a personal access token on this GitLab instance
-                        with API access for{" "}
-                        <code className={ui.guidanceCode}>
-                          {repository.projectPath}
-                        </code>
-                        . Prefills <code className={ui.guidanceCode}>api</code>{" "}
-                        and{" "}
-                        <code className={ui.guidanceCode}>
-                          write_repository
-                        </code>
-                        ; see{" "}
-                        <a
-                          href={FORGE_TOKEN_SCOPES_DOC_URL}
-                          className="text-ink underline underline-offset-2 hover:decoration-signal hover:decoration-2"
-                          rel="noreferrer"
-                          target="_blank"
-                        >
-                          required scopes
-                        </a>
-                        . Store it in Keymaxxer when available, or set ambient
-                        auth:{" "}
-                      </>
-                    )}
-                    <code className={ui.guidanceCode}>GITLAB_TOKEN</code> or{" "}
-                    <code className={ui.guidanceCode}>
-                      glab auth login --hostname {repository.forgeHost}
-                    </code>{" "}
-                    before starting the Harness.
-                  </p>
-                  {addGitLabToken.isError ? (
-                    <p className="m-0 mt-1">
-                      Keymaxxer setup was cancelled or failed. Use ambient{" "}
-                      <code className={ui.guidanceCode}>GITLAB_TOKEN</code> or{" "}
-                      <code className={ui.guidanceCode}>glab auth login</code>{" "}
-                      and restart the Harness if Keymaxxer is unavailable.
-                    </p>
-                  ) : null}
-                </Banner>
-              )}
-            {repository.credential.configured === false &&
-              repository.forge === "azure-devops" && (
-                <Banner
-                  className="mt-5"
-                  tone="alarm"
-                  tag="Attention"
-                  role={addAzureDevOpsToken.isError ? "alert" : "status"}
-                  action={
-                    azureDevOpsTokenCreated ? (
-                      <button
-                        type="button"
-                        className={ui.platePrimary}
-                        disabled={addAzureDevOpsToken.isPending}
-                        aria-busy={addAzureDevOpsToken.isPending || undefined}
-                        onClick={() => addAzureDevOpsToken.mutate()}
-                      >
-                        {addAzureDevOpsToken.isPending
-                          ? "Waiting for Keymaxxer"
-                          : "Store in Keymaxxer"}
-                      </button>
-                    ) : (
-                      <a
-                        className={ui.platePrimary}
-                        href={repository.credential.githubTokenCreationUrl}
-                        onClick={() => setAzureDevOpsTokenCreated(true)}
-                        rel="noreferrer"
-                        target="_blank"
-                      >
-                        Create Azure DevOps token
-                      </a>
-                    )
-                  }
-                >
-                  <p className="m-0 font-semibold">
-                    Azure DevOps authentication required
-                  </p>
-                  <p className="m-0 mt-1">
-                    {azureDevOpsTokenCreated ? (
-                      <>
-                        Store the generated token as{" "}
-                        <code className={ui.guidanceCode}>
-                          {repository.credential.githubTokenSecretName}
-                        </code>{" "}
-                        in Keymaxxer when available (provider{" "}
-                        <code className={ui.guidanceCode}>azure-devops</code>,
-                        account{" "}
-                        <code className={ui.guidanceCode}>
-                          {repository.projectPath}
-                        </code>
-                        ). Or set ambient auth without Keymaxxer:{" "}
-                      </>
-                    ) : (
-                      <>
-                        Create a personal access token for{" "}
-                        <code className={ui.guidanceCode}>
-                          {repository.projectPath}
-                        </code>
-                        . Store it in Keymaxxer when available, or set ambient
-                        auth:{" "}
-                      </>
-                    )}
-                    <code className={ui.guidanceCode}>
-                      AZURE_DEVOPS_EXT_PAT
-                    </code>{" "}
-                    before starting the Harness.
-                  </p>
-                  {addAzureDevOpsToken.isError ? (
-                    <p className="m-0 mt-1">
-                      Keymaxxer setup was cancelled or failed. Use ambient{" "}
-                      <code className={ui.guidanceCode}>
-                        AZURE_DEVOPS_EXT_PAT
-                      </code>{" "}
-                      and restart the Harness if Keymaxxer is unavailable.
-                    </p>
-                  ) : null}
-                </Banner>
-              )}
+            {repository.credential.configured === false && (
+              <Banner
+                className="mt-5"
+                tone="alarm"
+                tag="Attention"
+                role="status"
+                action={
+                  repository.credential.tokenCreationUrl ===
+                  null ? undefined : (
+                    <a
+                      className={ui.platePrimary}
+                      href={repository.credential.tokenCreationUrl}
+                      rel="noreferrer"
+                      target="_blank"
+                    >
+                      Create {forgeDisplayName(repository.forge)} token
+                    </a>
+                  )
+                }
+              >
+                <p className="m-0 font-semibold">
+                  {forgeDisplayName(repository.forge)} authentication required
+                </p>
+                <p className="m-0 mt-1">
+                  {repository.credential.setupInstructions} See{" "}
+                  <a
+                    href={FORGE_TOKEN_SCOPES_DOC_URL}
+                    className="text-ink underline underline-offset-2 hover:decoration-signal hover:decoration-2"
+                    rel="noreferrer"
+                    target="_blank"
+                  >
+                    required scopes
+                  </a>
+                  .
+                </p>
+              </Banner>
+            )}
             <div className={ui.repoIssues}>
               <div className={ui.repoIssuesHead}>
                 <h3 className={ui.repoIssuesKicker}>

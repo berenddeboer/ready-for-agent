@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Result, Schedule } from "effect"
+import { Context, Effect, Layer, Schedule } from "effect"
 import { DbService, type DbServiceShape } from "@ready-for-agent/db-service"
 import {
   GitHubService,
@@ -11,25 +11,22 @@ type RecoveryProbe = Effect.Effect<void, GitHubServiceError>
 export class GitHubCredentialRecovery extends Context.Service<
   GitHubCredentialRecovery,
   {
-    readonly reportFailure: (input: {
-      /** Null is the shared ambient credential; strings are Keymaxxer accounts. */
-      readonly account: string | null
-      readonly probe: RecoveryProbe
-    }) => Effect.Effect<void>
+    /** Recheck the GitHub CLI login with `probe` until it works again. */
+    readonly reportFailure: (probe: RecoveryProbe) => Effect.Effect<void>
   }
 >()("@ready-for-agent/harness/GitHubCredentialRecovery") {}
 
 /**
- * Save whether this credential authenticated. Other failures, including HTTP
+ * Save whether the GitHub CLI login authenticated. Other failures, including HTTP
  * 403, prove neither outcome. Saving never changes the operation's own result.
  */
 export const recordGitHubAuthentication =
-  (db: DbServiceShape, credential: string) =>
+  (db: DbServiceShape) =>
   <A>(
     operation: Effect.Effect<A, GitHubServiceError>,
   ): Effect.Effect<A, GitHubServiceError> => {
     const record = (outcome: "succeeded" | "failed") =>
-      db.recordGitHubAuthentication(credential, outcome).pipe(
+      db.recordGitHubAuthentication(outcome).pipe(
         Effect.catch((error) =>
           Effect.logWarning("Could not save GitHub authentication status", {
             error,
@@ -46,7 +43,7 @@ export const recordGitHubAuthentication =
 
 const probeInterval = "2 minutes"
 
-/** One recovery loop per runtime, created only when a GitHub credential fails. */
+/** One recovery loop per runtime, created only when the GitHub login fails. */
 export const githubCredentialRecoveryLayer = <R>(
   onRecovered: Effect.Effect<void, never, R>,
 ) =>
@@ -55,44 +52,25 @@ export const githubCredentialRecoveryLayer = <R>(
     Effect.gen(function* () {
       const scope = yield* Effect.scope
       const context = yield* Effect.context<R>()
-      const pending = new Map<string | null, RecoveryProbe>()
       let running = false
       const markIdle = () => {
         running = false
       }
 
-      const recover = Effect.gen(function* () {
-        for (;;) {
-          const next = pending.entries().next()
-          if (next.done) {
-            markIdle()
-            return
-          }
-
-          const [account, probe] = next.value
-          yield* Effect.sleep(probeInterval)
-          const result = yield* Effect.result(probe)
-          pending.delete(account)
-          if (Result.isFailure(result)) {
-            // Give every failed credential a turn without adding another timer.
-            pending.set(account, probe)
-          } else {
-            yield* Effect.provideContext(onRecovered, context)
-          }
-        }
-      }).pipe(Effect.onError(() => Effect.sync(markIdle)))
+      const recover = (probe: RecoveryProbe) =>
+        Effect.sleep(probeInterval).pipe(
+          Effect.andThen(probe),
+          Effect.eventually,
+          Effect.tap(() => Effect.sync(markIdle)),
+          Effect.andThen(Effect.provideContext(onRecovered, context)),
+          Effect.onError(() => Effect.sync(markIdle)),
+        )
 
       const reportFailure = Effect.fn("GitHubCredentialRecovery.reportFailure")(
-        function* ({
-          account,
-          probe,
-        }: Parameters<
-          GitHubCredentialRecovery["Service"]["reportFailure"]
-        >[0]) {
-          if (!pending.has(account)) pending.set(account, probe)
+        function* (probe: RecoveryProbe) {
           if (running) return
           running = true
-          yield* Effect.forkIn(recover, scope)
+          yield* Effect.forkIn(recover(probe), scope)
         },
         Effect.uninterruptible,
       )
@@ -108,23 +86,20 @@ export const githubCredentialRecoveryLayer = <R>(
  */
 export const resumeGitHubCredentialRecovery = Effect.fn(
   "resumeGitHubCredentialRecovery",
-)(function* (source: "ambient" | "keymaxxer") {
+)(function* () {
   const db = yield* DbService
   const github = yield* GitHubService
-  const failing = yield* db.listGitHubAuthenticationFailures(source)
-  // The ambient credential is shared, so one Repository can check it.
-  const targets = source === "ambient" ? failing.slice(0, 1) : failing
-  yield* Effect.forEach(
-    targets,
-    (repository) =>
-      github.getAuthenticatedUserLogin({ forge: "github", ...repository }).pipe(
-        // A repeated authentication failure starts the recovery loop.
-        Effect.retry({
-          while: (error) => !isGitHubAuthenticationError(error),
-          schedule: Schedule.spaced(probeInterval),
-        }),
-        Effect.ignore,
-      ),
-    { concurrency: "unbounded", discard: true },
-  )
+  // Every Repository shares the login, so any one of them can check it.
+  const [repository] = yield* db.listGitHubAuthenticationFailures
+  if (repository === undefined) return
+  yield* github
+    .getAuthenticatedUserLogin({ forge: "github", ...repository })
+    .pipe(
+      // A repeated authentication failure starts the recovery loop.
+      Effect.retry({
+        while: (error) => !isGitHubAuthenticationError(error),
+        schedule: Schedule.spaced(probeInterval),
+      }),
+      Effect.ignore,
+    )
 })

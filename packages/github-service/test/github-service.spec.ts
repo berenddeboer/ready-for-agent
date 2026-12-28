@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -9,7 +8,6 @@ import {
   type SpecFollowUpPublication,
   specFollowUpMarker,
 } from "@ready-for-agent/forge-contract"
-import { decodeArgument } from "../src/bin/cli.js"
 import {
   GitHubRepositoryUnavailableError,
   GitHubRequestError,
@@ -676,6 +674,66 @@ describe("GitHubService live implementation", () => {
         expect(error.retryable).toBe(false)
         expect(requests).toBe(1)
       }),
+  )
+
+  it.effect.each([
+    [
+      "missing single sign-on",
+      new GenqlError(
+        [
+          {
+            message:
+              "Resource protected by organization SAML enforcement. You must grant your OAuth token access to this organization.",
+          },
+        ],
+        null,
+      ),
+      "gh auth refresh --hostname github.com",
+    ],
+    [
+      "a missing scope",
+      new GenqlError(
+        [
+          {
+            message:
+              "Your token has not been granted the required scopes to execute this query.",
+          },
+        ],
+        null,
+      ),
+      "--scopes repo,workflow,read:org",
+    ],
+    [
+      "insufficient access",
+      new GenqlError(
+        [{ message: "Resource not accessible by personal access token" }],
+        null,
+      ),
+      "Sign in with an account or token that has it.",
+    ],
+  ] as const)("tells the operator how to fix %s", ([, cause, remedy]) =>
+    Effect.gen(function* () {
+      const service = makeGitHubService({ query: () => Promise.reject(cause) })
+      const error = yield* service
+        .getOpenPullRequestNumber(repository, "rfa/issue-185")
+        .pipe(Effect.flip)
+      expect(error).toBeInstanceOf(GitHubRequestError)
+      expect(error.message).toContain(remedy)
+    }),
+  )
+
+  it.effect("tells the operator to sign in again after a 401", () =>
+    Effect.gen(function* () {
+      const service = makeGitHubServiceFromToken(
+        "expired-token",
+        async () => new Response("Bad credentials", { status: 401 }),
+      )
+      const error = yield* service
+        .getOpenPullRequestNumber(repository, "rfa/issue-185")
+        .pipe(Effect.flip)
+      expect(error.message).toContain("gh auth login --hostname github.com")
+      expect(error.message).not.toContain("expired-token")
+    }),
   )
 
   it.effect("honors Retry-After and reports zero remaining after success", () =>
@@ -3781,6 +3839,40 @@ describe("GitHubService live implementation", () => {
     },
   )
 
+  it.each([
+    "At least 1 approving review is required by reviewers with write access.",
+    "Waiting on code owner review from acme/reviewers.",
+  ])("asks for an independent review when GitHub says: %s", async (message) => {
+    const service = makeGitHubService({
+      query: () =>
+        Promise.resolve({
+          repository: {
+            pullRequests: {
+              nodes: [
+                {
+                  id: "PR_kwDOOpen",
+                  state: "OPEN",
+                  merged: false,
+                  headRefOid: "abc123",
+                  mergeable: "MERGEABLE",
+                  statusCheckRollup: { state: "SUCCESS" },
+                },
+              ],
+            },
+          },
+        }) as never,
+      mutation: () => Promise.reject(new GenqlError([{ message }], null)),
+    })
+
+    expect(
+      await Effect.runPromise(service.mergePullRequest(repository, "branch")),
+    ).toMatchObject({
+      _tag: "needs_human",
+      reason: "merge_rejected",
+      message: expect.stringContaining("requires an independent review"),
+    })
+  })
+
   it("keeps malformed merge responses as operational failures", async () => {
     const service = makeGitHubService({
       query: () =>
@@ -5681,37 +5773,6 @@ describe("error cause chain", () => {
       ],
       code: "ENOENT",
     })
-  })
-})
-
-describe("CLI arguments", () => {
-  it.effect("reports a missing argument as a typed failure", () =>
-    Effect.gen(function* () {
-      const error = yield* decodeArgument(undefined, "forge").pipe(Effect.flip)
-      expect(error._tag).toBe("CliArgumentError")
-      expect(error.message).toBe("Missing forge argument")
-    }),
-  )
-
-  it("exits with status 1 for a missing argument", () => {
-    const result = spawnSync(
-      "bun",
-      [
-        "--conditions",
-        "@ready-for-agent/source",
-        "src/bin/get-open-pr-number.ts",
-      ],
-      {
-        cwd: new URL("../", import.meta.url),
-        encoding: "utf8",
-        env: { ...process.env, GITHUB_TOKEN: "test-token" },
-      },
-    )
-
-    expect(result.status).toBe(1)
-    expect(result.stderr).toContain("Missing forge argument")
-    expect(result.stderr.includes(`${String.fromCharCode(0x1b)}[`)).toBe(false)
-    expect(result.stderr).not.toMatch(/_tag/)
   })
 })
 

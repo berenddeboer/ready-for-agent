@@ -44,7 +44,6 @@ import {
   type GitHubService,
   GitHubThrottledError,
 } from "@ready-for-agent/github-service"
-import { disabledKeymaxxerLayer } from "@ready-for-agent/keymaxxer-service"
 import type { LinearService } from "@ready-for-agent/linear-service"
 import {
   EnqueueError,
@@ -6107,9 +6106,7 @@ describe("WorkItemLifecycle", () => {
                 investigatePrStatusChecks: (context) =>
                   investigatePrStatusChecks(context).pipe(
                     Effect.provideContext(services),
-                    Effect.provide(
-                      Layer.merge(replay.layer, disabledKeymaxxerLayer),
-                    ),
+                    Effect.provide(replay.layer),
                   ),
               })
             }),
@@ -12427,7 +12424,6 @@ describe("WorkItemLifecycle", () => {
                 Layer.succeed(CheckoutExecution, localCheckoutExecution),
               ),
               Layer.provide(Layer.mock(AgentBackend, {})),
-              Layer.provide(disabledKeymaxxerLayer),
               Layer.provide(stubActiveAgentBackendLayer(backend)),
               Layer.provide(stubGitHubServiceLayer()),
               Layer.provide(stubLinearServiceLayer()),
@@ -13030,7 +13026,6 @@ describe("WorkItemLifecycle", () => {
                 implement(context).pipe(
                   Effect.provideContext(services),
                   Effect.provideService(AgentBackend, turnBackend),
-                  Effect.provide(disabledKeymaxxerLayer),
                   Effect.provide(BunServices.layer),
                 ),
             })
@@ -13533,7 +13528,6 @@ describe("WorkItemLifecycle", () => {
               implement(context).pipe(
                 Effect.provideContext(services),
                 Effect.provideService(AgentBackend, agent),
-                Effect.provide(disabledKeymaxxerLayer),
                 Effect.provide(BunServices.layer),
                 // Lose the handler outcome before the lifecycle can commit it.
                 Effect.tap(() => (restarted ? Effect.void : Effect.interrupt)),

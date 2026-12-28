@@ -1,6 +1,6 @@
 ---
 name: e2e-fixture
-description: Maintain the Harness live Forge test repositories. Use for missing sentinel issues, GitLab fixture setup, or rotating GitHub and GitLab credentials in the Keymaxxer test vault.
+description: Maintain the Harness live Forge test repositories. Use for missing sentinel issues, GitLab fixture setup, or rotating GitHub and GitLab credentials for the live tests.
 ---
 
 # Maintain the live Forge fixtures
@@ -23,16 +23,17 @@ expected one before running the suite.
 
 ## Rotate credentials
 
-Read `scripts/regenerate-e2e-keymaxxer-vault.sh` for the required token
-permissions and run it with `--help` for the available options. Use read-only
-tokens for CI. Keep setup credentials out of the vault.
+CI reads the fixtures with two GitHub Actions secrets of this repository. Use
+read-only tokens limited to the fixture project:
 
-Have the operator supply tokens at the hidden prompts and load the existing
-master key from their secret manager. Never request secrets in chat or put
-them in command arguments. Use `--with-gitlab` to preserve both credentials.
-A master key change also requires updating the GitHub Actions secret.
+- `E2E_GITHUB_TOKEN`: fine-grained, with Contents, Issues, Pull requests and
+  Actions read access. Locally the tests fall back to the `gh` login.
+- `E2E_GITLAB_TOKEN`: `read_api` and `read_repository`.
+
+Have the operator enter each value at the hidden prompt of `gh secret set
+<name>`. Never request secrets in chat or put them in command arguments. Keep
+setup credentials out of these secrets.
 
 Verify both fixtures with `E2E_REQUIRE_GITLAB=1 bunx nx run harness:e2e-live-forge`
-so a skipped GitLab scenario cannot mask a missing credential. Check that
-only `vault.db` and `vault.meta.json` changed in the fixture directory.
-Report which checks passed and any outstanding operator steps.
+so a skipped GitLab scenario cannot mask a missing credential. Report which
+checks passed and any outstanding operator steps.

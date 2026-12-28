@@ -1,9 +1,9 @@
-import { spawn } from "node:child_process"
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { BunServices } from "@effect/platform-bun"
 import { Effect, Layer, Logger } from "effect"
+import { ChildProcess } from "effect/process"
 import { AgentBackend } from "@ready-for-agent/agent-backend"
 import { AzureDevOpsService } from "@ready-for-agent/azure-devops-service"
 import {
@@ -11,22 +11,27 @@ import {
   stubDbServiceLayer,
   testRepositoryId,
 } from "@ready-for-agent/db-service/test"
-import { GitHubService } from "@ready-for-agent/github-service"
+import {
+  GitHubCliToken,
+  GitHubService,
+  githubCliLoginRemedy,
+} from "@ready-for-agent/github-service"
 import { GitLabService } from "@ready-for-agent/gitlab-service"
-import { KeymaxxerService } from "@ready-for-agent/keymaxxer-service"
 import {
   createPr,
   makeWorkItemId,
-  stubActiveAgentBackendLayer,
   stubLinearServiceLayer,
   workItemBranchName,
 } from "../src/index.js"
+import {
+  CheckoutExecution,
+  localCheckoutExecution,
+} from "../src/lib/checkout-execution.js"
 import { describe, expect, it } from "bun:test"
 
-const SECRET_NAME = "GITHUB_TOKEN_ACME_WIDGETS"
 // Long enough that plain `base64` wraps its output, like a fine-grained token.
-const REPOSITORY_TOKEN = `github_pat_${"r".repeat(82)}`
-const OPERATOR_TOKEN = `github_pat_${"o".repeat(82)}`
+const CLI_TOKEN = `github_pat_${"r".repeat(82)}`
+const OTHER_TOKEN = `github_pat_${"o".repeat(82)}`
 const basic = (token: string) =>
   Buffer.from(`x-access-token:${token}`).toString("base64")
 
@@ -100,7 +105,7 @@ const serveGit = async (root: string, acceptedToken: string) => {
   return { server, cert, authorizations }
 }
 
-/** Run Create PR with the operator's own credentials configured everywhere. */
+/** Run Create PR with another account's credentials configured everywhere. */
 const publish = async (
   acceptedToken: string,
   assert: (result: {
@@ -111,6 +116,7 @@ const publish = async (
     exposed: string
     config: { before: string; after: string }
   }) => void,
+  origin = "git@localhost:acme/widgets.git",
 ) => {
   const root = await mkdtemp(join(tmpdir(), "rfa-create-pr-https-"))
   const worktree = join(root, "worktree")
@@ -135,21 +141,21 @@ const publish = async (
       ...["-c", "commit.gpgsign=false"],
       ...["commit", "-q", "--allow-empty", "-m", "feat: widgets"],
     )
-    await git("remote", "add", "origin", "git@localhost:acme/widgets.git")
+    await git("remote", "add", "origin", origin)
     await git("config", `branch.${branch}.remote`, "origin")
     await git("config", `branch.${branch}.merge`, "refs/heads/main")
 
     await writeFile(
       join(home, ".netrc"),
-      `machine localhost login x-access-token password ${OPERATOR_TOKEN}\n`,
+      `machine localhost login x-access-token password ${OTHER_TOKEN}\n`,
       { mode: 0o600 },
     )
     await writeFile(
       join(home, ".gitconfig"),
       `[credential "https://${forgeHost}"]
-  helper = "!printf 'username=x-access-token\\\\npassword=${OPERATOR_TOKEN}\\\\n'; :"
+  helper = "!printf 'username=x-access-token\\\\npassword=${OTHER_TOKEN}\\\\n'; :"
 [http "https://${forgeHost}/"]
-  extraheader = Authorization: Basic ${basic(OPERATOR_TOKEN)}
+  extraheader = Authorization: Basic ${basic(OTHER_TOKEN)}
 [url "${bare}"]
   insteadOf = https://${forgeHost}/acme/widgets
 [url "${root}/remote/"]
@@ -159,7 +165,6 @@ const publish = async (
 
     const configPath = join(worktree, ".git/config")
     const before = await readFile(configPath, "utf8")
-    const commands: string[] = []
     const logs: unknown[] = []
     const unused = <S>() => ({}) as S
 
@@ -213,36 +218,30 @@ const publish = async (
               ...unused<typeof AgentBackend.Service>(),
               continueTurn: () => Effect.die("must not ask the agent"),
             }),
-            Layer.succeed(KeymaxxerService, {
-              ...unused<typeof KeymaxxerService.Service>(),
-              findSecret: () => Effect.succeed(SECRET_NAME),
-              runWithSecrets: (input) =>
-                Effect.promise(() => {
-                  commands.push(input.command)
-                  return new Promise((resolve, reject) => {
-                    const child = spawn("bash", ["-c", input.command], {
-                      cwd: input.cwd,
-                      env: {
-                        PATH: process.env.PATH,
-                        HOME: home,
-                        GIT_SSL_CAINFO: cert,
-                        // Records the arguments of every process Git starts.
-                        GIT_TRACE: trace,
-                        [SECRET_NAME]: REPOSITORY_TOKEN,
-                      },
-                    })
-                    let stdout = ""
-                    let stderr = ""
-                    child.stdout.on("data", (chunk) => (stdout += chunk))
-                    child.stderr.on("data", (chunk) => (stderr += chunk))
-                    child.once("error", reject)
-                    child.once("close", (code) =>
-                      resolve({ exitCode: code ?? 1, stdout, stderr }),
-                    )
-                  })
-                }),
+            Layer.succeed(GitHubCliToken, (host) => {
+              expect(host).toBe(forgeHost)
+              return Effect.succeed(CLI_TOKEN)
             }),
-            stubActiveAgentBackendLayer(),
+            Layer.succeed(CheckoutExecution, {
+              ...localCheckoutExecution,
+              spawn: (spawner, command) => {
+                if (command._tag !== "StandardCommand")
+                  throw new Error("expected one command")
+                return localCheckoutExecution.spawn(
+                  spawner,
+                  ChildProcess.make(command.command, command.args, {
+                    ...command.options,
+                    env: {
+                      ...command.options.env,
+                      HOME: home,
+                      GIT_SSL_CAINFO: cert,
+                      // Records the arguments of every process Git starts.
+                      GIT_TRACE: trace,
+                    },
+                  }),
+                )
+              },
+            }),
             stubLinearServiceLayer(),
             Logger.layer([Logger.make(({ message }) => logs.push(message))]),
           ),
@@ -268,13 +267,19 @@ const publish = async (
       ),
       authorizations,
       exposed: [
-        ...commands,
         processArguments,
         after,
         JSON.stringify(logs),
         Bun.inspect(exit),
       ].join("\n"),
-      config: { before, after },
+      // The push records which branch it follows, and nothing else.
+      config: {
+        before,
+        after: after.replace(
+          `merge = refs/heads/${branch}`,
+          "merge = refs/heads/main",
+        ),
+      },
     })
   } finally {
     await server.stop(true)
@@ -283,37 +288,51 @@ const publish = async (
 }
 
 const expectNoCredentials = (text: string) => {
-  for (const token of [REPOSITORY_TOKEN, OPERATOR_TOKEN]) {
+  for (const token of [CLI_TOKEN, OTHER_TOKEN]) {
     expect(text).not.toContain(token)
     expect(text).not.toContain(basic(token))
   }
 }
 
 describe("Create PR push to GitHub over HTTPS", () => {
-  it("updates the remote branch using only the repository token", () =>
-    publish(REPOSITORY_TOKEN, (result) => {
+  it("updates the remote branch using only the GitHub CLI login", () =>
+    publish(CLI_TOKEN, (result) => {
       expect(result.exit).toEqual({ ok: true, number: 180 })
       expect(result.remoteOid).toBe(result.localOid)
       expect(new Set(result.authorizations)).toEqual(
-        new Set([`Basic ${basic(REPOSITORY_TOKEN)}`]),
+        new Set([`Basic ${basic(CLI_TOKEN)}`]),
       )
       expect(result.config.after).toBe(result.config.before)
       expectNoCredentials(result.exposed)
     }))
 
-  it("stops when the repository token is rejected, even if the operator's own would work", () =>
-    publish(OPERATOR_TOKEN, (result) => {
+  it.each([
+    "git@gh-work:acme/widgets.git",
+    "gh-work:acme/widgets.git",
+    "ssh://git@gh-work/acme/widgets.git",
+  ])("does not use the SSH key of the host alias in %s", (origin) =>
+    publish(
+      CLI_TOKEN,
+      (result) => {
+        expect(result.exit).toEqual({ ok: true, number: 180 })
+        expect(result.remoteOid).toBe(result.localOid)
+        expect(result.config.after).toBe(result.config.before)
+      },
+      origin,
+    ),
+  )
+
+  it("stops when that login is rejected, even if another stored credential would work", () =>
+    publish(OTHER_TOKEN, (result) => {
       expect(result.exit).toMatchObject({
         ok: false,
         error: {
           _tag: "CreatePrCredentialError",
-          message: `GitHub rejected the push using ${SECRET_NAME} for acme/widgets.`,
+          message: `GitHub rejected the push to acme/widgets with your GitHub CLI login. The login expired or was revoked. ${githubCliLoginRemedy()}`,
         },
       })
       expect(result.remoteOid).toBe("")
-      expect(result.authorizations).not.toContain(
-        `Basic ${basic(OPERATOR_TOKEN)}`,
-      )
+      expect(result.authorizations).not.toContain(`Basic ${basic(OTHER_TOKEN)}`)
       expect(result.config.after).toBe(result.config.before)
       expectNoCredentials(result.exposed)
     }))

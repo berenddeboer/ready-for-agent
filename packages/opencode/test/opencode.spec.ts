@@ -82,7 +82,6 @@ const startTurn = (
     Effect.provide(
       Opencode.layer({
         binary,
-        keymaxxerMcpUrl: "http://127.0.0.1:6057/test/mcp",
       }).pipe(Layer.provide(BunServices.layer)),
     ),
   )
@@ -145,12 +144,12 @@ describe("Opencode AgentBackend adapter", () => {
     },
   )
 
-  it("strips Forge token variables from vault-enabled Agent Turns", async () => {
+  it("gives Agent Turns the operator's Forge tokens", async () => {
     await withExecutable(
       [
-        '[ -z "$GITHUB_TOKEN" ] || exit 8',
-        '[ -z "$GITLAB_TOKEN" ] || exit 9',
-        `printf '%s\\n' '{"type":"step_start","sessionID":"ses_sanitized"}'`,
+        '[ "$GITHUB_TOKEN" = github-token ] || exit 8',
+        '[ "$GITLAB_TOKEN" = gitlab-token ] || exit 9',
+        `printf '%s\\n' '{"type":"step_start","sessionID":"ses_forge_tokens"}'`,
       ].join("\n"),
       async (binary) => {
         const result = await Effect.runPromise(
@@ -167,7 +166,6 @@ describe("Opencode AgentBackend adapter", () => {
             Effect.provide(
               Opencode.layer({
                 binary,
-                keymaxxerMcpUrl: "http://127.0.0.1:6057/test/mcp",
                 environment: {
                   GITHUB_TOKEN: "github-token",
                   GITLAB_TOKEN: "gitlab-token",
@@ -177,7 +175,7 @@ describe("Opencode AgentBackend adapter", () => {
           ),
         )
 
-        expect(result.sessionId).toBe("ses_sanitized")
+        expect(result.sessionId).toBe("ses_forge_tokens")
       },
     )
   })
@@ -325,7 +323,6 @@ describe("Opencode AgentBackend adapter", () => {
         async (binary) => {
           const layer = Opencode.layer({
             binary,
-            keymaxxerMcpUrl: "http://127.0.0.1:6057/test/mcp",
             environment: {
               INVOCATION_LOG: logPath,
               PWD: "/harness/not-the-work-item",
@@ -415,7 +412,6 @@ describe("Opencode AgentBackend adapter", () => {
           Effect.provide(
             Opencode.layer({
               binary,
-              keymaxxerMcpUrl: "http://127.0.0.1:6057/test/mcp",
             }).pipe(Layer.provide(BunServices.layer)),
           ),
           Effect.flip,
@@ -667,7 +663,6 @@ describe("Opencode AgentBackend adapter", () => {
               Effect.provide(
                 Opencode.layer({
                   binary,
-                  keymaxxerMcpUrl: "http://127.0.0.1:6057/test/mcp",
                   // Production first Build does not inject a DB path; the
                   // observer must locate OpenCode's session store via rules
                   // (OPENCODE_DB / data dir), not only a startup-probe cache.
@@ -763,7 +758,6 @@ describe("Opencode AgentBackend adapter", () => {
           Effect.provide(
             Opencode.layer({
               binary: binaryPath,
-              keymaxxerMcpUrl: "http://127.0.0.1:6057/test/mcp",
             }).pipe(Layer.provide(BunServices.layer)),
           ),
         ),
@@ -831,7 +825,6 @@ describe("Opencode AgentBackend adapter", () => {
           Effect.provide(
             Opencode.layer({
               binary: binaryPath,
-              keymaxxerMcpUrl: "http://127.0.0.1:6057/test/mcp",
             }).pipe(Layer.provide(BunServices.layer)),
           ),
         ),
@@ -909,7 +902,6 @@ describe("Opencode AgentBackend adapter", () => {
           Effect.provide(
             Opencode.layer({
               binary: binaryPath,
-              keymaxxerMcpUrl: "http://127.0.0.1:6057/test/mcp",
               startupActivityProbe: () => startupActive,
               // Past seed (40ms) and default poll (100ms); before parent stdout.
               startupTimeout: "500 millis",
@@ -953,7 +945,6 @@ describe("Opencode AgentBackend adapter", () => {
             Effect.provide(
               Opencode.layer({
                 binary,
-                keymaxxerMcpUrl: "http://127.0.0.1:6057/test/mcp",
                 startupActivityProbe: () => false,
                 startupTimeout: "200 millis",
               }).pipe(Layer.provide(BunServices.layer)),
@@ -1095,7 +1086,6 @@ describe("Opencode AgentBackend adapter", () => {
               Effect.provide(
                 Opencode.layer({
                   binary,
-                  keymaxxerMcpUrl: "http://127.0.0.1:6057/test/mcp",
                   startupActivityProbe: () => false,
                   startupTimeout: "200 millis",
                 }).pipe(Layer.provide(BunServices.layer)),
@@ -1141,7 +1131,6 @@ describe("Opencode AgentBackend adapter", () => {
               Effect.provide(
                 Opencode.layer({
                   binary,
-                  keymaxxerMcpUrl: "http://127.0.0.1:6057/test/mcp",
                   startupTimeout: "200 millis",
                 }).pipe(Layer.provide(BunServices.layer)),
               ),
@@ -1193,7 +1182,6 @@ describe("Opencode AgentBackend adapter", () => {
         [
           `printf '%s\\n' "$*" > ${JSON.stringify(invocationPath)}`,
           'pwd > "$PWD_FILE"',
-          'if [ -z "$OPENCODE_CONFIG_CONTENT" ]; then exit 3; fi',
           serveModelCatalog(
             catalogJson([
               {
@@ -1251,7 +1239,6 @@ describe("Opencode AgentBackend adapter", () => {
               Effect.provide(
                 Opencode.layer({
                   binary,
-                  keymaxxerMcpUrl: "http://127.0.0.1:6057/test/mcp",
                   environment: {
                     XDG_CONFIG_HOME: cwd,
                     PWD_FILE: join(cwd, "pwd"),
@@ -1357,7 +1344,6 @@ describe("Opencode AgentBackend adapter", () => {
             Opencode.layer({
               binary: binaryPath,
               environment: { ...process.env, XDG_CONFIG_HOME: directory },
-              keymaxxerMcpUrl: "http://127.0.0.1:6057/test/mcp",
             }).pipe(Layer.provide(BunServices.layer)),
           ),
         ),
@@ -1420,7 +1406,6 @@ describe("Opencode AgentBackend adapter", () => {
             Effect.provide(
               Opencode.layer({
                 binary,
-                keymaxxerMcpUrl: "http://127.0.0.1:6057/test/mcp",
               }).pipe(Layer.provide(BunServices.layer)),
             ),
             Effect.flip,
@@ -1458,7 +1443,6 @@ describe("Opencode AgentBackend adapter", () => {
             Effect.provide(
               Opencode.layer({
                 binary,
-                keymaxxerMcpUrl: "http://127.0.0.1:6057/test/mcp",
               }).pipe(Layer.provide(BunServices.layer)),
             ),
             Effect.flip,
@@ -1490,7 +1474,6 @@ describe("Opencode AgentBackend adapter", () => {
           Effect.provide(
             Opencode.layer({
               binary,
-              keymaxxerMcpUrl: "http://127.0.0.1:6057/test/mcp",
             }).pipe(Layer.provide(BunServices.layer)),
           ),
           Effect.flip,
@@ -1538,7 +1521,6 @@ describe("Opencode AgentBackend adapter", () => {
             Effect.provide(
               Opencode.layer({
                 binary,
-                keymaxxerMcpUrl: "http://127.0.0.1:6057/test/mcp",
               }).pipe(Layer.provide(BunServices.layer)),
             ),
             Effect.flip,

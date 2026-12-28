@@ -29,10 +29,6 @@ import {
 } from "@ready-for-agent/gitlab-service"
 import { createGraphqlApi } from "@ready-for-agent/graphql-api"
 import {
-  KeymaxxerService,
-  type KeymaxxerServiceShape,
-} from "@ready-for-agent/keymaxxer-service"
-import {
   LinearService,
   defaultLinearServiceShape,
 } from "@ready-for-agent/linear-service"
@@ -344,15 +340,6 @@ describe("production GraphQL SSE idle timeout", () => {
         }),
       })
 
-      const keymaxxer: KeymaxxerServiceShape = {
-        initialize: Effect.void,
-        findSecret: () => Effect.succeed(null),
-        findSecrets: (inputs) => Effect.succeed(inputs.map(() => null)),
-        hasSecret: () => Effect.succeed(false),
-        addSecret: () => Effect.succeed(true),
-        runWithSecrets: () => Effect.die("not used"),
-      }
-
       const ready = readyRuntimeStatus()
       const activeBackend: ActiveAgentBackendShape = {
         listStatuses: Effect.succeed([ready]),
@@ -387,17 +374,11 @@ describe("production GraphQL SSE idle timeout", () => {
         getRegistration: () =>
           Effect.succeed({
             descriptor: { id: "opencode", label: "OpenCode" },
-            capabilities: [
-              { _tag: "SessionTelemetry", supported: true },
-              { _tag: "KeymaxxerMcp", supported: true },
-            ],
+            capabilities: [{ _tag: "SessionTelemetry", supported: true }],
           }),
         getActiveRegistration: Effect.succeed({
           descriptor: { id: "opencode", label: "OpenCode" },
-          capabilities: [
-            { _tag: "SessionTelemetry", supported: true },
-            { _tag: "KeymaxxerMcp", supported: true },
-          ],
+          capabilities: [{ _tag: "SessionTelemetry", supported: true }],
         }),
         startTurn: () => Effect.die("unused"),
         continueTurn: () => Effect.die("unused"),
@@ -484,7 +465,6 @@ describe("production GraphQL SSE idle timeout", () => {
       const runtime = ManagedRuntime.make(
         Layer.mergeAll(
           Layer.succeed(DbService, db),
-          Layer.succeed(KeymaxxerService, keymaxxer),
           Layer.succeed(ActiveAgentBackend, activeBackend),
           Layer.succeed(QueueService, stubQueueService()),
           Layer.succeed(WorkItemLifecycle, lifecycle),
@@ -516,7 +496,6 @@ describe("production GraphQL SSE idle timeout", () => {
         port,
         environment: {
           SQLITE_DATABASE_PATH: "/tmp/unused-sse-idle.db",
-          KEYMAXXER_ENABLED: "false",
           NO_BROWSER: "1",
         },
         argv: ["bun", "server.ts", "--no-open"],

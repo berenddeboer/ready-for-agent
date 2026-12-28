@@ -7,7 +7,6 @@ import { ChildProcessSpawner } from "effect/process"
 import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import {
-  type ActiveAgentBackend,
   AgentBackend,
   AgentBackendExitError,
   AgentBackendSessionIdMissingError,
@@ -29,10 +28,6 @@ import {
   GitHubTlsTrustError,
   makeGitHubServiceFromToken,
 } from "@ready-for-agent/github-service"
-import {
-  KeymaxxerService,
-  type KeymaxxerServiceShape,
-} from "@ready-for-agent/keymaxxer-service"
 import { forgeIssueSource } from "@ready-for-agent/lifecycle-model"
 import type { LinearService } from "@ready-for-agent/linear-service"
 import type { LifecycleStepContext } from "../src/index.js"
@@ -45,7 +40,6 @@ import {
   assessChanges,
   implement,
   makeWorkItemId,
-  stubActiveAgentBackendLayer,
   stubLinearServiceLayer,
 } from "../src/index.js"
 import {
@@ -124,20 +118,6 @@ const stubOpencode = (impl: {
     }),
   )
 
-const keymaxxerDisabled = Layer.mergeAll(
-  Layer.succeed(KeymaxxerService, {
-    enabled: false,
-    initialize: Effect.void,
-    hasSecret: () => Effect.succeed(false),
-    findSecret: () => Effect.die("must not inspect the vault"),
-    findSecrets: () => Effect.succeed([]),
-    addSecret: () => Effect.succeed(false),
-    runWithSecrets: () =>
-      Effect.succeed({ exitCode: 0, stdout: "", stderr: "" }),
-  } satisfies KeymaxxerServiceShape),
-  stubActiveAgentBackendLayer(),
-)
-
 const run = <A, E>(
   effect: Effect.Effect<
     A,
@@ -146,17 +126,10 @@ const run = <A, E>(
     | Layer.Layer.Success<typeof DbServiceLive>
     | Layer.Layer.Success<typeof DatabaseTest>
     | AgentBackend
-    | ActiveAgentBackend
-    | KeymaxxerService
     | LinearService
     | GitHubService
   >,
   opencodeLayer: Layer.Layer<AgentBackend, never, never> = stubOpencode({}),
-  forgeAuthLayer: Layer.Layer<
-    ActiveAgentBackend | KeymaxxerService,
-    never,
-    never
-  > = keymaxxerDisabled,
   linearLayer: Layer.Layer<LinearService> = stubLinearServiceLayer(),
   githubOverrides: Pick<
     GitHubServiceShape,
@@ -166,7 +139,6 @@ const run = <A, E>(
   Effect.runPromise(
     effect.pipe(
       Effect.provide(opencodeLayer),
-      Effect.provide(forgeAuthLayer),
       Effect.provide(linearLayer),
       Effect.provideService(GitHubService, {
         ...makeGitHubServiceFromToken("fixture", () =>
@@ -407,7 +379,6 @@ describe("implement", () => {
           }
         }).pipe(Effect.provide(Logger.layer([logger]))),
         stubOpencode({ startTurn: dispatch, continueTurn: dispatch }),
-        keymaxxerDisabled,
         stubLinearServiceLayer(),
         {
           advanceTodoIssueToInProgress: (repository, issueNumber) =>
@@ -464,7 +435,6 @@ describe("implement", () => {
           ])
         }).pipe(Effect.provide([Logger.layer([logger]), TestClock.layer()])),
         stubOpencode({}),
-        keymaxxerDisabled,
         stubLinearServiceLayer(),
         {
           // The GitHub coordinator lets an admitted operation finish.
@@ -1003,7 +973,6 @@ describe("implement", () => {
               },
             }),
             undefined,
-            undefined,
             {
               readCiRepairRun: () => Effect.die("unexpected CI retry read"),
               rerunFailedJobs: () => Effect.die("unexpected CI retry dispatch"),
@@ -1090,7 +1059,6 @@ describe("implement", () => {
                 }),
             }),
             undefined,
-            undefined,
             {
               readCiRepairRun: () => Effect.die("unexpected CI retry read"),
               rerunFailedJobs: () => Effect.die("unexpected CI retry dispatch"),
@@ -1174,7 +1142,6 @@ describe("implement", () => {
             }),
             layer,
             undefined,
-            undefined,
             {
               readCiRepairRun: (_repository, run, attempt) =>
                 Effect.sync(() => {
@@ -1257,7 +1224,6 @@ describe("implement", () => {
               return yield* Effect.result(implement(context))
             }),
             layer,
-            undefined,
             undefined,
             {
               readCiRepairRun: () => Effect.die("unexpected CI retry read"),
@@ -1673,7 +1639,6 @@ describe("implement", () => {
             }),
         }),
         undefined,
-        undefined,
         {
           readCiRepairRun: (_repository, runId, attempt) =>
             Effect.suspend(() => {
@@ -2063,80 +2028,6 @@ describe("implement", () => {
       expectVisualEvidencePrompt(prompt, workItemId)
     }))
 
-  it("uses the Repository-scoped Keymaxxer credential for a GitLab Implement turn", () =>
-    withTemp(async (root) => {
-      let prompt = ""
-      const findSecretCalls: {
-        readonly provider: string
-        readonly account: string
-      }[] = []
-      const vaultAuth = Layer.mergeAll(
-        Layer.succeed(KeymaxxerService, {
-          initialize: Effect.void,
-          hasSecret: () => Effect.succeed(true),
-          findSecret: (input) => {
-            findSecretCalls.push(input)
-            return Effect.succeed("GITLAB_TOKEN_PROJECT_OAUTH_CLIENT")
-          },
-          findSecrets: () => Effect.succeed([]),
-          addSecret: () => Effect.succeed(true),
-          runWithSecrets: () =>
-            Effect.succeed({ exitCode: 0, stdout: "", stderr: "" }),
-        } satisfies KeymaxxerServiceShape),
-        stubActiveAgentBackendLayer(),
-      )
-      const sessionId = await run(
-        Effect.gen(function* () {
-          const repository = yield* seedRepository(root, {
-            forge: "gitlab",
-            forgeHost: "git.drupalcode.org",
-            projectPath: "project/oauth_client",
-          })
-          return yield* implement(
-            baseContext(root, {
-              repositoryId: repository.id,
-              issueNumber: 3601642,
-            }),
-          )
-        }),
-        stubOpencode({
-          startTurn: (input) => {
-            prompt = input.prompt
-            return Effect.succeed({
-              sessionId: "ses_gitlab_vault_implement",
-              assistantText: "",
-            })
-          },
-        }),
-        vaultAuth,
-      )
-
-      expect(sessionId).toBe("ses_gitlab_vault_implement")
-      expect(findSecretCalls).toEqual([
-        {
-          provider: "gitlab",
-          account: "git.drupalcode.org/project/oauth_client",
-        },
-      ])
-      expect(prompt).toContain(
-        "use Keymaxxer secret GITLAB_TOKEN_PROJECT_OAUTH_CLIENT via keymaxxer_run",
-      )
-      expect(prompt).toContain("glab")
-      expect(prompt).toContain(
-        'GITLAB_TOKEN="$GITLAB_TOKEN_PROJECT_OAUTH_CLIENT"',
-      )
-      expect(prompt).toContain('GITLAB_HOST="https://git.drupalcode.org"')
-      expect(prompt).toContain(
-        'set "GITLAB_TOKEN=%GITLAB_TOKEN_PROJECT_OAUTH_CLIENT%"',
-      )
-      expect(prompt).toContain('set "GITLAB_HOST=https://git.drupalcode.org"')
-      expect(prompt).not.toContain("curl")
-      expect(prompt).not.toContain("PRIVATE-TOKEN")
-      expect(prompt).not.toContain("ambient GITLAB_TOKEN")
-      expect(prompt).not.toMatch(/\bgh\b/i)
-      expectImplementLeavesTrackerIssueOpen(prompt, "gitlab")
-    }))
-
   it("starts an Azure DevOps Implement turn with REST API ambient guidance and no glab or gh guidance", () =>
     withTemp(async (root) => {
       const workItemId = makeWorkItemId()
@@ -2180,67 +2071,6 @@ describe("implement", () => {
       expect(prompt).not.toContain("GitLab")
       expectImplementLeavesTrackerIssueOpen(prompt, "azure-devops")
       expectVisualEvidencePrompt(prompt, workItemId)
-    }))
-
-  it("uses the Repository-scoped Keymaxxer credential for an Azure DevOps Implement turn", () =>
-    withTemp(async (root) => {
-      let prompt = ""
-      const findSecretCalls: {
-        readonly provider: string
-        readonly account: string
-      }[] = []
-      const vaultAuth = Layer.mergeAll(
-        Layer.succeed(KeymaxxerService, {
-          initialize: Effect.void,
-          hasSecret: () => Effect.succeed(true),
-          findSecret: (input) => {
-            findSecretCalls.push(input)
-            return Effect.succeed("AZURE_DEVOPS_PAT_ACME_WIDGETS")
-          },
-          findSecrets: () => Effect.succeed([]),
-          addSecret: () => Effect.succeed(true),
-          runWithSecrets: () =>
-            Effect.succeed({ exitCode: 0, stdout: "", stderr: "" }),
-        } satisfies KeymaxxerServiceShape),
-        stubActiveAgentBackendLayer(),
-      )
-      const sessionId = await run(
-        Effect.gen(function* () {
-          const repository = yield* seedRepository(root, {
-            forge: "azure-devops",
-            forgeHost: "dev.azure.com",
-            projectPath: "acme/widgets",
-          })
-          return yield* implement(
-            baseContext(root, {
-              repositoryId: repository.id,
-              issueNumber: 4021,
-            }),
-          )
-        }),
-        stubOpencode({
-          startTurn: (input) => {
-            prompt = input.prompt
-            return Effect.succeed({
-              sessionId: "ses_azure_devops_vault_implement",
-              assistantText: "",
-            })
-          },
-        }),
-        vaultAuth,
-      )
-
-      expect(sessionId).toBe("ses_azure_devops_vault_implement")
-      expect(findSecretCalls).toEqual([
-        { provider: "azure-devops", account: "acme/widgets" },
-      ])
-      expect(prompt).toContain(
-        "use Keymaxxer secret AZURE_DEVOPS_PAT_ACME_WIDGETS via keymaxxer_run",
-      )
-      expect(prompt).toContain('"$AZURE_DEVOPS_PAT_ACME_WIDGETS"')
-      expect(prompt).not.toContain("glab")
-      expect(prompt).not.toContain("GITLAB_TOKEN")
-      expectImplementLeavesTrackerIssueOpen(prompt, "azure-devops")
     }))
 
   it("starts a fresh Session when session_id is blank", () =>
@@ -2872,7 +2702,6 @@ describe("implement", () => {
             })
           },
         }),
-        keymaxxerDisabled,
         stubLinearServiceLayer({
           issue: {
             id: nativeId,
@@ -3005,7 +2834,6 @@ describe("implement", () => {
             })
           },
         }),
-        keymaxxerDisabled,
         stubLinearServiceLayer({
           issue: {
             id: nativeId,
@@ -3074,7 +2902,6 @@ describe("implement", () => {
               assistantText: "",
             }),
         }),
-        keymaxxerDisabled,
         stubLinearServiceLayer({
           issue: {
             id: nativeId,

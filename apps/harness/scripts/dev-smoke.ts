@@ -1,7 +1,7 @@
 /**
  * Boots the monorepo harness:dev path (Bun + vite.js, not the Node shebang),
  * asserts GraphQL `{ health }`, then loads the page in Chromium. Used as
- * `harness:smoke` in CI without a Keymaxxer vault.
+ * `harness:smoke` in CI without credentials.
  *
  * Live e2e loads a production build, which tree-shakes unused re-exports.
  * The dev server evaluates them, so a Node builtin in that graph crashes
@@ -21,10 +21,6 @@ import { smokeProcessSnapshot } from "./smoke-diagnostics.ts"
 
 const harnessRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const workspaceRoot = resolve(harnessRoot, "../..")
-const sidecarWrapper = resolve(
-  workspaceRoot,
-  "scripts/run-with-keymaxxer-sidecar.ts",
-)
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -59,7 +55,6 @@ const env: NodeJS.ProcessEnv = {
   ...process.env,
   SQLITE_DATABASE_PATH: dbPath,
   PORT: String(port),
-  KEYMAXXER_ENABLED: "false",
   NO_BROWSER: "1",
   HARNESS_STARTUP_DIAGNOSTICS: "1",
 }
@@ -91,12 +86,8 @@ if (migrateCode !== 0) {
 // Same boot path as harness:dev — Bun runs vite.js (not the Node shebang).
 console.log("[harness:smoke] migration complete; launching preflight then Vite")
 const child = spawn(
-  process.execPath,
+  "bash",
   [
-    "--conditions",
-    "@ready-for-agent/source",
-    sidecarWrapper,
-    "bash",
     "-c",
     "bun --conditions @ready-for-agent/source src/server/preflight.ts && printf '[harness:smoke] preflight exited; launching Vite\\n' && bun --conditions @ready-for-agent/source ./node_modules/vite/bin/vite.js",
   ],

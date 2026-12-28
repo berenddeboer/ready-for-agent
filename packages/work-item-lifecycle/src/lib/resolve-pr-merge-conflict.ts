@@ -3,13 +3,8 @@ import { AgentBackend, agentBackendLabel } from "@ready-for-agent/agent-backend"
 import { DbService } from "@ready-for-agent/db-service"
 import type { Forge } from "@ready-for-agent/lifecycle-model"
 import {
-  type AgentTurnForgeAuth,
-  AgentTurnForgeCredentialMissingError,
   type AgentTurnForgeRepository,
-  InvalidCapturedAgentBackendError,
   agentTurnForgeCredentialGuidance,
-  forgeDisplayName,
-  resolveAgentTurnForgeAuth,
 } from "./agent-turn-forge-auth.js"
 import { asAgentDecision } from "./capacity-gate.js"
 import { forgeObservation } from "./forge-observation.js"
@@ -109,10 +104,7 @@ const forgeFetchPushAccessScope = (forge: Forge): string => {
   }
 }
 
-const workPrompt = (
-  repository: AgentTurnForgeRepository,
-  auth: AgentTurnForgeAuth,
-): string =>
+const workPrompt = (repository: AgentTurnForgeRepository): string =>
   [
     "Resolve the merge conflict on the existing pull request for this worktree by rebasing its branch.",
     "Fetch origin and inspect the pull request to determine its current base branch (normally the repository default branch).",
@@ -123,7 +115,6 @@ const workPrompt = (
     "Do not create or merge another pull request and do not do unrelated work.",
     agentTurnForgeCredentialGuidance(
       repository,
-      auth,
       forgeFetchPushAccessScope(repository.forge),
     ),
     ...mergeConflictOutcomeContractLines(),
@@ -277,23 +268,8 @@ export const resolvePrMergeConflict = (context: LifecycleStepContext) =>
       )
     }
 
-    const auth = yield* resolveAgentTurnForgeAuth(repository).pipe(
-      Effect.mapError((cause) => {
-        if (
-          cause instanceof AgentTurnForgeCredentialMissingError ||
-          cause instanceof InvalidCapturedAgentBackendError
-        ) {
-          return new ResolvePrMergeConflictContextError({
-            message: cause.message,
-          })
-        }
-        return new ResolvePrMergeConflictContextError({
-          message: `Failed to resolve the repository ${forgeDisplayName(repository.forge)} credential`,
-        })
-      }),
-    )
     return yield* resolve(
-      workPrompt(repository, auth),
+      workPrompt(repository),
       "work",
       mergeConflictOutcomeContractLines(),
     )

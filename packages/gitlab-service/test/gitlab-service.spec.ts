@@ -1,14 +1,11 @@
-import { Effect, Fiber, Result } from "effect"
-import { TestClock } from "effect/testing"
+import { Effect, Result } from "effect"
 import {
   buildReasonDetail,
   formatUserFacingError,
 } from "@ready-for-agent/forge-contract"
-import { countOpenNonDraftPullRequestsProgram } from "../src/bin/count-open-non-draft-pull-requests.js"
 import {
   GitLabProjectUnavailableError,
   GitLabRequestError,
-  GitLabService,
   makeGitLabServiceFromToken,
 } from "../src/index.js"
 import { describe, expect, test } from "bun:test"
@@ -506,63 +503,6 @@ describe("GitLab draft MR and Close Issue adapter", () => {
     await expect(
       Effect.runPromise(service.countOpenNonDraftPullRequests(repository)),
     ).resolves.toBe(2)
-  })
-
-  test("a helper approved after the refresh deadline never contacts GitLab", async () => {
-    let calls = 0
-    const service = makeGitLabServiceFromToken("test-token", async () => {
-      calls++
-      return json([])
-    })
-    const args = [
-      repository.forge,
-      repository.forgeHost,
-      repository.projectPath,
-      "1",
-    ].map((arg) => Buffer.from(arg).toString("base64url"))
-    const exit = await Effect.runPromiseExit(
-      countOpenNonDraftPullRequestsProgram(args).pipe(
-        Effect.provideService(GitLabService, service),
-      ),
-    )
-    expect(calls).toBe(0)
-    expect(exit._tag).toBe("Failure")
-  })
-
-  test("a helper spends only the time left before the refresh deadline", async () => {
-    // Decades before machine time: a machine clock read would look expired.
-    const start = Date.UTC(2000, 0, 1)
-    let calls = 0
-    const service = makeGitLabServiceFromToken("test-token", async () => {
-      calls++
-      return new Promise<Response>(() => {})
-    })
-    const args = [
-      repository.forge,
-      repository.forgeHost,
-      repository.projectPath,
-      String(start + 10_000),
-    ].map((arg) => Buffer.from(arg).toString("base64url"))
-    const program = countOpenNonDraftPullRequestsProgram(args).pipe(
-      Effect.provideService(GitLabService, service),
-    )
-    await Effect.runPromise(
-      Effect.gen(function* () {
-        yield* TestClock.setTime(start + 3_000)
-        const count = yield* program.pipe(
-          Effect.flip,
-          Effect.forkChild({ startImmediately: true }),
-        )
-        yield* TestClock.adjust(6_999)
-        expect(count.pollUnsafe()).toBeUndefined()
-        yield* TestClock.adjust(1)
-        expect((yield* Fiber.join(count))._tag).toBe("TimeoutError")
-        const callsBeforeExpiry = calls
-        expect(callsBeforeExpiry).toBeGreaterThan(0)
-        yield* Effect.flip(program)
-        expect(calls).toBe(callsBeforeExpiry)
-      }).pipe(Effect.provide(TestClock.layer())),
-    )
   })
 
   test("invalid merge request count rows fail the lookup", async () => {

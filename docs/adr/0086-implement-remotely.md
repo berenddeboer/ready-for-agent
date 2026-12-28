@@ -1,6 +1,7 @@
 # Keep OpenCode sessions on the Harness host and run repository work in a dedicated MicroVM
 
-Status: proposed for the proof of concept
+Status: proposed for the proof of concept (the GitHub token and OpenCode server
+are decided in [ADR 0089](0089-use-the-operators-github-cli-login.md))
 
 Show **Implement remotely** after **Build only** in the actions
 menu for an Actionable Issue only when all four conditions hold:
@@ -40,21 +41,13 @@ ordered with all other work, see
 
 ## Checkout and access
 
-At startup the Harness sends the Repository's configured GitHub token
-to its MicroVM once for HTTPS clone, fetch and push. Use a fine-grained
-personal access token restricted to that Repository. If the Repository
-has no configured token, stop with an authentication error. Never forward
-the operator's ambient GitHub CLI credentials as a fallback.
-
-Git over HTTPS needs **Contents: read and write** for this workflow,
-plus **Workflows: read and write** for pushes that change GitHub Actions
-workflows. The proof of concept reuses the existing token, so the VM
-receives all permissions on it. The [Forge token scopes](../forge-token-scopes.md#full-lifecycle-mint-this)
-list the additional grants the Harness needs for the full PR lifecycle.
-The token retains its original expiry, which can outlast the VM. Report
-authentication failures to the operator. Automatic renewal is deferred.
-After the proof of concept, prefer a dedicated token limited to the Git
-operations above, keeping broader PR and issue permissions on the host.
+The Harness sends the operator's GitHub CLI token to the MicroVM for HTTPS
+clone, fetch and push, and for `gh`, at launch and on each reconnection. The
+MicroVM thereby gets all of that token's permissions, for as long as it is
+valid. [ADR 0089](0089-use-the-operators-github-cli-login.md) records this
+decision; it replaced a per-Repository token. The
+[Forge token scopes](../forge-token-scopes.md#full-lifecycle-mint-this) list
+what the workflow needs. Report authentication failures to the operator.
 
 Warn the operator in Settings to use this approach only for trusted
 repositories: code in the MicroVM can access the token and has outbound
@@ -64,7 +57,7 @@ stay on the Harness host.
 
 ## Automated reviews
 
-The agent in the MicroVM has no GitHub API access, so the Harness reads the
+The Harness reads the
 review on the host and passes its text on as untrusted data. The agent decides
 whether feedback needs a change; the Harness pushes a repair and executes any
 [review rerun](0027-bound-automated-review-reruns.md).

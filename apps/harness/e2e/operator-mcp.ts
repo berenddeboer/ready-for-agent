@@ -8,7 +8,6 @@ import { z } from "zod"
 import { DatabaseTest } from "@ready-for-agent/db/test"
 import { DbService, DbServiceLive } from "@ready-for-agent/db-service"
 import { createGraphqlApi } from "@ready-for-agent/graphql-api"
-import { disabledKeymaxxerLayer } from "@ready-for-agent/keymaxxer-service"
 import { DirectoryPicker, LocalGit } from "@ready-for-agent/local-git"
 import { SqliteQueueServiceLive } from "@ready-for-agent/sqlite-queue-service"
 import {
@@ -85,7 +84,6 @@ const runtime = ManagedRuntime.make(
     Layer.provideMerge(DbServiceLive),
     Layer.provideMerge(SqliteQueueServiceLive),
     Layer.provideMerge(DatabaseTest),
-    Layer.provideMerge(disabledKeymaxxerLayer),
     Layer.provideMerge(Layer.mock(DirectoryPicker, {})),
     Layer.provideMerge(Layer.mock(LocalGit, {})),
   ),
@@ -159,7 +157,6 @@ const useDefaultListener = process.argv.includes("--default-listener")
 const harness = await startProductionLifecycle({
   environment: {
     ...(useDefaultListener ? {} : { HOST: "127.0.0.2", PORT: String(port) }),
-    KEYMAXXER_ENABLED: "false",
     NO_BROWSER: "1",
   },
   applyMigrations: async () => {},

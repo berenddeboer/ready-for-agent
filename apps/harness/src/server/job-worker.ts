@@ -10,14 +10,9 @@ import {
   Schedule,
   Schema,
 } from "effect"
-import {
-  DbService,
-  RepositoryId,
-  type RepositoryRecord,
-} from "@ready-for-agent/db-service"
+import { DbService, RepositoryId } from "@ready-for-agent/db-service"
 import { logErrorAnnotations } from "@ready-for-agent/forge-contract"
 import { isGitHubThrottledError } from "@ready-for-agent/github-service"
-import { GITLAB_VAULT_METADATA_BUDGET_SECONDS } from "@ready-for-agent/gitlab-service"
 import {
   ISSUE_POLL_QUEUE,
   ISSUE_REFRESH_QUEUE,
@@ -53,11 +48,8 @@ export const JOB_VISIBILITY_TIMEOUT = Duration.minutes(5)
 const JOB_IDLE_POLL_INTERVAL = Duration.millis(1500)
 const ORPHAN_RECOVERY_INTERVAL = Duration.seconds(30)
 const REFRESH_REPOSITORY_TAG = "refresh-repository"
-/** Modest concurrency for credential probes (Keymaxxer / GitLab). */
+/** Modest concurrency for credential probes (GitLab). */
 const CREDENTIAL_CHECK_CONCURRENCY = 4
-const VAULT_METADATA_BUDGET = Duration.seconds(
-  GITLAB_VAULT_METADATA_BUDGET_SECONDS,
-)
 
 /**
  * Process-local consecutive failure counts for scheduled Issue polls.
@@ -116,7 +108,7 @@ export const enqueueRefreshRepositoryJob = Effect.fn(
 export const refreshAfterGitHubCredentialRecovery = Effect.gen(function* () {
   const db = yield* DbService
   const repositories = yield* db.listRepositories
-  // Recovery wakes the entire GitHub forge, including in Keymaxxer mode.
+  // Recovery wakes the entire GitHub forge.
   for (const { id, forge } of repositories) {
     if (forge !== "github") continue
     yield* enqueueRefreshRepositoryJob(id).pipe(
@@ -148,24 +140,12 @@ export const transferPersistedRefreshJobs = Effect.gen(function* () {
   )
 }).pipe(Effect.withSpan("JobWorker.transferPersistedRefreshJobs"))
 
-const repositoryHasCredential = Effect.fn("JobWorker.repositoryHasCredential")(
-  (repository: RepositoryRecord) =>
-    checkRepositoryCredential(
-      repository,
-      // GitLab and Azure DevOps keep their short vault budget, so a pending
-      // approval does not hold up polling for the full Keymaxxer wait.
-      repository.forge === "github"
-        ? undefined
-        : { metadataTimeout: VAULT_METADATA_BUDGET },
-    ),
-)
-
 const listCredentialedRepositoryIds = Effect.gen(function* () {
   const db = yield* DbService
   const repositories = yield* db.listRepositories
   const credentialed = yield* Effect.filter(
     repositories,
-    repositoryHasCredential,
+    checkRepositoryCredential,
     { concurrency: CREDENTIAL_CHECK_CONCURRENCY },
   )
   return credentialed.map((repository) => repository.id)
@@ -306,7 +286,7 @@ const finalizeScheduledRefresh = <A, E>(
       return
     }
 
-    const credentialed = yield* repositoryHasCredential(repository)
+    const credentialed = yield* checkRepositoryCredential(repository)
     if (!credentialed) {
       yield* Effect.logWarning(
         "Scheduled Issue poll finalized without recurrence; Repository uncredentialed",
@@ -427,7 +407,7 @@ const claimAndRunRefreshJob = (
       return "busy" as const
     }
 
-    const credentialed = yield* repositoryHasCredential(repository)
+    const credentialed = yield* checkRepositoryCredential(repository)
     if (!credentialed) {
       yield* finalizeScheduledRefresh(
         job.jobId,

@@ -29,10 +29,6 @@ import {
   type GitLabServiceShape,
 } from "@ready-for-agent/gitlab-service"
 import {
-  KeymaxxerService,
-  type KeymaxxerServiceShape,
-} from "@ready-for-agent/keymaxxer-service"
-import {
   CheckoutExecution,
   createWorktree,
   localCheckoutExecution,
@@ -49,20 +45,6 @@ import { describe, expect, it, setDefaultTimeout } from "bun:test"
 setDefaultTimeout(15_000)
 
 const PlatformLayer = BunServices.layer
-
-const stubKeymaxxer = (
-  overrides: Partial<KeymaxxerServiceShape> = {},
-): Layer.Layer<KeymaxxerService> =>
-  Layer.succeed(KeymaxxerService, {
-    initialize: Effect.void,
-    hasSecret: () => Effect.succeed(true),
-    findSecret: () => Effect.succeed("GITHUB_TOKEN_ACME_WIDGETS"),
-    findSecrets: () => Effect.succeed([]),
-    addSecret: () => Effect.succeed(true),
-    runWithSecrets: () =>
-      Effect.succeed({ exitCode: 0, stdout: "[]", stderr: "" }),
-    ...overrides,
-  })
 
 const stubGitLab = (
   overrides: Partial<GitLabServiceShape> = {},
@@ -234,12 +216,10 @@ const run = <A, E>(
     E,
     | LayerType.Layer.Success<typeof PlatformLayer>
     | LayerType.Layer.Success<typeof DbServiceLive>
-    | KeymaxxerService
     | GitLabService
     | GitHubService
     | AzureDevOpsService
   >,
-  keymaxxerLayer: Layer.Layer<KeymaxxerService> = stubKeymaxxer(),
   gitlabLayer: Layer.Layer<GitLabService> = stubGitLab(),
   fileSystemOverlay?: Layer.Layer<
     FileSystem.FileSystem,
@@ -252,7 +232,6 @@ const run = <A, E>(
   const withServices = effect.pipe(
     Effect.provide(DbServiceLive),
     Effect.provide(DatabaseTest),
-    Effect.provide(keymaxxerLayer),
     Effect.provide(gitlabLayer),
     Effect.provide(githubLayer),
     Effect.provide(azureDevOpsLayer),
@@ -458,7 +437,6 @@ describe("removeWorktree", () => {
     try {
       const bare = await initBareRepository(root)
       const workItemId = makeWorkItemId()
-      let keymaxxerCalls = 0
       const closedBranches: string[] = []
       const deletedBranches: string[] = []
 
@@ -503,16 +481,6 @@ describe("removeWorktree", () => {
             }),
           }
         }),
-        stubKeymaxxer({
-          findSecret: () => {
-            keymaxxerCalls += 1
-            return Effect.succeed("GITHUB_TOKEN_PROJECT_WIDGETS")
-          },
-          runWithSecrets: () => {
-            keymaxxerCalls += 1
-            return Effect.succeed({ exitCode: 0, stdout: "[]", stderr: "" })
-          },
-        }),
         stubGitLab({
           closeOpenPullRequestsForBranch: (_repository, headRefName) =>
             Effect.sync(() => {
@@ -529,7 +497,6 @@ describe("removeWorktree", () => {
       expect(await git(bare, ["branch", "--list", branch])).toBe("")
       expect(closedBranches).toEqual([branch])
       expect(deletedBranches).toEqual([branch])
-      expect(keymaxxerCalls).toBe(0)
     } finally {
       await rm(root, { recursive: true, force: true })
     }
@@ -585,7 +552,6 @@ describe("removeWorktree", () => {
             }),
           }
         }),
-        stubKeymaxxer(),
         stubGitLab(),
         undefined,
         stubGitHub({
@@ -932,10 +898,12 @@ describe("removeWorktree", () => {
             }),
           }
         }),
-        stubKeymaxxer({
-          runWithSecrets: () => {
+        undefined,
+        undefined,
+        stubGitHub({
+          closeOpenPullRequestsAndDeleteBranch: () => {
             remoteCalls += 1
-            return Effect.succeed({ exitCode: 0, stdout: "", stderr: "" })
+            return Effect.void
           },
         }),
       )
@@ -1337,7 +1305,6 @@ describe("removeWorktree", () => {
             }),
           ).pipe(Effect.flip)
         }),
-        stubKeymaxxer(),
         stubGitLab(),
         stickyResidualRemoveLayer(residualPath, attempts),
       )
@@ -1402,7 +1369,6 @@ describe("removeWorktree", () => {
             }),
           ).pipe(Effect.flip)
         }),
-        stubKeymaxxer(),
         stubGitLab(),
         stickyResidualRemoveLayer(residualPath, attempts, "throw"),
       )
@@ -1438,7 +1404,6 @@ describe("removeWorktree", () => {
         readonly projectPath: string
         readonly branchName: string
       }> = []
-      let keymaxxerCalls = 0
 
       await run(
         Effect.gen(function* () {
@@ -1474,16 +1439,6 @@ describe("removeWorktree", () => {
           yield* createWorktree(context)
           yield* removeWorktree(context)
         }),
-        stubKeymaxxer({
-          findSecret: () => {
-            keymaxxerCalls += 1
-            return Effect.succeed("GITHUB_TOKEN_ACME_WIDGETS")
-          },
-          runWithSecrets: () => {
-            keymaxxerCalls += 1
-            return Effect.succeed({ exitCode: 0, stdout: "", stderr: "" })
-          },
-        }),
         stubGitLab(),
         undefined,
         stubGitHub({
@@ -1500,7 +1455,6 @@ describe("removeWorktree", () => {
       expect(cleanups).toEqual([
         { projectPath: "acme/widgets", branchName: branch },
       ])
-      expect(keymaxxerCalls).toBe(0)
     } finally {
       await rm(root, { recursive: true, force: true })
     }
@@ -1544,7 +1498,6 @@ describe("removeWorktree", () => {
             sessionId: null,
           })
         }),
-        stubKeymaxxer(),
         stubGitLab(),
         undefined,
         stubGitHub({
@@ -1598,7 +1551,6 @@ describe("removeWorktree", () => {
             sessionId: null,
           }).pipe(Effect.flip)
         }),
-        stubKeymaxxer(),
         stubGitLab(),
         undefined,
         stubGitHub({
@@ -1655,7 +1607,6 @@ describe("removeWorktree", () => {
             sessionId: null,
           }).pipe(Effect.flip)
         }),
-        stubKeymaxxer(),
         stubGitLab(),
         undefined,
         stubGitHub({

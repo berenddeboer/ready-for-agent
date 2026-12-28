@@ -47,11 +47,7 @@ export interface GitLabServiceShape
   readonly listReadyIssues: (
     repository: GitLabRepository,
   ) => Effect.Effect<readonly GitLabReadyLabeledIssue[], GitLabServiceError>
-  /**
-   * Whether ambient credentials resolve, ignoring Keymaxxer vault.
-   * Callers that already paid for a vault metadata probe (miss or timeout)
-   * use this so ambient-only Repositories are not blocked by a second vault RPC.
-   */
+  /** Whether ambient credentials resolve. */
   readonly hasAmbientCredentials: (
     repository: GitLabRepository,
   ) => Effect.Effect<boolean, GitLabRequestError>

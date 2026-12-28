@@ -707,7 +707,7 @@ describe("Linear identity and listing", () => {
       Result.fail(
         new LinearRequestError({
           message:
-            "Linear API key is invalid or expired. Create a new personal API key and store it in Keymaxxer.",
+            "Linear API key is invalid or expired. Create a new personal API key, then restart the Harness with LINEAR_API_KEY set to it.",
           statusCode: 401,
           code: "AUTHENTICATION_ERROR",
         }),

@@ -6,37 +6,14 @@ import {
 } from "../src/server/application-config.js"
 
 describe("harness application config", () => {
-  it.effect(
-    "loads the Sidecar URL and host tool cwd from the supplied environment",
-    () =>
-      Effect.gen(function* () {
-        const config = yield* loadApplicationConfig({
-          HOME: "/home/operator",
-          KEYMAXXER_SIDECAR_URL: " http://127.0.0.1:6057/cap/mcp ",
-        })
-
-        expect(config).toEqual({
-          hostToolCwd: "/home/operator",
-          keymaxxerSidecarUrl: "http://127.0.0.1:6057/cap/mcp",
-        })
-      }),
-  )
-
-  it.effect("allows Keymaxxer to be explicitly disabled", () =>
+  it.effect("loads the host tool cwd from the supplied environment", () =>
     Effect.gen(function* () {
       const config = yield* loadApplicationConfig({
         HOME: "/home/operator",
-        KEYMAXXER_ENABLED: "false",
+        // Set by an installation that used Keymaxxer.
+        KEYMAXXER_SIDECAR_URL: "http://127.0.0.1:6057/cap/mcp",
       })
-
-      expect(config.keymaxxerSidecarUrl).toBeUndefined()
-    }),
-  )
-
-  it.effect("rejects an enabled configuration without a Sidecar URL", () =>
-    Effect.gen(function* () {
-      const exit = yield* Effect.exit(loadApplicationConfig({}))
-      expect(exit._tag).toBe("Failure")
+      expect(config).toEqual({ hostToolCwd: "/home/operator" })
     }),
   )
 

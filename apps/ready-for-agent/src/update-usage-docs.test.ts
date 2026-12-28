@@ -41,12 +41,7 @@ const REPOSITORY_SELECTOR_FORMS = [
   "unique final project-path segment",
 ] as const
 
-const INTERNAL_TOKENS = [
-  "--ready-for-agent-internal-github-helper",
-  "--ready-for-agent-internal-gitlab-helper",
-  "--ready-for-agent-internal-azure-devops-helper",
-  "--ready-for-agent-internal-keymaxxer-sidecar",
-] as const
+const INTERNAL_TOKENS = ["ready-for-agent-internal-"] as const
 
 const USAGE_START_MARKER = "<!-- usage:start -->"
 const USAGE_END_MARKER = "<!-- usage:end -->"

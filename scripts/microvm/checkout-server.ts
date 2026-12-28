@@ -1,13 +1,17 @@
-import { mkdirSync, writeFileSync } from "node:fs"
+import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 
 const home = process.cwd()
 const repo = join(home, "repo")
 const credentials = dirname(home)
+const tokenFile = join(credentials, ".github-token")
+const githubCli = Bun.which("gh")
 const env = {
   HOME: home,
+  GH_PROMPT_DISABLED: "1",
+  GH_NO_UPDATE_NOTIFIER: "1",
   // Agent commands and hooks need the tools `mise bootstrap` adds.
-  PATH: `${home}/.local/share/mise/shims:${process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin"}`,
+  PATH: `${credentials}/bin:${home}/.local/share/mise/shims:${process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin"}`,
   MISE_YES: "1",
   GIT_TERMINAL_PROMPT: "0",
 }
@@ -27,8 +31,15 @@ async function run(args: string[], cwd = home, captureStderr = false) {
   return { code, stderr }
 }
 
+/** Replace the token at once: Git or gh may be reading it. */
+function saveToken(token: string) {
+  writeFileSync(`${tokenFile}.new`, token, { mode: 0o600 })
+  renameSync(`${tokenFile}.new`, tokenFile)
+}
+
 async function prepare(project: string, branch: string, token: string) {
-  // Git alone reads the token. Commands and hooks get a clean environment.
+  // Git and gh read the token from its file when they need it, so it is never
+  // in the environment of other commands and hooks.
   const access = await fetch(`https://api.github.com/repos/${project}`, {
     headers: {
       authorization: `Bearer ${token}`,
@@ -45,10 +56,17 @@ async function prepare(project: string, branch: string, token: string) {
   if (!access.ok) return "github-connection"
   const path = `${project}.git`
   const helper = join(credentials, ".github-credential")
-  writeFileSync(join(credentials, ".github-token"), token, {
-    mode: 0o600,
-    flag: "wx",
-  })
+  saveToken(token)
+  if (githubCli) {
+    mkdirSync(join(credentials, "bin"), { mode: 0o700 })
+    writeFileSync(
+      join(credentials, "bin", "gh"),
+      `#!/bin/sh
+GH_TOKEN="$(cat '${tokenFile}')" exec '${githubCli}' "$@"
+`,
+      { mode: 0o700, flag: "wx" },
+    )
+  }
   writeFileSync(
     helper,
     `#!/bin/sh
@@ -61,7 +79,7 @@ while IFS= read -r line && [ -n "$line" ]; do
   esac
 done
 [ "$protocol" = https ] && [ "$host" = github.com ] && [ "$path" = '${path}' ] || exit 0
-printf 'username=x-access-token\\npassword=%s\\n' "$(cat '${join(credentials, ".github-token")}')"
+printf 'username=x-access-token\\npassword=%s\\n' "$(cat '${tokenFile}')"
 `,
     { mode: 0o700, flag: "wx" },
   )
@@ -130,8 +148,10 @@ printf 'username=x-access-token\\npassword=%s\\n' "$(cat '${join(credentials, ".
   return bootstrap.code === 0 ? "ready" : "mise-bootstrap"
 }
 
+const validToken = /^[a-z0-9_.-]+$/i
 mkdirSync(home, { recursive: true, mode: 0o700 })
 let status = "unprepared"
+let preparedProject: string | undefined
 let harness: Bun.ServerWebSocket<undefined> | undefined
 let worker: Bun.ServerWebSocket<undefined> | undefined
 let child: Bun.Subprocess | undefined
@@ -193,8 +213,15 @@ Bun.serve<undefined>({
       return
     if (path !== "/checkout" || request.method !== "POST")
       return new Response(null, { status: 404 })
-    if (status !== "unprepared") return new Response(null, { status: 409 })
     const project = request.headers.get("x-rfa-project") ?? ""
+    // The Harness sends the operator's current login on every reconnection.
+    if (status === "ready" && project === preparedProject) {
+      const token = await request.text().catch(() => "")
+      if (!validToken.test(token)) return new Response(null, { status: 422 })
+      saveToken(token)
+      return new Response(null, { status: 202 })
+    }
+    if (status !== "unprepared") return new Response(null, { status: 409 })
     const branch = request.headers.get("x-rfa-branch") ?? ""
     if (
       !/^[a-z0-9][a-z0-9-]*\/[a-z0-9_.-]+$/i.test(project) ||
@@ -203,16 +230,19 @@ Bun.serve<undefined>({
       return new Response(null, { status: 400 })
     status = "preparing"
     const token = await request.text().catch(() => "")
-    if (!/^[a-z0-9_-]+$/i.test(token)) {
+    if (!validToken.test(token)) {
       status = "github-authentication"
       return new Response(null, { status: 422 })
     }
     void prepare(project, branch, token).then(
       (result) => {
         status = result
+        if (result === "ready") preparedProject = project
+        else rmSync(tokenFile, { force: true })
       },
       () => {
         status = "worker-setup"
+        rmSync(tokenFile, { force: true })
       },
     )
     return new Response(null, { status: 202 })

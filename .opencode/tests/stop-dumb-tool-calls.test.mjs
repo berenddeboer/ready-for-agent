@@ -32,14 +32,19 @@ test("loads as a V2 plugin and registers the execution guard", async () => {
       "bunx nx dev harness",
     ]) {
       for (const input of [command, { command }, { args: { command } }]) {
-        assert.throws(() => hook({ tool, input }), (error) => {
-          assert.equal(error._tag, "Tool.Error")
-          assert.match(error.message, /^BLOCKED:/)
-          return true
-        })
+        assert.throws(
+          () => hook({ tool, input }),
+          (error) => {
+            assert.equal(error._tag, "Tool.Error")
+            assert.match(error.message, /^BLOCKED:/)
+            return true
+          },
+        )
       }
     }
-    assert.doesNotThrow(() => hook({ tool, input: { command: "bunx nx affected -t test" } }))
+    assert.doesNotThrow(() =>
+      hook({ tool, input: { command: "bunx nx affected -t test" } }),
+    )
     for (const input of [
       { command: "bunx nx run harness:dev", background: true },
       { args: { command: "bunx nx run harness:dev", background: true } },
@@ -52,5 +57,7 @@ test("loads as a V2 plugin and registers the execution guard", async () => {
     assert.doesNotThrow(() => hook({ tool, input: { command: 123 } }))
     assert.doesNotThrow(() => hook({ tool, input: { args: { command: 123 } } }))
   }
-  assert.doesNotThrow(() => hook({ tool: "read", input: { command: "git commit --amend" } }))
+  assert.doesNotThrow(() =>
+    hook({ tool: "read", input: { command: "git commit --amend" } }),
+  )
 })

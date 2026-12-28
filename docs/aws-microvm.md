@@ -135,13 +135,12 @@ on the pull request, the Work Item can continue without its MicroVM: use Retry
 after a failed step, or Retry checks when a check was handed to you. A conflict
 that was handed to you continues by itself once cleared.
 
-The agent has no GitHub API access. It cannot rerun a check that failed for
-outside reasons, and it does not comment on the pull request.
+The agent can read the pull request with `gh`. The Harness reruns checks and
+updates the pull request, so the agent is told to leave both alone.
 
 Automated reviews are assessed as they are for local work. The Harness reads the
 reviewer's pull request comments, formal reviews and inline comments from GitHub
-and passes the text to the agent as untrusted data; the GitHub API and its
-credentials stay on the host.
+and passes the text to the agent as untrusted data.
 
 - After a clean review, or one without blocking feedback, the Merge Policy and
   all other merge conditions apply as usual.
@@ -169,7 +168,7 @@ Remaining limitations:
   the Session before Retry checks.
 - When no reviewer ran on the current commit, the agent checks the findings of
   the earlier review against it.
-- The agent cannot edit the pull request's description or comment on it. Its
+- The agent does not edit the pull request's description or comment on it. Its
   reasons for declining feedback are in the Session.
 
 **The Harness suspends a MicroVM that nothing has used for a minute.** That
@@ -202,7 +201,7 @@ and you can repeat the action. Abandon needs a running step to be stopped first
 and keeps the history. Reset stops the step itself and erases the history, but
 keeps the MicroVM's usage records.
 
-The Session can only use tools that work in its checkout. Keymaxxer, browser
+The Session can only use tools that work in its checkout. Browser
 and other MCP tools run on the Harness host, so they are refused. The agent
 receives the stored Issue title and body, but not its comments.
 
@@ -220,27 +219,28 @@ A Work Item that already has a pull request can finish without its MicroVM,
 unless it needs a repair that you do not make yourself, an automated review has
 to be assessed, or the Merge Policy asks the agent to assess the risk.
 
-If GitHub rejects the MicroVM's token, the step fails and says so. The MicroVM
-keeps the token it was launched with, so a replacement token needs a Reset.
+The Harness sends your current GitHub login each time it connects to a MicroVM.
+If GitHub rejects it, the step fails and says so. Sign in again or change the
+login, then use Retry.
 
 Redeploy the worker image after upgrading, with `ready-for-agent sandbox
 deploy`. Older images predate checkout
 startup, ignore a pushed implementation branch, do not give agent commands and hooks the tools installed by
-`mise install`, or refuse to reconnect after a suspension. The Harness uses the active version of the image matching its saved
+`mise install`, or refuse to reconnect after a suspension. Images from before the GitHub CLI login
+cannot receive a newer login. The Harness uses the active version of the image matching its saved
 region, architecture and memory. Runtime uses the saved profile and maximum
 lifetime. A launch opens AWS HTTP ingress and internet
 egress; the Machine connection reaches the authenticated AWS endpoint from
 the host. The OpenCode listener stays on loopback.
 
-Launch requires the Repository's GitHub token in Keymaxxer. The host also needs
-`curl` and AWS CLI v2. The GitHub default branch must contain a root `mise.toml`
+Launch requires a [GitHub CLI login](#github-access) and AWS CLI v2 on the host. The GitHub default branch must contain a root `mise.toml`
 with a `bootstrap` task. The Harness clones that branch's commit into a fresh
 checkout, creates the ordinary implementation branch or continues the pushed one,
 and runs `mise bootstrap`. That installs the system packages, then the tools,
-then runs the `bootstrap` task. The token retains its GitHub expiry.
+then runs the `bootstrap` task.
 
-The worker image is a minimal Amazon Linux 2023 with little more than Git, curl,
-Bun and mise. Declare whatever else the Repository needs in its `mise.toml`:
+The worker image is a minimal Amazon Linux 2023 with little more than Git, `gh`,
+curl, Bun and mise. Declare whatever else the Repository needs in its `mise.toml`:
 
 ```toml
 [bootstrap.packages]
@@ -273,6 +273,40 @@ request and AWS observations, without credentials, is saved under
 Failed or interrupted startup terminates the VM if one was identified. Reset
 and retrying a launch first terminate any MicroVM still recorded as running. If termination
 cannot be confirmed, check the reported VM in AWS.
+
+## GitHub access
+
+**A MicroVM gets your own GitHub token, with all of its permissions in every
+repository it can reach, for as long as the token is valid.** Code in the
+repository can read the token and has internet access, so use remote execution
+only for repositories you trust.
+
+The Harness takes the token from the active GitHub CLI account on its host
+(`gh auth status --hostname github.com`), or from `GH_TOKEN` or `GITHUB_TOKEN`
+when it was started with one. To give remote work less access, start the Harness
+with `GH_TOKEN` set to a narrower token; its own local work then uses it too.
+Start the OpenCode service with it as well for local agents. See
+[Forge token scopes](forge-token-scopes.md) for what the workflow needs.
+
+The token travels in the body of a request over the authenticated AWS HTTPS
+endpoint, only to the MicroVM of that Work Item. There it is kept in a file only
+the worker's user can read, for Git and `gh`. The Harness does not save or log
+it. It is gone when the MicroVM is terminated, but stays valid on GitHub. If you
+think it leaked, revoke the GitHub CLI under **Settings > Applications** on
+GitHub and sign in again.
+
+## OpenCode
+
+Remote work uses your shared OpenCode service, or the server in
+`READY_FOR_AGENT_OPENCODE_SERVER` when that is on the Harness host. Enable its
+Machine support in the OpenCode configuration, usually
+`~/.config/opencode/opencode.json`:
+
+```json
+{ "experimental": { "machines": true } }
+```
+
+The Harness reports when this is missing. It does not change the configuration.
 
 ## Access
 

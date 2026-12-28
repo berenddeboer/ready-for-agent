@@ -13,14 +13,13 @@ import {
   AgentBackendExitError,
 } from "@ready-for-agent/agent-backend"
 import { Opencode } from "../../../packages/opencode/src/index.ts"
-import { startOwnedOpenCodeServer } from "../../../packages/opencode/src/lib/owned-server.ts"
+import { startTemporaryOpenCodeServer } from "../../../packages/opencode/src/lib/temporary-server.ts"
 import { interactiveResumeCommand } from "./interactive-resume.ts"
 import { writeJumpLauncherScript } from "./jump-shell-launch.ts"
 import { startInteractiveResume } from "./services/direct-terminal.ts"
 import { ExecutablePath } from "./services/executable-path.ts"
 import { expect, test } from "bun:test"
 
-const KEYMAXXER_URL = "http://127.0.0.1:9/ber35-jump-contract/mcp"
 const UNKNOWN_MODEL = "ready-for-agent-contract/no-such-model"
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -91,15 +90,14 @@ test("jump pin and TUI use the production launcher without argument errors", asy
   await mkdir(env.XDG_STATE_HOME, { recursive: true })
   await mkdir(env.XDG_CACHE_HOME, { recursive: true })
   await mkdir(cwd, { recursive: true })
-  const owned = await startOwnedOpenCodeServer({
-    keymaxxerMcpUrl: KEYMAXXER_URL,
-    environment: env,
+  const server = await startTemporaryOpenCodeServer({
+    env,
     cwd,
     readyTimeoutMs: 15_000,
   })
   try {
-    const infoResponse = await fetch(`${owned.baseUrl}/api/info`, {
-      headers: owned.headers,
+    const infoResponse = await fetch(`${server.baseUrl}/api/info`, {
+      headers: server.headers,
       signal: AbortSignal.timeout(5_000),
     })
     const info: unknown = await infoResponse.json()
@@ -119,9 +117,9 @@ test("jump pin and TUI use the production launcher without argument errors", asy
       JSON.stringify({
         id: "ready-for-agent-contract",
         version: info.version,
-        url: owned.baseUrl,
+        url: server.baseUrl,
         pid: info.pid,
-        password: owned.password,
+        password: server.password,
       }),
     )
 
@@ -139,7 +137,6 @@ test("jump pin and TUI use the production launcher without argument errors", asy
       }).pipe(
         Effect.provide(
           Opencode.layer({
-            keymaxxerMcpUrl: KEYMAXXER_URL,
             environment: env,
             defaultTimeout: "20 seconds",
             startupTimeout: "8 seconds",
@@ -166,7 +163,6 @@ test("jump pin and TUI use the production launcher without argument errors", asy
       }).pipe(
         Effect.provide(
           Opencode.layer({
-            keymaxxerMcpUrl: KEYMAXXER_URL,
             environment: env,
             defaultTimeout: "20 seconds",
           }),
@@ -215,8 +211,8 @@ test("jump pin and TUI use the production launcher without argument errors", asy
       Record<string, unknown> | undefined
     > => {
       const sessionResponse = await fetch(
-        `${owned.baseUrl}/api/session/${sessionId}`,
-        { headers: owned.headers, signal: AbortSignal.timeout(5_000) },
+        `${server.baseUrl}/api/session/${sessionId}`,
+        { headers: server.headers, signal: AbortSignal.timeout(5_000) },
       )
       const sessionBody: unknown = await sessionResponse.json()
       const data = isRecord(sessionBody) ? sessionBody.data : undefined
@@ -241,7 +237,7 @@ test("jump pin and TUI use the production launcher without argument errors", asy
     await observeStartedTui(script)
     expect(await readModel()).toEqual(model)
   } finally {
-    await owned.dispose()
+    await server.dispose()
     await rm(root, { recursive: true, force: true })
   }
 }, 45_000)

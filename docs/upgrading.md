@@ -1,5 +1,33 @@
 # Upgrading Ready for Agent
 
+## Upgrading to the release without Keymaxxer
+
+**Breaking change:** the harness no longer uses
+[Keymaxxer](https://github.com/glommer/keymaxxer). Repositories, settings and
+work history carry over, but tokens in a vault are not read any more.
+
+1. GitHub: sign in with `gh auth login` on the harness host. That account needs
+   access to every GitHub Repository you configured, with the permissions in
+   [Forge token scopes](forge-token-scopes.md). Without `workflow`, pushes that
+   change `.github/workflows` fail: run `gh auth refresh --scopes workflow`.
+   `GH_TOKEN` and `GITHUB_TOKEN` take precedence over the login; start the
+   OpenCode service with the same variable.
+2. GitLab: use `glab auth login --hostname <host>` or `GITLAB_TOKEN`. Azure
+   DevOps: set `AZURE_DEVOPS_EXT_PAT`. Linear: set `LINEAR_API_KEY`. Restart the
+   harness after setting a variable.
+3. Remote execution: redeploy the worker image with
+   `ready-for-agent sandbox deploy`, and enable
+   [Machine support in OpenCode](aws-microvm.md#opencode). Finish or Reset
+   remote Work Items that started before the upgrade; their MicroVMs cannot
+   receive your new login. **A MicroVM now gets your GitHub CLI token, with all
+   of its permissions.**
+4. Remove `KEYMAXXER_*` variables and, if nothing else uses it, Keymaxxer
+   itself. Delete tokens you created only for it on the Forge.
+
+GraphQL removes `keymaxxerWaitingPrompt` and the mutations that stored tokens.
+`RepositoryCredential` and `LinearCredential` have `setupInstructions` instead
+of secret names.
+
 ## Upgrading to 2.0
 
 **Breaking change:** GraphQL no longer exposes the Work Item status

@@ -253,25 +253,7 @@
           "nameOperations": [
             {
               "op": "replace",
-              "params": [
-                ".*",
-                "apps/harness"
-              ]
-            }
-          ]
-        },
-        {
-          "pathPattern": "^apps/keymaxxer-sidecar/.*",
-          "contentPattern": "",
-          "use": "path",
-          "ignoreComments": false,
-          "nameOperations": [
-            {
-              "op": "replace",
-              "params": [
-                ".*",
-                "apps/keymaxxer-sidecar"
-              ]
+              "params": [".*", "apps/harness"]
             }
           ]
         },
@@ -283,10 +265,7 @@
           "nameOperations": [
             {
               "op": "replace",
-              "params": [
-                ".*",
-                "apps/ready-for-agent"
-              ]
+              "params": [".*", "apps/ready-for-agent"]
             }
           ]
         },
@@ -298,10 +277,7 @@
           "nameOperations": [
             {
               "op": "replace",
-              "params": [
-                ".*",
-                "packages/acp-client"
-              ]
+              "params": [".*", "packages/acp-client"]
             }
           ]
         },
@@ -313,10 +289,7 @@
           "nameOperations": [
             {
               "op": "replace",
-              "params": [
-                ".*",
-                "packages/agent-backend"
-              ]
+              "params": [".*", "packages/agent-backend"]
             }
           ]
         },
@@ -328,10 +301,7 @@
           "nameOperations": [
             {
               "op": "replace",
-              "params": [
-                ".*",
-                "packages/azure-devops-service"
-              ]
+              "params": [".*", "packages/azure-devops-service"]
             }
           ]
         },
@@ -343,10 +313,7 @@
           "nameOperations": [
             {
               "op": "replace",
-              "params": [
-                ".*",
-                "packages/claude"
-              ]
+              "params": [".*", "packages/claude"]
             }
           ]
         },
@@ -358,10 +325,7 @@
           "nameOperations": [
             {
               "op": "replace",
-              "params": [
-                ".*",
-                "packages/codex"
-              ]
+              "params": [".*", "packages/codex"]
             }
           ]
         },
@@ -373,10 +337,7 @@
           "nameOperations": [
             {
               "op": "replace",
-              "params": [
-                ".*",
-                "packages/db"
-              ]
+              "params": [".*", "packages/db"]
             }
           ]
         },
@@ -388,10 +349,7 @@
           "nameOperations": [
             {
               "op": "replace",
-              "params": [
-                ".*",
-                "packages/db-schema"
-              ]
+              "params": [".*", "packages/db-schema"]
             }
           ]
         },
@@ -403,10 +361,7 @@
           "nameOperations": [
             {
               "op": "replace",
-              "params": [
-                ".*",
-                "packages/db-service"
-              ]
+              "params": [".*", "packages/db-service"]
             }
           ]
         },
@@ -418,10 +373,7 @@
           "nameOperations": [
             {
               "op": "replace",
-              "params": [
-                ".*",
-                "packages/forge-contract"
-              ]
+              "params": [".*", "packages/forge-contract"]
             }
           ]
         },
@@ -433,10 +385,7 @@
           "nameOperations": [
             {
               "op": "replace",
-              "params": [
-                ".*",
-                "packages/github-service"
-              ]
+              "params": [".*", "packages/github-service"]
             }
           ]
         },
@@ -448,10 +397,7 @@
           "nameOperations": [
             {
               "op": "replace",
-              "params": [
-                ".*",
-                "packages/gitlab-service"
-              ]
+              "params": [".*", "packages/gitlab-service"]
             }
           ]
         },
@@ -463,10 +409,7 @@
           "nameOperations": [
             {
               "op": "replace",
-              "params": [
-                ".*",
-                "packages/graphql-api"
-              ]
+              "params": [".*", "packages/graphql-api"]
             }
           ]
         },
@@ -478,10 +421,7 @@
           "nameOperations": [
             {
               "op": "replace",
-              "params": [
-                ".*",
-                "packages/graphql-client"
-              ]
+              "params": [".*", "packages/graphql-client"]
             }
           ]
         },
@@ -493,10 +433,7 @@
           "nameOperations": [
             {
               "op": "replace",
-              "params": [
-                ".*",
-                "packages/graphql-schema"
-              ]
+              "params": [".*", "packages/graphql-schema"]
             }
           ]
         },
@@ -508,10 +445,7 @@
           "nameOperations": [
             {
               "op": "replace",
-              "params": [
-                ".*",
-                "packages/grok"
-              ]
+              "params": [".*", "packages/grok"]
             }
           ]
         },
@@ -523,25 +457,7 @@
           "nameOperations": [
             {
               "op": "replace",
-              "params": [
-                ".*",
-                "packages/issue-reconciler"
-              ]
-            }
-          ]
-        },
-        {
-          "pathPattern": "^packages/keymaxxer-service/.*",
-          "contentPattern": "",
-          "use": "path",
-          "ignoreComments": false,
-          "nameOperations": [
-            {
-              "op": "replace",
-              "params": [
-                ".*",
-                "packages/keymaxxer-service"
-              ]
+              "params": [".*", "packages/issue-reconciler"]
             }
           ]
         },
@@ -553,10 +469,7 @@
           "nameOperations": [
             {
               "op": "replace",
-              "params": [
-                ".*",
-                "packages/layer-turso-local"
-              ]
+              "params": [".*", "packages/layer-turso-local"]
             }
           ]
         },
@@ -568,10 +481,7 @@
           "nameOperations": [
             {
               "op": "replace",
-              "params": [
-                ".*",
-                "packages/lifecycle-model"
-              ]
+              "params": [".*", "packages/lifecycle-model"]
             }
           ]
         },
@@ -583,10 +493,7 @@
           "nameOperations": [
             {
               "op": "replace",
-              "params": [
-                ".*",
-                "packages/local-git"
-              ]
+              "params": [".*", "packages/local-git"]
             }
           ]
         },
@@ -598,10 +505,7 @@
           "nameOperations": [
             {
               "op": "replace",
-              "params": [
-                ".*",
-                "packages/opencode"
-              ]
+              "params": [".*", "packages/opencode"]
             }
           ]
         },
@@ -613,10 +517,7 @@
           "nameOperations": [
             {
               "op": "replace",
-              "params": [
-                ".*",
-                "packages/queue-service"
-              ]
+              "params": [".*", "packages/queue-service"]
             }
           ]
         },
@@ -628,10 +529,7 @@
           "nameOperations": [
             {
               "op": "replace",
-              "params": [
-                ".*",
-                "packages/ready-for-agent-darwin-arm64"
-              ]
+              "params": [".*", "packages/ready-for-agent-darwin-arm64"]
             }
           ]
         },
@@ -643,10 +541,7 @@
           "nameOperations": [
             {
               "op": "replace",
-              "params": [
-                ".*",
-                "packages/ready-for-agent-darwin-x64"
-              ]
+              "params": [".*", "packages/ready-for-agent-darwin-x64"]
             }
           ]
         },
@@ -658,10 +553,7 @@
           "nameOperations": [
             {
               "op": "replace",
-              "params": [
-                ".*",
-                "packages/ready-for-agent-linux-arm64"
-              ]
+              "params": [".*", "packages/ready-for-agent-linux-arm64"]
             }
           ]
         },
@@ -673,10 +565,7 @@
           "nameOperations": [
             {
               "op": "replace",
-              "params": [
-                ".*",
-                "packages/ready-for-agent-linux-x64"
-              ]
+              "params": [".*", "packages/ready-for-agent-linux-x64"]
             }
           ]
         },
@@ -688,10 +577,7 @@
           "nameOperations": [
             {
               "op": "replace",
-              "params": [
-                ".*",
-                "packages/ready-for-agent-win32-arm64"
-              ]
+              "params": [".*", "packages/ready-for-agent-win32-arm64"]
             }
           ]
         },
@@ -703,10 +589,7 @@
           "nameOperations": [
             {
               "op": "replace",
-              "params": [
-                ".*",
-                "packages/ready-for-agent-win32-x64"
-              ]
+              "params": [".*", "packages/ready-for-agent-win32-x64"]
             }
           ]
         },
@@ -718,10 +601,7 @@
           "nameOperations": [
             {
               "op": "replace",
-              "params": [
-                ".*",
-                "packages/release-versioning"
-              ]
+              "params": [".*", "packages/release-versioning"]
             }
           ]
         },
@@ -733,10 +613,7 @@
           "nameOperations": [
             {
               "op": "replace",
-              "params": [
-                ".*",
-                "packages/sqlite-queue-service"
-              ]
+              "params": [".*", "packages/sqlite-queue-service"]
             }
           ]
         },
@@ -748,10 +625,7 @@
           "nameOperations": [
             {
               "op": "replace",
-              "params": [
-                ".*",
-                "packages/work-item-lifecycle"
-              ]
+              "params": [".*", "packages/work-item-lifecycle"]
             }
           ]
         }
@@ -859,10 +733,7 @@
   "fileHistoryAnalysis": {
     "importPath": "../git-history.txt",
     "ignoreContributors": [],
-    "bots": [
-      ".*\\[bot\\].*",
-      ".*[-]bot[@].*"
-    ],
+    "bots": [".*\\[bot\\].*", ".*[-]bot[@].*"],
     "coAuthors": {
       "enabled": true,
       "trailerKeys": [
@@ -882,46 +753,31 @@
         },
         {
           "name": "GitHub Copilot",
-          "patterns": [
-            ".*copilot.*"
-          ]
+          "patterns": [".*copilot.*"]
         },
         {
           "name": "Cursor",
-          "patterns": [
-            ".*cursoragent.*",
-            ".*@cursor\\.com.*"
-          ]
+          "patterns": [".*cursoragent.*", ".*@cursor\\.com.*"]
         },
         {
           "name": "OpenAI Codex",
-          "patterns": [
-            ".*codex.*"
-          ]
+          "patterns": [".*codex.*"]
         },
         {
           "name": "Aider",
-          "patterns": [
-            ".*aider.*"
-          ]
+          "patterns": [".*aider.*"]
         },
         {
           "name": "Gemini",
-          "patterns": [
-            ".*gemini.*"
-          ]
+          "patterns": [".*gemini.*"]
         },
         {
           "name": "Devin",
-          "patterns": [
-            ".*devin-ai.*"
-          ]
+          "patterns": [".*devin-ai.*"]
         },
         {
           "name": "Jules",
-          "patterns": [
-            ".*google-labs-jules.*"
-          ]
+          "patterns": [".*google-labs-jules.*"]
         }
       ]
     },
@@ -997,198 +853,145 @@
     {
       "tag": "jenkins",
       "color": "#7CB9E8",
-      "pathPatterns": [
-        "(|.*/)Jenkinsfile",
-        "(|.*/)Jenkinsfile[.][a-z0-9_]+"
-      ],
+      "pathPatterns": ["(|.*/)Jenkinsfile", "(|.*/)Jenkinsfile[.][a-z0-9_]+"],
       "excludePathPatterns": []
     },
     {
       "tag": "travis",
       "color": "#7CB9E8",
-      "pathPatterns": [
-        "(|.*/)[.]travis[.]ya?ml"
-      ],
+      "pathPatterns": ["(|.*/)[.]travis[.]ya?ml"],
       "excludePathPatterns": []
     },
     {
       "tag": "github actions",
       "color": "#7CB9E8",
-      "pathPatterns": [
-        "(|.*/)[.]github[/]workflows[/].*"
-      ],
+      "pathPatterns": ["(|.*/)[.]github[/]workflows[/].*"],
       "excludePathPatterns": []
     },
     {
       "tag": "circleci",
       "color": "#7CB9E8",
-      "pathPatterns": [
-        "(|.*/)[.]circleci.*"
-      ],
+      "pathPatterns": ["(|.*/)[.]circleci.*"],
       "excludePathPatterns": []
     },
     {
       "tag": "gitlab",
       "color": "#7CB9E8",
-      "pathPatterns": [
-        "(|.*/)[.]gitlab.*"
-      ],
+      "pathPatterns": ["(|.*/)[.]gitlab.*"],
       "excludePathPatterns": []
     },
     {
       "tag": "maven",
       "color": "#B9D9EB",
-      "pathPatterns": [
-        "(|.*/)pom[.]xml"
-      ],
+      "pathPatterns": ["(|.*/)pom[.]xml"],
       "excludePathPatterns": []
     },
     {
       "tag": "pnpm",
       "color": "#B9D9EB",
-      "pathPatterns": [
-        "(|.*/)pnpm.*[.](ya?ml|json)"
-      ],
+      "pathPatterns": ["(|.*/)pnpm.*[.](ya?ml|json)"],
       "excludePathPatterns": []
     },
     {
       "tag": "npm",
       "color": "#B9D9EB",
-      "pathPatterns": [
-        "(|.*/)package[.]json"
-      ],
+      "pathPatterns": ["(|.*/)package[.]json"],
       "excludePathPatterns": []
     },
     {
       "tag": "yarn",
       "color": "#B9D9EB",
-      "pathPatterns": [
-        "(|.*/)[.]yarnrc",
-        "(|.*/)yarn[.]lock"
-      ],
+      "pathPatterns": ["(|.*/)[.]yarnrc", "(|.*/)yarn[.]lock"],
       "excludePathPatterns": []
     },
     {
       "tag": "jest",
       "color": "#B9D9EB",
-      "pathPatterns": [
-        "(|.*/)jest[.].*"
-      ],
+      "pathPatterns": ["(|.*/)jest[.].*"],
       "excludePathPatterns": []
     },
     {
       "tag": "babel",
       "color": "#B9D9EB",
-      "pathPatterns": [
-        "(|.*/)[.]babel[.]config[.]json"
-      ],
+      "pathPatterns": ["(|.*/)[.]babel[.]config[.]json"],
       "excludePathPatterns": []
     },
     {
       "tag": "gradle",
       "color": "#B9D9EB",
-      "pathPatterns": [
-        "(|.*/)build[.]gradle"
-      ],
+      "pathPatterns": ["(|.*/)build[.]gradle"],
       "excludePathPatterns": []
     },
     {
       "tag": "sbt",
       "color": "#B9D9EB",
-      "pathPatterns": [
-        "(|.*/)build[.]sbt"
-      ],
+      "pathPatterns": ["(|.*/)build[.]sbt"],
       "excludePathPatterns": []
     },
     {
       "tag": "bazel",
       "color": "#B9D9EB",
-      "pathPatterns": [
-        "(|.*/)BUILD[.]bazel"
-      ],
+      "pathPatterns": ["(|.*/)BUILD[.]bazel"],
       "excludePathPatterns": []
     },
     {
       "tag": "pip",
       "color": "#B9D9EB",
-      "pathPatterns": [
-        "(|.*/)pip[.]conf",
-        "(|.*/)Pipfile"
-      ],
+      "pathPatterns": ["(|.*/)pip[.]conf", "(|.*/)Pipfile"],
       "excludePathPatterns": []
     },
     {
       "tag": "nuget",
       "color": "#B9D9EB",
-      "pathPatterns": [
-        "(|.*/)[.]nuget/.*",
-        "(|.*/)[.]nuget[.]config"
-      ],
+      "pathPatterns": ["(|.*/)[.]nuget/.*", "(|.*/)[.]nuget[.]config"],
       "excludePathPatterns": []
     },
     {
       "tag": "aws codebuild",
       "color": "#B9D9EB",
-      "pathPatterns": [
-        "(|.*/)buildspec[.]yml"
-      ],
+      "pathPatterns": ["(|.*/)buildspec[.]yml"],
       "excludePathPatterns": []
     },
     {
       "tag": "renovate",
       "color": "#B9D9EB",
-      "pathPatterns": [
-        "(|.*/)renovate[.]json5?"
-      ],
+      "pathPatterns": ["(|.*/)renovate[.]json5?"],
       "excludePathPatterns": []
     },
     {
       "tag": "dependabot",
       "color": "#B9D9EB",
-      "pathPatterns": [
-        "(|.*/)dependabot[.]ya?ml"
-      ],
+      "pathPatterns": ["(|.*/)dependabot[.]ya?ml"],
       "excludePathPatterns": []
     },
     {
       "tag": "gemfile",
       "color": "#B9D9EB",
-      "pathPatterns": [
-        "(|.*/)Gemfile"
-      ],
+      "pathPatterns": ["(|.*/)Gemfile"],
       "excludePathPatterns": []
     },
     {
       "tag": "podfile",
       "color": "#B9D9EB",
-      "pathPatterns": [
-        "(|.*/)Podfile"
-      ],
+      "pathPatterns": ["(|.*/)Podfile"],
       "excludePathPatterns": []
     },
     {
       "tag": "make",
       "color": "#B9D9EB",
-      "pathPatterns": [
-        "(|.*/)Makefile"
-      ],
+      "pathPatterns": ["(|.*/)Makefile"],
       "excludePathPatterns": []
     },
     {
       "tag": "docker",
       "color": "#A3C1AD",
-      "pathPatterns": [
-        "(|.*/)Dockerfile"
-      ],
+      "pathPatterns": ["(|.*/)Dockerfile"],
       "excludePathPatterns": []
     },
     {
       "tag": "helm",
       "color": "#A3C1AD",
-      "pathPatterns": [
-        "(|.*/)helmfile[.]ya?ml",
-        "(|.*/)[.]helmignore"
-      ],
+      "pathPatterns": ["(|.*/)helmfile[.]ya?ml", "(|.*/)[.]helmignore"],
       "excludePathPatterns": []
     }
   ],

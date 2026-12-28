@@ -16,12 +16,8 @@ Also needed to run or test the harness:
 
 1. The selected Agent Backend on PATH. The default is OpenCode 2 (`opencode`);
    OpenCode 1 is not supported. Authenticate it per its own documentation.
-2. Optional: `keymaxxer` on PATH, or `KEYMAXXER_ENTRYPOINT` pointing at an
-   existing entrypoint (no hardcoded machine path). Not used by Grok Build
-   Agent Turns.
-3. Contributor scripts only: `curl`, used by GitLab e2e and fixture scripts
-   such as `scripts/setup-gitlab-e2e-fixture.sh` and
-   `scripts/regenerate-e2e-keymaxxer-vault.sh`. It is not required to run the
+2. Contributor scripts only: `curl`, used by GitLab e2e and fixture scripts
+   such as `scripts/setup-gitlab-e2e-fixture.sh`. It is not required to run the
    operator binary.
 
 When using Claude Code to work on this repository, use version 2.1.277 or
@@ -179,17 +175,16 @@ bunx nx run harness:dev
 ```
 
 That boots the full Harness (UI + backend) on the monorepo dev path
-(`harness:dev`), including the Keymaxxer sidecar when available.
+(`harness:dev`).
 
 - UI: `http://127.0.0.1:6056`
 - GraphQL: `http://127.0.0.1:6056/graphql`
-- Sidecar (dev): `127.0.0.1:6057` (preserves Keymaxxer session across reloads; always loopback)
 
 Or with non-standard ports / bind host (`HOST` / `--host`, same semantics as
-Vite `server.host`; Sidecar is unchanged):
+Vite `server.host`):
 
 ```
-PORT=4021 KEYMAXXER_SIDECAR_PORT=4031 bunx nx run harness:dev
+PORT=4021 bunx nx run harness:dev
 HOST=0.0.0.0 bunx nx run harness:dev
 bunx nx run harness:dev --host
 bun run ready-for-agent start --host
@@ -231,7 +226,6 @@ Domain language is in [GLOSSARY.md](GLOSSARY.md).
 - `apps/harness` — the product: web UI plus backend server
   (`bunx nx run harness:dev` boots this)
 - `apps/ready-for-agent` — the published npm CLI wrapping the harness
-- `apps/keymaxxer-sidecar` — optional secrets sidecar
 - `packages/` — the libraries; start with:
   - `work-item-lifecycle` — the lifecycle engine driving Work Items
   - `lifecycle-model` — states and transitions generated from `ontology/`

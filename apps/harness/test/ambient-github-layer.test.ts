@@ -9,6 +9,7 @@ import {
   Fiber,
   Layer,
   ManagedRuntime,
+  Sink,
   Stream,
 } from "effect"
 import { ChildProcessSpawner } from "effect/process"
@@ -110,23 +111,40 @@ const controlledTokenProcess = () => {
   const start = new Promise<void>((resolve) => {
     started = resolve
   })
-  const string = () => {
-    return Effect.callback<string>((resume) => {
-      startCount += 1
-      started()
-      complete = (token) => resume(Effect.succeed(token))
-      return Effect.sync(() => {
-        interruptCount += 1
-      })
+  const output = Effect.callback<Uint8Array>((resume) => {
+    startCount += 1
+    started()
+    complete = (token) => resume(Effect.succeed(Buffer.from(token)))
+    return Effect.sync(() => {
+      interruptCount += 1
     })
-  }
+  })
   const service = ChildProcessSpawner.ChildProcessSpawner.of({
-    spawn: () => Effect.never,
+    spawn: () =>
+      Effect.succeed(
+        ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(1),
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+          exitStatus: Effect.succeed({
+            _tag: "Exited",
+            code: ChildProcessSpawner.ExitCode(0),
+          }),
+          isRunning: Effect.succeed(true),
+          kill: () => Effect.void,
+          stdin: Sink.drain,
+          stdout: Stream.fromEffect(output),
+          stderr: Stream.empty,
+          all: Stream.empty,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+          unref: Effect.succeed(Effect.void),
+        }),
+      ),
     exitCode: () => Effect.never,
     streamString: () => Stream.never,
     streamLines: () => Stream.never,
     lines: () => Effect.never,
-    string,
+    string: () => Effect.never,
   })
 
   return {
@@ -298,8 +316,8 @@ it.effect("recovers when the GitHub CLI initially has no token", () =>
 
     yield* Effect.gen(function* () {
       const failure = yield* Effect.flip(listReadyIssues)
-      expect(failure.message).toBe(
-        "Failed to resolve GitHub CLI authentication",
+      expect(failure.message).toContain(
+        "The GitHub CLI has no login for github.com",
       )
       expect(checkedTokens).toEqual([])
 
@@ -308,6 +326,46 @@ it.effect("recovers when the GitHub CLI initially has no token", () =>
       expect(checkedTokens).toEqual(["new-token"])
       expect(recoveries).toBe(1)
     }).pipe(Effect.provide(layer))
+  }),
+)
+
+it.effect("uses another account soon after `gh auth switch`", () =>
+  Effect.gen(function* () {
+    let account = "first"
+    const users: string[] = []
+    const listed: string[] = []
+    const layer = ambientGitHubLayer({
+      workspaceRoot: "/workspace",
+      resolveToken: async () => account,
+      makeService: (token) =>
+        serviceWithAuthenticatedUser(
+          () =>
+            Effect.sync(() => {
+              users.push(token)
+              return `${token}-user`
+            }),
+          () =>
+            Effect.sync(() => {
+              listed.push(token)
+              return []
+            }),
+        ),
+    })
+    yield* Effect.gen(function* () {
+      const github = yield* GitHubService
+      yield* github.listReadyIssues(repository)
+      expect(yield* github.getAuthenticatedUserLogin(repository)).toBe(
+        "first-user",
+      )
+      account = "second"
+      yield* TestClock.adjust("1 minute")
+      yield* github.listReadyIssues(repository)
+      expect(yield* github.getAuthenticatedUserLogin(repository)).toBe(
+        "second-user",
+      )
+    }).pipe(Effect.provide(layer.pipe(Layer.provide(processLayer))))
+    expect(listed).toEqual(["first", "second"])
+    expect(users).toEqual(["first", "second"])
   }),
 )
 

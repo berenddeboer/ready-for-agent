@@ -1,4 +1,3 @@
-import { OWNED_OPENCODE_SERVER_UNAVAILABLE_MESSAGE } from "../src/lib/owned-server.js"
 import {
   OPENCODE_SESSION_HANDOFF_REJECTED,
   OPENCODE_SESSION_HANDOFF_SHARED_MISSING,
@@ -17,43 +16,10 @@ import { describe, expect, it } from "bun:test"
 const SERVER = "http://127.0.0.1:49374"
 const SESSION = "ses_ead6dfcf7ffejTs5Mqlo1UD64v"
 const CODE = "Ejv80WeudfkqaqHV2ZupcQ"
-const PASSWORD = "owned-server-password"
+const PASSWORD = "server-password"
 const CAPABILITY = "http://127.0.0.1:9/capability/secret"
 
 describe("selectOpenCodeHandoffServer", () => {
-  it("uses the owned server and ignores shared discovery", () => {
-    const selected = selectOpenCodeHandoffServer({
-      connection: {
-        kind: "dedicated",
-        baseUrl: SERVER,
-        headers: { authorization: "Basic eHh4" },
-      },
-      discovered: { baseUrl: "http://127.0.0.1:9" },
-    })
-    expect(selected).toEqual({
-      kind: "server",
-      baseUrl: SERVER,
-      headers: { authorization: "Basic eHh4" },
-      mode: "owned",
-    })
-  })
-
-  it("does not fall back when the owned server is down", () => {
-    const selected = selectOpenCodeHandoffServer({
-      connection: {
-        kind: "dedicated",
-        baseUrl: SERVER,
-        headers: { authorization: "Basic eHh4" },
-        unavailable: OWNED_OPENCODE_SERVER_UNAVAILABLE_MESSAGE,
-      },
-      discovered: { baseUrl: "http://127.0.0.1:9" },
-    })
-    expect(selected).toEqual({
-      kind: "unavailable",
-      message: OWNED_OPENCODE_SERVER_UNAVAILABLE_MESSAGE,
-    })
-  })
-
   it("uses an explicit server instead of discovery", () => {
     const selected = selectOpenCodeHandoffServer({
       connection: {
@@ -158,7 +124,7 @@ describe("mintOpenCodeSessionHandoff", () => {
         kind: "server",
         baseUrl: SERVER,
         headers: { authorization: "Basic eHh4" },
-        mode: "owned",
+        mode: "explicit",
       },
       sessionId: SESSION,
       pair: async (input) => {
@@ -180,7 +146,7 @@ describe("mintOpenCodeSessionHandoff", () => {
     const result = await mintOpenCodeSessionHandoff({
       server: {
         kind: "unavailable",
-        message: OWNED_OPENCODE_SERVER_UNAVAILABLE_MESSAGE,
+        message: OPENCODE_SESSION_HANDOFF_SHARED_MISSING,
       },
       sessionId: SESSION,
       pair: async () => {
@@ -191,7 +157,7 @@ describe("mintOpenCodeSessionHandoff", () => {
     expect(paired).toBe(false)
     expect(result).toEqual({
       kind: "unavailable",
-      message: OWNED_OPENCODE_SERVER_UNAVAILABLE_MESSAGE,
+      message: OPENCODE_SESSION_HANDOFF_SHARED_MISSING,
     })
   })
 })

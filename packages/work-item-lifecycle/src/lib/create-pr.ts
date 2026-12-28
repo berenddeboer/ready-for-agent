@@ -2,15 +2,10 @@ import { Clock, Effect, FileSystem } from "effect"
 import type { PlatformError } from "effect/PlatformError"
 import { ChildProcessSpawner } from "effect/process"
 import { SqlClient } from "effect/sql"
-import {
-  type ActiveAgentBackend,
-  AgentBackend,
-  agentBackendLabel,
-} from "@ready-for-agent/agent-backend"
+import { AgentBackend, agentBackendLabel } from "@ready-for-agent/agent-backend"
 import {
   AZURE_DEVOPS_PAT_ENV_VAR,
   type AzureDevOpsService,
-  azureDevOpsVaultAccount,
   splitAzureDevOpsProjectPath,
 } from "@ready-for-agent/azure-devops-service"
 import { DbService, type RepositoryRecord } from "@ready-for-agent/db-service"
@@ -24,7 +19,7 @@ import {
 import {
   type GitHubService,
   type GitHubThrottledError,
-  isGitHubRequestError,
+  isGitHubAuthenticationError,
   isGitHubThrottledError,
 } from "@ready-for-agent/github-service"
 import {
@@ -32,24 +27,12 @@ import {
   resolveGlabHostToken,
 } from "@ready-for-agent/gitlab-service"
 import {
-  KeymaxxerService,
-  findGitHubToken,
-  githubCredentialLabel,
-} from "@ready-for-agent/keymaxxer-service"
-import {
   publicationCopyOptions,
   workItemOriginPolicy,
 } from "@ready-for-agent/lifecycle-model"
-import {
-  type AgentTurnForgeAuth,
-  AgentTurnForgeCredentialMissingError,
-  InvalidCapturedAgentBackendError,
-  agentTurnForgeCredentialGuidance,
-  forgeDisplayName,
-  resolveAgentTurnForgeAuth,
-} from "./agent-turn-forge-auth.js"
+import { agentTurnForgeCredentialGuidance } from "./agent-turn-forge-auth.js"
 import { CurrentStepRun, HARNESS_WORK, withCapacity } from "./capacity-gate.js"
-import { CheckoutExecution, runGitInWorktree } from "./checkout-execution.js"
+import { runGitInWorktree } from "./checkout-execution.js"
 import {
   CreatePrCredentialError,
   type CreatePrError,
@@ -60,6 +43,12 @@ import {
   CreatePrSessionContextMissingError,
   CreatePrWorktreeContextMissingError,
 } from "./create-pr-errors.js"
+import {
+  type ForgeGitAccess,
+  forgeGitAuthorization,
+  githubRejectionRemedy,
+  originGitAccess,
+} from "./forge-git-access.js"
 import {
   forgePullRequestMutations,
   toForgeRepository,
@@ -78,9 +67,7 @@ import {
   normalizePublicationCopy,
   publicationCopyFromCommitMessage,
 } from "./publication-copy.js"
-import { isRejectedByGitHub } from "./remote-pr-repair.js"
 import { repairFallback } from "./repair-fallback.js"
-import { SANITIZED_REPOSITORY_SHELL_PREFIX } from "./repository-process-environment.js"
 import {
   DEFAULT_LIFECYCLE_MAX_DURATIONS,
   type LifecycleStepCompletion,
@@ -88,7 +75,6 @@ import {
 import { workItemBranchName } from "./worktree-names.js"
 
 const DIAGNOSTIC_CHAR_LIMIT = 4_000
-const NATIVE_PUSH_TIMEOUT_MS = 60_000
 
 export type CreatePrResult = {
   readonly pullRequestNumber: number
@@ -108,8 +94,6 @@ const toCreatePrResult = (
   publicationTitle: copy.title,
   publicationBody: copy.body,
 })
-
-const shellQuote = (value: string) => `'${value.replaceAll("'", `'"'"'`)}'`
 
 const resolveWorktreePath = (context: LifecycleStepContext) =>
   Effect.gen(function* () {
@@ -276,70 +260,6 @@ const resolveRequiredOpenPr = (
       )
   })
 
-/** Keymaxxer vault account for native push, per Forge. */
-const nativePushVaultAccount = (repository: RepositoryRecord): string => {
-  switch (repository.forge) {
-    case "gitlab":
-      return `${repository.forgeHost}/${repository.projectPath}`
-    case "azure-devops":
-      return azureDevOpsVaultAccount(repository)
-    case "github":
-      return repository.projectPath
-    default: {
-      const _exhaustive: never = repository.forge
-      return _exhaustive
-    }
-  }
-}
-
-/** GitHub fails closed; GitLab and Azure DevOps retain ambient fallback. */
-const resolveNativePushTokenName = (repository: RepositoryRecord) =>
-  Effect.gen(function* () {
-    const keymaxxer = yield* KeymaxxerService
-    if (keymaxxer.enabled === false) {
-      return null
-    }
-    if (repository.forge === "github") {
-      const name = yield* findGitHubToken(
-        keymaxxer,
-        repository.projectPath,
-      ).pipe(
-        Effect.mapError(
-          (error) =>
-            new CreatePrCredentialError({
-              repositoryId: repository.id,
-              message: error.message,
-            }),
-        ),
-      )
-      if (name === null)
-        return yield* new CreatePrCredentialError({
-          repositoryId: repository.id,
-          message: `Missing Keymaxxer secret ${githubCredentialLabel(repository.projectPath)}.`,
-        })
-      return name
-    }
-    return yield* keymaxxer
-      .findSecret({
-        provider: repository.forge,
-        account: nativePushVaultAccount(repository),
-      })
-      .pipe(
-        Effect.catchTag("KeymaxxerError", (cause) =>
-          Effect.logWarning(
-            "Keymaxxer lookup failed for native push; falling back to ambient credential",
-            {
-              step: "create_pr",
-              repositoryId: repository.id,
-              projectPath: repository.projectPath,
-              forge: repository.forge,
-              ...logErrorAnnotations(cause),
-            },
-          ).pipe(Effect.as(null)),
-        ),
-      )
-  })
-
 const gitlabHttpsRemoteUrl = (repository: RepositoryRecord): string =>
   `https://${repository.forgeHost}/${repository.projectPath}.git`
 
@@ -358,7 +278,7 @@ const azureDevOpsHttpsRemoteUrl = (repository: RepositoryRecord): string => {
 }
 
 /**
- * Resolve ambient GitLab token for HTTPS push (Keymaxxer path unavailable).
+ * Resolve the operator's GitLab token for HTTPS push.
  * Prefers GITLAB_TOKEN, then host-authenticated glab via shared helper.
  */
 const resolveAmbientGitLabToken = (forgeHost: string) =>
@@ -372,10 +292,9 @@ const resolveAmbientGitLabToken = (forgeHost: string) =>
   })
 
 /**
- * Resolve ambient Azure DevOps PAT for HTTPS push (Keymaxxer path
- * unavailable). There is no `az`-CLI shellout convention in this codebase to
- * fall back to (unlike GitLab's `glab`), so the ambient env var is the only
- * source.
+ * Resolve the operator's Azure DevOps PAT for HTTPS push. There is no `az`-CLI
+ * shellout convention in this codebase to fall back to (unlike GitLab's
+ * `glab`), so the environment variable is the only source.
  */
 const resolveAmbientAzureDevOpsToken = (): string | null => {
   const fromEnv = process.env[AZURE_DEVOPS_PAT_ENV_VAR]?.trim()
@@ -383,100 +302,78 @@ const resolveAmbientAzureDevOpsToken = (): string | null => {
 }
 
 /**
- * Push to the Azure DevOps clone URL with PAT auth. Basic auth with an empty
- * username (matches the REST client convention in
- * `azure-devops-service-live.ts`). Leaves the operator's SSH origin
- * untouched (never git remote set-url).
+ * Push to a Forge's clone URL with token auth, leaving the operator's SSH
+ * origin untouched (never git remote set-url).
  */
+const pushToCloneUrl = (
+  worktreePath: string,
+  branch: string,
+  remoteUrl: string,
+  forgeLabel: string,
+  access: ForgeGitAccess,
+) =>
+  Effect.gen(function* () {
+    const push = yield* runGitInWorktree(
+      worktreePath,
+      [...access.args, "push", remoteUrl, `${branch}:${branch}`],
+      access.env,
+    )
+    if (push.exitCode === 0) return { ok: true as const }
+    return {
+      ok: false as const,
+      diagnostics: boundDiagnostics(
+        `${forgeLabel} HTTPS push failed (exit ${push.exitCode})\n${access.redact(push.output)}`,
+      ),
+    }
+  })
+
+/** Basic auth with an empty username, as in `azure-devops-service-live.ts`. */
 const attemptAzureDevOpsHttpsPush = (
   worktreePath: string,
   branch: string,
   repository: RepositoryRecord,
-  tokenName: string | null,
 ) =>
   Effect.gen(function* () {
     const remoteUrl = azureDevOpsHttpsRemoteUrl(repository)
-    const host = repository.forgeHost
-    const refspec = `${branch}:${branch}`
-
-    if (tokenName !== null) {
-      const keymaxxer = yield* KeymaxxerService
-      // Empty-username Basic auth: expand the vault secret inside the
-      // Keymaxxer child, then base64. Real assignment + `&&` — not a
-      // simple-command prefix assignment (same gotcha documented for the
-      // GitHub and GitLab push paths).
-      const command = [
-        `BASIC="$(printf ':%s' "$${tokenName}" | (base64 -w0 2>/dev/null || base64 | tr -d '\\n'))"`,
-        "&&",
-        "git",
-        "-C",
-        shellQuote(worktreePath),
-        "-c",
-        `"http.https://${host}/.extraheader=Authorization: Basic $BASIC"`,
-        "push",
-        shellQuote(remoteUrl),
-        shellQuote(refspec),
-      ].join(" ")
-
-      const result = yield* (yield* CheckoutExecution)
-        .runWithSecrets(keymaxxer, {
-          command,
-          cwd: worktreePath,
-          secrets: [tokenName],
-          timeoutMs: NATIVE_PUSH_TIMEOUT_MS,
-        })
-        .pipe(
-          Effect.catch((cause) =>
-            Effect.succeed({
-              exitCode: 1,
-              stdout: "",
-              stderr: `Keymaxxer runWithSecrets failed: ${errorMessage(cause)}`,
-            }),
-          ),
-        )
-
-      if (result.exitCode !== 0) {
-        const output = [result.stdout, result.stderr]
-          .map((part) => part.trim())
-          .filter((part) => part.length > 0)
-          .join("\n")
-        return {
-          ok: false as const,
-          diagnostics: boundDiagnostics(
-            `credentialed Azure DevOps HTTPS push failed (exit ${result.exitCode})\n${output}`,
-          ),
-        }
-      }
-      return { ok: true as const }
-    }
-
-    const ambientToken = resolveAmbientAzureDevOpsToken()
-    if (ambientToken === null) {
+    const token = resolveAmbientAzureDevOpsToken()
+    if (token === null) {
       return {
         ok: false as const,
-        diagnostics: boundDiagnostics(
-          `No ambient Azure DevOps token available for HTTPS push to ${remoteUrl} (set ${AZURE_DEVOPS_PAT_ENV_VAR})`,
-        ),
+        diagnostics: `No Azure DevOps token available for HTTPS push to ${remoteUrl} (set ${AZURE_DEVOPS_PAT_ENV_VAR})`,
       }
     }
-
-    const basic = Buffer.from(`:${ambientToken}`, "utf8").toString("base64")
-    const push = yield* runGitInWorktree(worktreePath, [
-      "-c",
-      `http.https://${host}/.extraheader=Authorization: Basic ${basic}`,
-      "push",
+    return yield* pushToCloneUrl(
+      worktreePath,
+      branch,
       remoteUrl,
-      refspec,
-    ])
-    if (push.exitCode !== 0) {
+      "Azure DevOps",
+      forgeGitAuthorization(`https://${repository.forgeHost}/`, "", token),
+    )
+  })
+
+/** Basic auth: username oauth2, password = token (GitLab HTTPS git). */
+const attemptGitLabHttpsPush = (
+  worktreePath: string,
+  branch: string,
+  repository: RepositoryRecord,
+) =>
+  Effect.gen(function* () {
+    const remoteUrl = gitlabHttpsRemoteUrl(repository)
+    const host = repository.forgeHost
+    const token = yield* resolveAmbientGitLabToken(host)
+    if (token === null) {
       return {
         ok: false as const,
-        diagnostics: boundDiagnostics(
-          `Azure DevOps HTTPS push failed (exit ${push.exitCode})\n${push.output}`,
-        ),
+        diagnostics: `No GitLab token available for HTTPS push to ${remoteUrl} (set GITLAB_TOKEN or run glab auth login --hostname ${host})`,
       }
     }
-    return { ok: true as const }
+    return yield* pushToCloneUrl(
+      worktreePath,
+      branch,
+      remoteUrl,
+      "GitLab",
+      forgeGitAuthorization(`https://${host}/`, "oauth2", token),
+    )
   })
 
 // Return fixed descriptions only: Git or a hook can echo credential values.
@@ -494,228 +391,86 @@ const pushFailureReason = (stderr: string) => {
   return "Git did not report a recognized cause."
 }
 
-/**
- * Push the Work Item branch via the harness credential path when a vault
- * secret is available (Keymaxxer runWithSecrets + HTTPS Authorization header).
- * Ambient GitHub uses plain git push to origin. Ambient GitLab and Azure
- * DevOps push over HTTPS to the Forge Host with token auth and never modify
- * origin.
- */
+/** Push to origin with the operator's GitHub CLI login. */
+const attemptGitHubPush = (
+  worktreePath: string,
+  branch: string,
+  repository: RepositoryRecord,
+) =>
+  Effect.gen(function* () {
+    const access = yield* originGitAccess({
+      forge: repository.forge,
+      forgeHost: repository.forgeHost,
+      projectPath: repository.projectPath,
+      localPath: worktreePath,
+    }).pipe(
+      Effect.catchTag("GitHubRequestError", ({ message }) =>
+        Effect.fail(
+          new CreatePrCredentialError({ repositoryId: repository.id, message }),
+        ),
+      ),
+    )
+    const push = yield* runGitInWorktree(
+      worktreePath,
+      [...access.args, "push", "-u", "origin", branch],
+      access.env,
+    )
+    if (push.exitCode === 0) return { ok: true as const }
+    if (access.args.length === 0)
+      return {
+        ok: false as const,
+        diagnostics: boundDiagnostics(
+          `git push failed (exit ${push.exitCode})\n${push.output}`,
+        ),
+      }
+    const remedy = githubRejectionRemedy(push.stderr)
+    if (remedy !== null)
+      return yield* new CreatePrCredentialError({
+        repositoryId: repository.id,
+        message: `GitHub rejected the push to ${repository.projectPath} with your GitHub CLI login. ${remedy}`,
+      })
+    return {
+      ok: false as const,
+      diagnostics: `git push failed (exit ${push.exitCode}) for ${repository.projectPath}. ${pushFailureReason(push.stderr)}`,
+    }
+  })
+
+/** The MicroVM holds the operator's login, so its own origin needs nothing. */
+const attemptRemotePush = (worktreePath: string, branch: string) =>
+  Effect.gen(function* () {
+    const push = yield* runGitInWorktree(worktreePath, [
+      "push",
+      "-u",
+      "origin",
+      branch,
+    ])
+    if (push.exitCode === 0) return { ok: true as const }
+    return {
+      ok: false as const,
+      diagnostics: boundDiagnostics(
+        `git push failed (exit ${push.exitCode})\n${push.output}`,
+      ),
+    }
+  })
+
 const attemptNativePush = (
   worktreePath: string,
   branch: string,
   repository: RepositoryRecord,
-  tokenName: string | null,
-) =>
-  Effect.gen(function* () {
-    switch (repository.forge) {
-      case "gitlab":
-        return yield* attemptGitLabHttpsPush(
-          worktreePath,
-          branch,
-          repository,
-          tokenName,
-        )
-      case "azure-devops":
-        return yield* attemptAzureDevOpsHttpsPush(
-          worktreePath,
-          branch,
-          repository,
-          tokenName,
-        )
-      case "github":
-        break
-      default: {
-        const _exhaustive: never = repository.forge
-        return _exhaustive
-      }
+) => {
+  switch (repository.forge) {
+    case "gitlab":
+      return attemptGitLabHttpsPush(worktreePath, branch, repository)
+    case "azure-devops":
+      return attemptAzureDevOpsHttpsPush(worktreePath, branch, repository)
+    case "github":
+      return attemptGitHubPush(worktreePath, branch, repository)
+    default: {
+      const _exhaustive: never = repository.forge
+      return _exhaustive
     }
-
-    if (tokenName === null) {
-      const push = yield* runGitInWorktree(worktreePath, [
-        "push",
-        "-u",
-        "origin",
-        branch,
-      ])
-      if (push.exitCode !== 0) {
-        return {
-          ok: false as const,
-          diagnostics: boundDiagnostics(
-            `git push failed (exit ${push.exitCode})\n${push.output}`,
-          ),
-        }
-      }
-      return { ok: true as const }
-    }
-
-    const keymaxxer = yield* KeymaxxerService
-    // Push to the authenticated HTTPS endpoint without replacing branch
-    // tracking with a literal URL or inheriting an SSH push URL from origin.
-    const pushUrl = `https://${repository.forgeHost}/${repository.projectPath}.git`
-    // Git over HTTPS needs Basic auth: GitHub's Git endpoint rejects Bearer.
-    // Encode inside the Keymaxxer child (printf is a bash builtin) and hand Git
-    // the header by variable name, so neither the token nor its encoding is ever
-    // a process argument. `$${tokenName}` expands from the injected env; bash
-    // does not apply prefix assignments to later words of the same command.
-    // Also export GH_TOKEN/GITHUB_TOKEN for any helper that reads them.
-    const command = [
-      "GIT_TERMINAL_PROMPT=0",
-      "GIT_ASKPASS=false",
-      `GH_TOKEN="$${tokenName}"`,
-      `GITHUB_TOKEN="$${tokenName}"`,
-      `RFA_GIT_AUTHORIZATION="Authorization: Basic $(printf 'x-access-token:%s' "$${tokenName}" | base64 | tr -d '\\n')"`,
-      SANITIZED_REPOSITORY_SHELL_PREFIX,
-      "git",
-      "-C",
-      shellQuote(worktreePath),
-      // Shut out the operator's own credentials: helpers, URL rewrites (often to
-      // SSH) and headers. Only a reset as specific as the push URL clears a
-      // host-scoped header.
-      "-c",
-      "credential.helper=",
-      "-c",
-      shellQuote(`url.${pushUrl}.pushInsteadOf=${pushUrl}`),
-      "-c",
-      shellQuote(`http.${pushUrl}.extraheader=`),
-      shellQuote(
-        `--config-env=http.${pushUrl}.extraheader=RFA_GIT_AUTHORIZATION`,
-      ),
-      "push",
-      shellQuote(pushUrl),
-      shellQuote(branch),
-    ].join(" ")
-
-    const result = yield* (yield* CheckoutExecution)
-      .runWithSecrets(keymaxxer, {
-        command,
-        cwd: worktreePath,
-        secrets: [tokenName],
-        timeoutMs: NATIVE_PUSH_TIMEOUT_MS,
-      })
-      .pipe(
-        Effect.mapError(
-          () =>
-            new CreatePrCredentialError({
-              repositoryId: repository.id,
-              message: `Keymaxxer could not run git push with ${githubCredentialLabel(repository.projectPath)}.`,
-            }),
-        ),
-      )
-
-    if (result.exitCode !== 0) {
-      // Git and hooks may echo the authorization header. Never forward their output.
-      if (isRejectedByGitHub(result.stderr))
-        return yield* new CreatePrCredentialError({
-          repositoryId: repository.id,
-          message: `GitHub rejected the push using ${githubCredentialLabel(repository.projectPath)}.`,
-        })
-      return {
-        ok: false as const,
-        diagnostics: `Credentialed git push failed (exit ${result.exitCode}) for ${repository.projectPath}. ${pushFailureReason(result.stderr)}`,
-      }
-    }
-    return { ok: true as const }
-  })
-
-/**
- * Push to https://<forge-host>/<project-path>.git with token auth. Leaves the
- * operator's SSH origin untouched (never git remote set-url).
- */
-const attemptGitLabHttpsPush = (
-  worktreePath: string,
-  branch: string,
-  repository: RepositoryRecord,
-  tokenName: string | null,
-) =>
-  Effect.gen(function* () {
-    const remoteUrl = gitlabHttpsRemoteUrl(repository)
-    const host = repository.forgeHost
-    const refspec = `${branch}:${branch}`
-
-    if (tokenName !== null) {
-      const keymaxxer = yield* KeymaxxerService
-      // Basic auth: username oauth2, password = token (GitLab HTTPS git).
-      // Expand the vault secret inside the Keymaxxer child, then base64.
-      // Use a real assignment + `&&` — not a simple-command prefix assignment
-      // (`BASIC=… git … $BASIC`), which bash does not apply to later-word
-      // expansion (same gotcha documented for the GitHub push path above).
-      const command = [
-        `BASIC="$(printf 'oauth2:%s' "$${tokenName}" | (base64 -w0 2>/dev/null || base64 | tr -d '\\n'))"`,
-        "&&",
-        SANITIZED_REPOSITORY_SHELL_PREFIX,
-        "git",
-        "-C",
-        shellQuote(worktreePath),
-        "-c",
-        `"http.https://${host}/.extraheader=Authorization: Basic $BASIC"`,
-        "push",
-        shellQuote(remoteUrl),
-        shellQuote(refspec),
-      ].join(" ")
-
-      const result = yield* (yield* CheckoutExecution)
-        .runWithSecrets(keymaxxer, {
-          command,
-          cwd: worktreePath,
-          secrets: [tokenName],
-          timeoutMs: NATIVE_PUSH_TIMEOUT_MS,
-        })
-        .pipe(
-          Effect.catch((cause) =>
-            Effect.succeed({
-              exitCode: 1,
-              stdout: "",
-              stderr: `Keymaxxer runWithSecrets failed: ${errorMessage(cause)}`,
-            }),
-          ),
-        )
-
-      if (result.exitCode !== 0) {
-        const output = [result.stdout, result.stderr]
-          .map((part) => part.trim())
-          .filter((part) => part.length > 0)
-          .join("\n")
-        return {
-          ok: false as const,
-          diagnostics: boundDiagnostics(
-            `credentialed GitLab HTTPS push failed (exit ${result.exitCode})\n${output}`,
-          ),
-        }
-      }
-      return { ok: true as const }
-    }
-
-    const ambientToken = yield* resolveAmbientGitLabToken(host)
-    if (ambientToken === null) {
-      return {
-        ok: false as const,
-        diagnostics: boundDiagnostics(
-          `No ambient GitLab token available for HTTPS push to ${remoteUrl} (set GITLAB_TOKEN or authenticate glab for ${host})`,
-        ),
-      }
-    }
-
-    const basic = Buffer.from(`oauth2:${ambientToken}`, "utf8").toString(
-      "base64",
-    )
-    const push = yield* runGitInWorktree(worktreePath, [
-      "-c",
-      `http.https://${host}/.extraheader=Authorization: Basic ${basic}`,
-      "push",
-      remoteUrl,
-      refspec,
-    ])
-    if (push.exitCode !== 0) {
-      return {
-        ok: false as const,
-        diagnostics: boundDiagnostics(
-          `GitLab HTTPS push failed (exit ${push.exitCode})\n${push.output}`,
-        ),
-      }
-    }
-    return { ok: true as const }
-  })
+  }
+}
 
 const attemptNativeCreateDraft = (
   repository: RepositoryRecord,
@@ -738,10 +493,7 @@ const attemptNativeCreateDraft = (
         Effect.catch((cause) =>
           Effect.gen(function* () {
             if (isGitHubThrottledError(cause)) return yield* cause
-            if (
-              isGitHubRequestError(cause) &&
-              cause.credentialProjectPath !== undefined
-            )
+            if (isGitHubAuthenticationError(cause) && cause instanceof Error)
               return yield* new CreatePrCredentialError({
                 repositoryId: repository.id,
                 message: cause.message,
@@ -930,14 +682,17 @@ const rejectUnrepairableRemotely = (
     readonly diagnostics: string
   } | null,
 ) => {
-  if (failure?.during === "push" && !isRejectedByGitHub(failure.diagnostics))
-    return Effect.void
+  const remedy =
+    failure?.during === "push"
+      ? githubRejectionRemedy(failure.diagnostics)
+      : null
+  if (failure?.during === "push" && remedy === null) return Effect.void
   return Effect.fail(
     new CreatePrPostconditionError({
       repositoryId: context.repositoryId,
       message:
         failure?.during === "push"
-          ? "GitHub rejected the push from the MicroVM. Check the repository token's expiry and its Contents and Workflows access. The commit is still in the remote checkout."
+          ? `GitHub rejected the push from the MicroVM with your GitHub CLI login. ${remedy} Then Retry. The commit is still in the remote checkout.`
           : `Could not open the pull request from the Harness host. ${failure?.diagnostics ?? "GitHub did not report one for the pushed branch."}`,
       diagnostics: failure?.diagnostics,
     }),
@@ -981,14 +736,11 @@ export const createPr = (context: LifecycleStepContext) =>
 
     const pushAndCreateDraft = Effect.gen(function* () {
       nativeFailure = null
-      // The MicroVM holds its own Git credential, so a remote push needs none
-      // from this host.
-      const pushTokenName = context.remote
-        ? null
-        : yield* resolveNativePushTokenName(repository)
       const push = yield* withCapacity(
         HARNESS_WORK,
-        attemptNativePush(worktreePath, branch, repository, pushTokenName),
+        context.remote
+          ? attemptRemotePush(worktreePath, branch)
+          : attemptNativePush(worktreePath, branch, repository),
       )
       if (!push.ok) {
         nativeFailure = { during: "push", diagnostics: push.diagnostics }
@@ -1007,17 +759,15 @@ export const createPr = (context: LifecycleStepContext) =>
 
     const outcome = yield* repairFallback<
       number,
-      { readonly auth: AgentTurnForgeAuth | null; readonly sessionId: string },
+      { readonly sessionId: string },
       CreatePrError | GitHubThrottledError | PlatformError,
       | AzureDevOpsService
       | GitHubService
       | GitLabService
-      | KeymaxxerService
       | ChildProcessSpawner.ChildProcessSpawner
       | DbService
       | SqlClient.SqlClient
       | AgentBackend
-      | ActiveAgentBackend
     >({
       // Reuse an existing exact-branch open PR/MR (also covers Retry / indeterminate).
       // Hard-fail only on lookup: without a reliable answer we must not create a
@@ -1054,30 +804,10 @@ export const createPr = (context: LifecycleStepContext) =>
         ),
       prepareAgentFallback: Effect.gen(function* () {
         if (context.remote) {
-          // A remote agent has no GitHub access: it can only repair the push.
+          // A remote agent is only asked to repair the push; the Harness publishes.
           yield* rejectUnrepairableRemotely(context, nativeFailure)
-          return { auth: null, sessionId: yield* resolveSessionId(context) }
         }
-        const auth = yield* resolveAgentTurnForgeAuth(repository).pipe(
-          Effect.mapError((cause) => {
-            if (
-              cause instanceof AgentTurnForgeCredentialMissingError ||
-              cause instanceof InvalidCapturedAgentBackendError
-            ) {
-              return new CreatePrCredentialError({
-                repositoryId: context.repositoryId,
-                message: cause.message,
-              })
-            }
-            return new CreatePrCredentialError({
-              repositoryId: context.repositoryId,
-              message: `Failed to resolve the repository ${forgeDisplayName(repository.forge)} credential`,
-              cause,
-            })
-          }),
-        )
-        const sessionId = yield* resolveSessionId(context)
-        return { auth, sessionId }
+        return { sessionId: yield* resolveSessionId(context) }
       }),
       askAgentToFinish: (diagnostics, prepared) =>
         Effect.gen(function* () {
@@ -1087,21 +817,19 @@ export const createPr = (context: LifecycleStepContext) =>
           yield* agentBackend
             .continueTurn({
               sessionId: prepared.sessionId,
-              prompt:
-                prepared.auth === null
-                  ? buildRemotePushRepairPrompt({ branch, diagnostics })
-                  : buildCreatePrFallbackPromptWithCopy({
-                      issueNumber: context.issueNumber ?? 0,
-                      branch,
-                      title: copy.title,
-                      body: copy.body,
-                      credentialGuidance: agentTurnForgeCredentialGuidance(
-                        repository,
-                        prepared.auth,
-                        presentation.nativeCreateAccessScope,
-                      ),
-                      diagnostics,
-                    }),
+              prompt: context.remote
+                ? buildRemotePushRepairPrompt({ branch, diagnostics })
+                : buildCreatePrFallbackPromptWithCopy({
+                    issueNumber: context.issueNumber ?? 0,
+                    branch,
+                    title: copy.title,
+                    body: copy.body,
+                    credentialGuidance: agentTurnForgeCredentialGuidance(
+                      repository,
+                      presentation.nativeCreateAccessScope,
+                    ),
+                    diagnostics,
+                  }),
               cwd: worktreePath,
               model: context.model,
               thinkingLevel: context.thinkingLevel,

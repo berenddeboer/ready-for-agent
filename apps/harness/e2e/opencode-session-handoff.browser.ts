@@ -189,7 +189,7 @@ const redeemInFreshBrowser = async (input: {
 }
 
 const assertMode = async (input: {
-  readonly mode: "owned" | "explicit" | "shared"
+  readonly mode: "explicit" | "shared"
   readonly target: IsolatedServer
   readonly decoy: IsolatedServer
   readonly sessionId: string
@@ -197,19 +197,13 @@ const assertMode = async (input: {
   const headers = openCodeBasicAuthHeaders(input.target.password)
   const selected = selectOpenCodeHandoffServer({
     connection:
-      input.mode === "owned"
+      input.mode === "explicit"
         ? {
-            kind: "dedicated",
+            kind: "explicit",
             baseUrl: input.target.baseUrl,
             headers,
           }
-        : input.mode === "explicit"
-          ? {
-              kind: "explicit",
-              baseUrl: input.target.baseUrl,
-              headers,
-            }
-          : { kind: "default" },
+        : { kind: "default" },
     discovered:
       input.mode === "shared"
         ? { baseUrl: input.target.baseUrl, headers }
@@ -329,7 +323,7 @@ const run = async (): Promise<void> => {
     expect(otherProjectID).not.toBe(projectID)
     await createSession(decoy, "decoy session")
 
-    for (const mode of ["owned", "explicit", "shared"] as const) {
+    for (const mode of ["explicit", "shared"] as const) {
       await assertMode({ mode, target, decoy, sessionId })
     }
 
@@ -370,8 +364,6 @@ exit 0
         env: {
           ...process.env,
           PATH: `${binDir}:${process.env.PATH ?? ""}`,
-          KEYMAXXER_ENABLED: "false",
-          KEYMAXXER_SIDECAR_URL: "",
           SQLITE_DATABASE_PATH: dbPath,
           PORT: String(port),
           NO_BROWSER: "1",

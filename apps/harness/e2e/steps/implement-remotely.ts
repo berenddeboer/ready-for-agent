@@ -1,6 +1,6 @@
 /**
  * Implement remotely in the issue menu (BER-122), against the real Harness.
- * No scenario reaches AWS: these runs have no Keymaxxer, so the Harness refuses
+ * No scenario reaches AWS: these runs have no OpenCode Machine support, so the Harness refuses
  * every remote start. `issue-actions-menu.test.tsx` covers an accepted one.
  */
 

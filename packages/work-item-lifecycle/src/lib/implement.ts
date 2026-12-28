@@ -17,13 +17,8 @@ import {
   workItemOriginPolicy,
 } from "@ready-for-agent/lifecycle-model"
 import {
-  type AgentTurnForgeAuth,
-  AgentTurnForgeCredentialMissingError,
   type AgentTurnForgeRepository,
-  InvalidCapturedAgentBackendError,
   agentTurnForgeCredentialGuidance,
-  forgeDisplayName,
-  resolveAgentTurnForgeAuth,
 } from "./agent-turn-forge-auth.js"
 import {
   AGENT_DECISION,
@@ -56,7 +51,6 @@ import {
 import { LifecycleStepFailedError } from "./errors.js"
 import { gitExitCode } from "./git.js"
 import {
-  ImplementForgeCredentialError,
   ImplementInvalidWorktreeContextError,
   ImplementIssueContextMissingError,
   ImplementOpenCodeError,
@@ -173,7 +167,6 @@ const buildImplementPrompt = (
   gitRepository: AgentTurnForgeRepository,
   issueNumber: number,
   workItemId: string,
-  forgeAuth: AgentTurnForgeAuth,
   mode: "start" | "continue",
   issueUrl: string | undefined,
   issueSource: LifecycleStepContext["issueSource"],
@@ -233,11 +226,11 @@ const buildImplementPrompt = (
     mode === "start"
       ? `Inspect the current ${presentation.issueNoun} and this Repository's agent/project instructions.`
       : `Inspect the current ${presentation.issueNoun}, this Repository's agent/project instructions, and any partial work already present.`
-  // Host credentials and `gh` stay on the Harness machine, so a remote agent
+  // The Harness machine's own tools are out of reach, so a remote agent
   // works from the stored Issue.
   const remoteLines = remote
     ? [
-        "This session works in a dedicated remote checkout. Use the shell and file tools for all work; Keymaxxer, forge credentials and other tools of the Harness machine are unavailable. The current Issue is below.",
+        "This session works in a dedicated remote checkout. Use the shell and file tools for all work; other tools of the Harness machine are unavailable. Git and the gh CLI use the operator's GitHub login here; do not sign in, switch accounts or print the token. The current Issue is below.",
         ...(liveIssue === null
           ? []
           : [
@@ -251,7 +244,6 @@ const buildImplementPrompt = (
       ? [
           agentTurnForgeCredentialGuidance(
             gitRepository,
-            forgeAuth,
             presentation.implementAccessScope,
           ),
         ]
@@ -912,24 +904,6 @@ const implementCiRepairOrigin = (
       }
       observation = promptUserContentSection("diagnostics", retry.message)
     }
-    const forgeAuth = yield* resolveAgentTurnForgeAuth(gitRepository).pipe(
-      Effect.mapError((cause) => {
-        if (
-          cause instanceof AgentTurnForgeCredentialMissingError ||
-          cause instanceof InvalidCapturedAgentBackendError
-        ) {
-          return new ImplementForgeCredentialError({
-            repositoryId: context.repositoryId,
-            message: cause.message,
-          })
-        }
-        return new ImplementForgeCredentialError({
-          repositoryId: context.repositoryId,
-          message: `Failed to resolve the ${forgeDisplayName(repository.forge)} credential`,
-          cause,
-        })
-      }),
-    )
     const canRequestRetry = retryAvailable && stored === null
     const promptBody = [
       buildCiRepairImplementPrompt({
@@ -937,11 +911,7 @@ const implementCiRepairOrigin = (
         canRequestRetry,
         mode: priorSessionId(context) === null ? "start" : "continue",
       }),
-      agentTurnForgeCredentialGuidance(
-        gitRepository,
-        forgeAuth,
-        "read of CI logs",
-      ),
+      agentTurnForgeCredentialGuidance(gitRepository, "read of CI logs"),
     ].join("\n")
     const outcome = yield* context.recoveredImplementReply === undefined
       ? runImplementTurn({
@@ -1030,24 +1000,6 @@ const runIssueImplementTurn = (
       forgeHost: repository.forgeHost,
       projectPath: repository.projectPath,
     }
-    const forgeAuth = yield* resolveAgentTurnForgeAuth(gitRepository).pipe(
-      Effect.mapError((cause) => {
-        if (
-          cause instanceof AgentTurnForgeCredentialMissingError ||
-          cause instanceof InvalidCapturedAgentBackendError
-        ) {
-          return new ImplementForgeCredentialError({
-            repositoryId: context.repositoryId,
-            message: cause.message,
-          })
-        }
-        return new ImplementForgeCredentialError({
-          repositoryId: context.repositoryId,
-          message: `Failed to resolve the ${forgeDisplayName(gitForge)} credential`,
-          cause,
-        })
-      }),
-    )
 
     if (isLinearIssueSource(context.issueSource)) {
       yield* notifyLinearWorkStarted({
@@ -1063,7 +1015,6 @@ const runIssueImplementTurn = (
       gitRepository,
       issueNumber,
       context.workItemId,
-      forgeAuth,
       priorSessionId(context) === null ? "start" : "continue",
       context.issueSource?.url,
       context.issueSource,

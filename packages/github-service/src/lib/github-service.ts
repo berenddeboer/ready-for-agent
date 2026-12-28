@@ -157,7 +157,7 @@ export interface GitHubServiceShape
     headRefName: string,
     checks: readonly AutomatedReviewEvidenceCheck[],
   ) => Effect.Effect<AutomatedReviewEvidenceObservation, GitHubServiceError>
-  /** Automated review text for an agent without GitHub access. */
+  /** Automated review text to hand a remote agent in its prompt. */
   readonly readAutomatedReviewFeedback?: (
     repository: GitHubRepository,
     request: AutomatedReviewFeedbackRequest,

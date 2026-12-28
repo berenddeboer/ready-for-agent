@@ -1,5 +1,5 @@
 import { Effect, FileSystem, Path } from "effect"
-import { DbService } from "@ready-for-agent/db-service"
+import { DbService, type RepositoryRecord } from "@ready-for-agent/db-service"
 import { HARNESS_WORK, withCapacity } from "./capacity-gate.js"
 import { CheckoutExecution } from "./checkout-execution.js"
 import {
@@ -7,6 +7,7 @@ import {
   GitCommandError,
   WorktreeConflictError,
 } from "./create-worktree-errors.js"
+import { originGitAccess } from "./forge-git-access.js"
 import {
   type GitRepository,
   branchCheckedOutAt,
@@ -35,14 +36,23 @@ const parseDefaultBranchName = (lsRemoteOutput: string): string | null => {
   return name === undefined || name === "" ? null : name
 }
 
-const resolveStartPoint = (repository: GitRepository, requireRemote: boolean) =>
+const resolveStartPoint = (
+  repository: GitRepository,
+  forge: Pick<RepositoryRecord, "forge" | "forgeHost" | "projectPath">,
+  requireRemote: boolean,
+) =>
   Effect.gen(function* () {
-    const remoteHeadRead = runGit(repository, [
-      "ls-remote",
-      "--symref",
-      "origin",
-      "HEAD",
-    ])
+    const access = yield* originGitAccess({
+      forge: forge.forge,
+      forgeHost: forge.forgeHost,
+      projectPath: forge.projectPath,
+      localPath: repository.localPath,
+    })
+    const remoteHeadRead = runGit(
+      repository,
+      ["ls-remote", "--symref", "origin", "HEAD"],
+      access,
+    )
     const remoteHead = yield* requireRemote
       ? remoteHeadRead
       : remoteHeadRead.pipe(
@@ -52,11 +62,15 @@ const resolveStartPoint = (repository: GitRepository, requireRemote: boolean) =>
     const defaultBranchName = parseDefaultBranchName(remoteHead)
     if (defaultBranchName !== null) {
       const defaultBranchRef = `refs/remotes/origin/${defaultBranchName}`
-      const fetchDefault = runGit(repository, [
-        "fetch",
-        "origin",
-        `+refs/heads/${defaultBranchName}:${defaultBranchRef}`,
-      ])
+      const fetchDefault = runGit(
+        repository,
+        [
+          "fetch",
+          "origin",
+          `+refs/heads/${defaultBranchName}:${defaultBranchRef}`,
+        ],
+        access,
+      )
       yield* requireRemote
         ? fetchDefault
         : fetchDefault.pipe(
@@ -103,11 +117,12 @@ const resolveStartPoint = (repository: GitRepository, requireRemote: boolean) =>
 
 /** Contents of a file at the tip of origin's default branch, if it exists. */
 export const readDefaultBranchFile = (
-  repository: GitRepository,
+  repository: GitRepository &
+    Pick<RepositoryRecord, "forge" | "forgeHost" | "projectPath">,
   path: string,
 ) =>
   Effect.gen(function* () {
-    const ref = yield* resolveStartPoint(repository, true)
+    const ref = yield* resolveStartPoint(repository, repository, true)
     const listed = yield* runGit(repository, ["ls-tree", ref, "--", path])
     return listed.trim() === ""
       ? null
@@ -179,10 +194,13 @@ const resolveStartingCommitOid = (worktreePath: string) =>
   )
 
 /** Fast-forward a validator's checkout without discarding local work. */
-export const refreshSpecValidationCheckout = (worktreePath: string) =>
+export const refreshSpecValidationCheckout = (
+  worktreePath: string,
+  forge: Pick<RepositoryRecord, "forge" | "forgeHost" | "projectPath">,
+) =>
   Effect.gen(function* () {
     const repository = { localPath: worktreePath, isBare: false }
-    const startPoint = yield* resolveStartPoint(repository, true)
+    const startPoint = yield* resolveStartPoint(repository, forge, true)
     const target = (yield* runGit(repository, ["rev-parse", startPoint])).trim()
     const before = yield* resolveStartingCommitOid(worktreePath)
     if (before === target) return target
@@ -288,6 +306,7 @@ export const createWorktree = (
 
     const startPoint = yield* resolveStartPoint(
       gitRepository,
+      repository,
       context.origin === "spec_validation",
     )
     yield* withCapacity(

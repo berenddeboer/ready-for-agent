@@ -225,7 +225,6 @@ describe("compiled host binary ambient-auth smoke", () => {
       HOME: process.env.HOME,
       PATH: restrictedBin,
       SQLITE_DATABASE_PATH: databasePath,
-      KEYMAXXER_ENABLED: "false",
       NO_BROWSER: "1",
     }
 
@@ -266,7 +265,6 @@ describe("compiled host binary ambient-auth smoke", () => {
       HOME: process.env.HOME,
       PATH: restrictedBin,
       SQLITE_DATABASE_PATH: databasePath,
-      KEYMAXXER_ENABLED: "false",
       NO_BROWSER: "1",
     }
 
@@ -340,7 +338,6 @@ describe("compiled host binary ambient-auth smoke", () => {
       HOME: process.env.HOME,
       PATH: restrictedBin,
       SQLITE_DATABASE_PATH: databasePath,
-      KEYMAXXER_ENABLED: "false",
       NO_BROWSER: "1",
     }
 

@@ -258,7 +258,7 @@ export const markPrReadyForReview = (context: LifecycleStepContext) =>
           ),
         ),
       prepareAgentFallback: resolveSessionId(context),
-      // A remote agent has no GitHub access, so it cannot mark the PR ready.
+      // Only the Harness marks a remote pull request ready for review.
       askAgentToFinish: (diagnostics, sessionId) =>
         context.remote
           ? Effect.fail(

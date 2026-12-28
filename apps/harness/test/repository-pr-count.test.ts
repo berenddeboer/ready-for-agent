@@ -31,7 +31,6 @@ import {
 } from "@ready-for-agent/gitlab-service"
 import { createGraphqlApi } from "@ready-for-agent/graphql-api"
 import { IssueReconcilerLive } from "@ready-for-agent/issue-reconciler"
-import { disabledKeymaxxerLayer } from "@ready-for-agent/keymaxxer-service"
 import { DirectoryPicker, LocalGit } from "@ready-for-agent/local-git"
 import { QueueService } from "@ready-for-agent/queue-service"
 import { SqliteQueueServiceLive } from "@ready-for-agent/sqlite-queue-service"
@@ -102,7 +101,6 @@ const harness = async (
       Layer.provideMerge(stubGitLabServiceLayer(gitlab)),
       Layer.provideMerge(stubLinearServiceLayer()),
       Layer.provideMerge(stubAzureDevOpsServiceLayer()),
-      Layer.provideMerge(disabledKeymaxxerLayer),
       Layer.provideMerge(DbServiceLive),
       Layer.provideMerge(SqliteQueueServiceLive),
       Layer.provideMerge(database),

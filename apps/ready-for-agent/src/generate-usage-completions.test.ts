@@ -54,10 +54,7 @@ const EFFECT_GLOBAL_FLAGS = [
 const INTERNAL_TOKENS = [
   "--usage",
   "--no-no-open",
-  "--ready-for-agent-internal-github-helper",
-  "--ready-for-agent-internal-gitlab-helper",
-  "--ready-for-agent-internal-azure-devops-helper",
-  "--ready-for-agent-internal-keymaxxer-sidecar",
+  "ready-for-agent-internal-",
 ] as const
 
 const PLATFORM_PACKAGES = [
@@ -332,18 +329,10 @@ describe("Usage-generated operator CLI completions", () => {
       expect(script, shell).not.toMatch(/complete\s+run=/)
       expect(script, shell).not.toMatch(/mount\s+run=/)
       expect(script, shell).not.toContain("--no-no-open")
-      expect(script, shell).not.toContain(
-        "--ready-for-agent-internal-github-helper",
-      )
-      expect(script, shell).not.toContain(
-        "--ready-for-agent-internal-gitlab-helper",
-      )
-      expect(script, shell).not.toContain(
-        "--ready-for-agent-internal-azure-devops-helper",
-      )
-      expect(script, shell).not.toContain(
-        "--ready-for-agent-internal-keymaxxer-sidecar",
-      )
+      expect(script, shell).not.toContain("ready-for-agent-internal-")
+      expect(script, shell).not.toContain("ready-for-agent-internal-")
+      expect(script, shell).not.toContain("ready-for-agent-internal-")
+      expect(script, shell).not.toContain("ready-for-agent-internal-")
     }
   })
 
@@ -448,18 +437,10 @@ describe("Usage-generated operator CLI completions", () => {
         expect(result.stdout, shell).not.toContain("ready-for-agent --usage")
         expect(existsSync(markerPath), `${shell} invoked Usage`).toBe(false)
         expect(result.stdout, shell).not.toContain("--usage")
-        expect(result.stdout, shell).not.toContain(
-          "--ready-for-agent-internal-github-helper",
-        )
-        expect(result.stdout, shell).not.toContain(
-          "--ready-for-agent-internal-gitlab-helper",
-        )
-        expect(result.stdout, shell).not.toContain(
-          "--ready-for-agent-internal-azure-devops-helper",
-        )
-        expect(result.stdout, shell).not.toContain(
-          "--ready-for-agent-internal-keymaxxer-sidecar",
-        )
+        expect(result.stdout, shell).not.toContain("ready-for-agent-internal-")
+        expect(result.stdout, shell).not.toContain("ready-for-agent-internal-")
+        expect(result.stdout, shell).not.toContain("ready-for-agent-internal-")
+        expect(result.stdout, shell).not.toContain("ready-for-agent-internal-")
       }
     } finally {
       rmSync(fixtureRoot, { recursive: true, force: true })

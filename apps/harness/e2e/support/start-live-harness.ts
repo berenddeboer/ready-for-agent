@@ -1,15 +1,11 @@
 /**
  * Start the production-built Harness with a fresh isolated database.
  * When `E2E_HARNESS_WORKER_INDEX` is set (UI-history Playwright workers,
- * issue #1000), listen port, supervisor state file, database, and Keymaxxer
- * home / Sidecar are unique to that worker.
- * Production lifecycle owns migrations and Keymaxxer Sidecar coordination.
+ * issue #1000), listen port, supervisor state file and database are unique to
+ * that worker. Production lifecycle owns migrations.
  *
- * CI / fixture mode: temporary HOME with the checked-in encrypted vault.
- * Local mode: developer's vault; does not copy over ~/.keymaxxer.
- * Vault-free mode (`KEYMAXXER_ENABLED=false`): no Keymaxxer Sidecar or vault
- * (used by `@no-backend` / `harness:e2e-no-backend`, issue #958, and by
- * `@ui-history` / `harness:e2e-ui-history`, issue #999).
+ * `E2E_GITHUB_TOKEN` and `E2E_GITLAB_TOKEN` become the Harness's own logins;
+ * see `fixture-credentials.ts`.
  *
  * The Harness runs as a supervised child so scenarios can request a restart
  * and seed legacy rows against the stopped database (issue #838); see
@@ -47,12 +43,7 @@ import {
   buildProductPath,
   resolveAgentBackendE2eMode,
 } from "./agent-backend-path.ts"
-import {
-  type KeymaxxerE2ePolicy,
-  fixtureVaultEnvOverrides,
-  resolveKeymaxxerE2ePolicy,
-  seedFixtureVaultHome,
-} from "./keymaxxer-e2e-policy.ts"
+import { fixtureLoginEnvironment } from "./fixture-credentials.ts"
 import {
   CONTROL_FILES,
   type LiveHarnessState,
@@ -68,13 +59,9 @@ const workerBindings = liveHarnessSupervisorBindings()
 const port = workerBindings.port
 const stateFile = liveHarnessStateFilePath(workerBindings.workerIndex)
 
-// Fail fast, before creating any temp dir, fake CLI, or production-build
-// check: a missing credential must never get far enough to touch the
-// Harness, Sidecar, or Keymaxxer CLI (unless Keymaxxer is soft-disabled).
-let keymaxxerPolicy: KeymaxxerE2ePolicy
+// Fail before creating any temp dir, fake CLI, or production-build check.
 let agentBackendMode: ReturnType<typeof resolveAgentBackendE2eMode>
 try {
-  keymaxxerPolicy = resolveKeymaxxerE2ePolicy()
   agentBackendMode = resolveAgentBackendE2eMode()
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error))
@@ -217,7 +204,7 @@ if (fakeGitHub) {
   writeFileSync(
     join(binDir, "gh"),
     `#!/usr/bin/env bash
-if [ "$*" = "auth token" ]; then
+if [ "\${1-} \${2-}" = "auth token" ]; then
   echo "e2e-fake-token"
   exit 0
 fi
@@ -258,28 +245,7 @@ const env: NodeJS.ProcessEnv = {
 // unavailable rather than accepted, and no AWS discovery may be attempted.
 delete env.CLAUDE_CODE_USE_BEDROCK
 
-if (keymaxxerPolicy.mode === "fixture") {
-  const keymaxxerHome = join(runDir, "keymaxxer-home")
-  seedFixtureVaultHome(keymaxxerHome)
-  Object.assign(
-    env,
-    fixtureVaultEnvOverrides(keymaxxerHome, keymaxxerPolicy.masterKey),
-  )
-  // Fresh sidecar bound to the fixture vault — do not reuse a developer sidecar.
-  delete env.KEYMAXXER_SIDECAR_URL
-  // Ambient product soft-disable must not keep Keymaxxer off when vault e2e
-  // intentionally selected fixture mode (master key wins in the policy).
-  delete env.KEYMAXXER_ENABLED
-} else if (keymaxxerPolicy.mode === "disabled") {
-  // Soft-disable product Keymaxxer (same as overnight / packed smoke). Do not
-  // seed a vault or reuse a developer sidecar.
-  env.KEYMAXXER_ENABLED = "false"
-  delete env.KEYMAXXER_SIDECAR_URL
-  delete env.KEYMAXXER_MASTER_KEY
-  delete env.E2E_KEYMAXXER_MASTER_KEY
-}
-// keymaxxerPolicy.mode === "interactive": leave the environment untouched so
-// Keymaxxer uses the operator's ambient ~/.keymaxxer vault, prompts and all.
+Object.assign(env, fixtureLoginEnvironment())
 
 const serverEntry = resolve(harnessRoot, "server.ts")
 const distServer = resolve(harnessRoot, "dist/server/server.js")

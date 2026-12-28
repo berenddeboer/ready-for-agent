@@ -1,9 +1,9 @@
 /**
  * Live e2e for default Agent Backend availability without OpenCode (#958).
  *
- * Runs under `E2E_AGENT_BACKEND_MODE=no-opencode` + `KEYMAXXER_ENABLED=false`
- * (`harness:e2e-no-backend`). The supervisor strips ambient `opencode` from
- * the product PATH and soft-disables Keymaxxer; these steps only control the
+ * Runs under `E2E_AGENT_BACKEND_MODE=no-opencode` (`harness:e2e-no-backend`).
+ * The supervisor strips ambient `opencode` from the product PATH; these steps
+ * only control the
  * fake Claude readiness and assert GraphQL + first-run UI guidance.
  */
 

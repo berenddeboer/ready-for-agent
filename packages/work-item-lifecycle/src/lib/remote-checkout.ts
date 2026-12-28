@@ -4,12 +4,14 @@ import {
   type RemoteExecution,
   type RepositoryRecord,
 } from "@ready-for-agent/db-service"
+import { isGitHubRequestError } from "@ready-for-agent/github-service"
 import { HARNESS_WORK, withCapacity } from "./capacity-gate.js"
 import { readDefaultBranchFile, resolveRepository } from "./create-worktree.js"
 import {
   LifecycleStepFailedError,
   RemoteExecutionUnavailableError,
 } from "./errors.js"
+import { githubRejectionRemedy, originGitAccess } from "./forge-git-access.js"
 import { runGit } from "./git.js"
 import type { LifecycleStepContext } from "./lifecycle-steps.js"
 import { removeRemoteArtifacts } from "./remove-worktree.js"
@@ -105,11 +107,16 @@ type EligibilityKey = Pick<
   "id" | "forge" | "forgeHost" | "projectPath" | "localPath" | "isBare"
 > & { readonly remoteExecution: RemoteExecution | undefined }
 
-const unreadable = () =>
-  new RemoteExecutionUnavailableError({
-    message:
-      "Could not read the Repository's default branch from origin to check its bootstrap task.",
+const unreadable = (cause: object) => {
+  const remedy = isGitHubRequestError(cause)
+    ? cause.message
+    : "stderr" in cause && typeof cause.stderr === "string"
+      ? githubRejectionRemedy(cause.stderr)
+      : null
+  return new RemoteExecutionUnavailableError({
+    message: `Could not read the Repository's default branch from origin to check its bootstrap task.${remedy === null ? "" : ` ${remedy}`}`,
   })
+}
 
 /**
  * Checks whether a Repository can run remotely. Fetching the default branch is
@@ -255,12 +262,11 @@ export const describeRemoteRecovery = (context: LifecycleStepContext) =>
   Effect.gen(function* () {
     const repository = yield* resolveRepository(context.repositoryId)
     const branch = branchFor(repository, context)
-    const listed = yield* runGit(repository, [
-      "ls-remote",
-      "--heads",
-      "origin",
-      `refs/heads/${branch}`,
-    ]).pipe(Effect.timeout("20 seconds"))
+    const listed = yield* runGit(
+      repository,
+      ["ls-remote", "--heads", "origin", `refs/heads/${branch}`],
+      yield* originGitAccess(repository),
+    ).pipe(Effect.timeout("20 seconds"))
     return listed.trim() === ""
       ? "The implementation branch was never pushed, so implementation must start over: Retry starts a new MicroVM from the default branch and continues the same Session."
       : `Retry can recover the pushed branch ${branch} at ${listed.trim().slice(0, 9)}: it starts a new MicroVM from there${context.pullRequestNumber === undefined ? "" : " if the pull request still needs one"} and continues the same Session.`

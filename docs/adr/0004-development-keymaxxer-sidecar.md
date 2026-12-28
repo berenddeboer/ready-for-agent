@@ -1,11 +1,13 @@
 # Shared Keymaxxer Sidecar broker
 
+Status: superseded by [ADR 0089](0089-use-the-operators-github-cli-login.md)
+
 Ready for Agent uses a shared backend Keymaxxer Service that never exposes raw secret values. A long-lived **Keymaxxer Sidecar** owns one stdio `keymaxxer serve` keyholder and exposes the four Keymaxxer MCP tools over **Streamable HTTP** on loopback so Harness and every OpenCode process share one vault session and one Allow-session set.
 
 ## Topology
 
 - Development and production use the same sidecar process model (not in-process Keymaxxer in the Harness).
-- Development uses `scripts/run-with-keymaxxer-sidecar.ts` so the sidecar survives Vite reloads. Production uses one lifecycle owner (`apps/harness/src/server/production-lifecycle.ts`) that starts the sidecar as a lifecycle-owned child by re-executing the same program in an internal non-product mode (`--ready-for-agent-internal-keymaxxer-sidecar`), captures the stdout bootstrap line `KEYMAXXER_SIDECAR_URL=http://127.0.0.1:<port>/<capability>/mcp` through a private pipe, and keeps that URL in memory only. Compiled binaries need no external Bun runtime and no workspace TypeScript Sidecar entrypoint.
+- Development uses the `run-with-keymaxxer-sidecar` wrapper so the sidecar survives Vite reloads. Production uses one lifecycle owner (`apps/harness/src/server/production-lifecycle.ts`) that starts the sidecar as a lifecycle-owned child by re-executing the same program in an internal non-product mode (`--ready-for-agent-internal-keymaxxer-sidecar`), captures the stdout bootstrap line `KEYMAXXER_SIDECAR_URL=http://127.0.0.1:<port>/<capability>/mcp` through a private pipe, and keeps that URL in memory only. Compiled binaries need no external Bun runtime and no workspace TypeScript Sidecar entrypoint.
 - There is no unauthenticated `/health` route. Readiness is TCP listen; auth is the unguessable path capability (#113).
 
 ## Serialization boundaries

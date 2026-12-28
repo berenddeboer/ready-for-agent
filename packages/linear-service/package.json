@@ -16,7 +16,6 @@
     }
   },
   "dependencies": {
-    "@effect/platform-bun": "4.2.1",
     "@ready-for-agent/forge-contract": "workspace:*",
     "effect": "4.2.1",
     "tslib": "^2.9.1"

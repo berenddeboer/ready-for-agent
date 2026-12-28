@@ -446,7 +446,6 @@ const toRepositoryRecord = (row: RepositorySqlRow): RepositoryRecord =>
     issuesReconciledAt: row.issuesReconciledAt,
     savedPullRequestCount: row.savedPullRequestCount,
     credentialConfigured: row.credentialConfigured,
-    credentialSecretName: row.credentialSecretName,
   })
 
 const toIssueRecord = (
@@ -489,17 +488,14 @@ const toIssueRecord = (
 
 const pullRequestCountIntervalMs = 90_000
 
+/** Earlier versions also saved failures of other credentials, now ignored. */
+const GITHUB_CLI_CREDENTIAL = "ambient"
+
 type PullRequestCountAttempt = {
   readonly repository: RepositoryRecord
   readonly attemptId: string
   readonly attemptedAt: number
   readonly previousCount: number | null
-}
-
-export type RepositoryCredentialDetails = {
-  readonly configured: boolean
-  /** Keymaxxer secret name, never the token. */
-  readonly secretName: string | null
 }
 
 export interface DbServiceShape {
@@ -523,30 +519,24 @@ export interface DbServiceShape {
     count: number,
   ) => Effect.Effect<void, DatabaseError>
   /**
-   * Save display-only credential details, unless the Repository was removed or
-   * now points at another project. With `ifUnchanged`, also skip when the saved
-   * details differ from those on `repository`, so a check that started before
-   * token setup cannot overwrite its result. Publishes `repositoryChanges` only
-   * when the details change.
+   * Save whether the Forge credential was found, for display only, unless the
+   * Repository was removed or now points at another project. Publishes
+   * `repositoryChanges` only when the outcome changes.
    */
   readonly saveRepositoryCredential: (
     repository: RepositoryRecord,
-    details: RepositoryCredentialDetails,
-    options?: { readonly ifUnchanged?: boolean },
+    configured: boolean,
   ) => Effect.Effect<void, DatabaseError>
   /**
-   * Save the outcome of the latest completed operation for one GitHub
-   * credential: `ambient`, or a Keymaxxer account's Project Path. Publishes
+   * Save the outcome of the latest completed operation with the GitHub CLI
+   * login. Publishes
    * `repositoryChanges` only when the outcome differs from the saved one.
    */
   readonly recordGitHubAuthentication: (
-    credential: string,
     outcome: "succeeded" | "failed",
   ) => Effect.Effect<void, DatabaseError>
-  /** Configured GitHub Repositories whose credential is saved as failing. */
-  readonly listGitHubAuthenticationFailures: (
-    source: "ambient" | "keymaxxer",
-  ) => Effect.Effect<
+  /** GitHub Repositories, when the GitHub CLI login is saved as failing. */
+  readonly listGitHubAuthenticationFailures: Effect.Effect<
     readonly { readonly forgeHost: string; readonly projectPath: string }[],
     DatabaseError
   >
@@ -3113,54 +3103,44 @@ export const DbServiceLive = Layer.effect(
 
     const saveRepositoryCredential = Effect.fn(
       "DbService.saveRepositoryCredential",
-    )(function* (
-      repository: RepositoryRecord,
-      { configured, secretName }: RepositoryCredentialDetails,
-      options?: { readonly ifUnchanged?: boolean },
-    ) {
-      const unchanged = options?.ifUnchanged
-        ? sql`AND credential_configured IS ${repository.credentialConfigured}
-            AND credential_secret_name IS ${repository.credentialSecretName}`
-        : sql``
+    )(function* (repository: RepositoryRecord, configured: boolean) {
       const saved = yield* sql`
-        UPDATE repository SET credential_configured = ${configured},
-          credential_secret_name = ${secretName}
+        UPDATE repository SET credential_configured = ${configured}
         WHERE id = ${repository.id} AND forge = ${repository.forge}
           AND forge_host = ${repository.forgeHost}
           AND project_path = ${repository.projectPath} COLLATE NOCASE
-          AND (credential_configured IS NOT ${configured}
-            OR credential_secret_name IS NOT ${secretName})
-          ${unchanged}
+          AND credential_configured IS NOT ${configured}
         RETURNING id`.pipe(Effect.mapError(toDatabaseError))
       if (saved.length > 0) yield* publishRepositoryChanged()
     })
 
     const recordGitHubAuthentication = Effect.fn(
       "DbService.recordGitHubAuthentication",
-    )(function* (credential: string, outcome: "succeeded" | "failed") {
+    )(function* (outcome: "succeeded" | "failed") {
       const changed = yield* (
         outcome === "failed"
           ? sql`INSERT INTO github_authentication_failure (credential)
-              VALUES (${credential}) ON CONFLICT DO NOTHING RETURNING credential`
+              VALUES (${GITHUB_CLI_CREDENTIAL}) ON CONFLICT DO NOTHING RETURNING credential`
           : sql`DELETE FROM github_authentication_failure
-              WHERE credential = ${credential} RETURNING credential`
+              WHERE credential = ${GITHUB_CLI_CREDENTIAL} RETURNING credential`
       ).pipe(Effect.mapError(toDatabaseError))
       if (changed.length > 0) yield* publishRepositoryChanged()
     })
 
-    const listGitHubAuthenticationFailures = Effect.fn(
-      "DbService.listGitHubAuthenticationFailures",
-    )(function* (source: "ambient" | "keymaxxer") {
-      return yield* sql<{ forgeHost: string; projectPath: string }>`
+    const listGitHubAuthenticationFailures = sql<{
+      forgeHost: string
+      projectPath: string
+    }>`
         SELECT repository.forge_host AS forgeHost,
           repository.project_path AS projectPath
         FROM repository
         INNER JOIN github_authentication_failure AS failure
-          ON failure.credential = CASE ${source}
-            WHEN 'ambient' THEN 'ambient' ELSE repository.project_path END
+          ON failure.credential = ${GITHUB_CLI_CREDENTIAL}
         WHERE repository.forge = 'github'
-      `.pipe(Effect.mapError(toDatabaseError))
-    })
+      `.pipe(
+      Effect.mapError(toDatabaseError),
+      Effect.withSpan("DbService.listGitHubAuthenticationFailures"),
+    )
 
     return DbService.of({
       recordConfirmedMerge: Effect.fn(function* (

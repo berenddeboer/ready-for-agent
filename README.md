@@ -390,11 +390,8 @@ After initial repository setup:
 1. Open the repository settings and change **Issue Tracker** from
    **GitHub** to **Linear**.
 2. Supply a **personal Linear API key**, separate from your GitHub
-   credentials. If it is missing, the UI prompts you to create one
-   and offers **Store in Keymaxxer** if you use the optional
-   [Keymaxxer credential store](https://github.com/glommer/keymaxxer).
-   Otherwise, set the `LINEAR_API_KEY` environment variable before
-   starting the harness.
+   credentials. Create one in Linear and set the
+   `LINEAR_API_KEY` environment variable before starting the harness.
 3. Select the **Linear project** to map to this repository, choose
    the **In Progress** and **Done** statuses for its teams, and save.
 

@@ -10,7 +10,6 @@ import {
   makeRepositoryRecord,
   stubDbServiceLayer,
 } from "@ready-for-agent/db-service/test"
-import { KeymaxxerService } from "@ready-for-agent/keymaxxer-service"
 import {
   type LifecycleStepContext,
   investigatePrStatusChecks,
@@ -179,15 +178,6 @@ const investigate = (
                 },
               },
             ]),
-        }),
-        Layer.succeed(KeymaxxerService, {
-          enabled: false,
-          initialize: Effect.void,
-          hasSecret: () => Effect.succeed(false),
-          findSecret: () => Effect.die("must not inspect the vault"),
-          findSecrets: () => Effect.succeed([]),
-          addSecret: () => Effect.succeed(false),
-          runWithSecrets: () => Effect.die("must not use the vault"),
         }),
         stubActiveAgentBackendLayer(),
         Claude.layer({

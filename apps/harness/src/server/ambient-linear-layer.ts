@@ -9,8 +9,7 @@ import {
 
 /**
  * Ambient Linear service layer. Tolerates an absent LINEAR_API_KEY so Harness
- * startup is not blocked when Linear is unused. Keymaxxer injects the named
- * vault secret into helper processes instead of this in-process layer.
+ * startup is not blocked when Linear is unused.
  */
 export const ambientLinearLayer = (options: {
   readonly environment?: Partial<Record<string, string | undefined>>

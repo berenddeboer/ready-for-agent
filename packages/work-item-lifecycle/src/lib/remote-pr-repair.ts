@@ -1,24 +1,17 @@
 import { Effect } from "effect"
 import { LifecycleStepFailedError } from "./errors.js"
+import { githubRejectionRemedy } from "./forge-git-access.js"
 import { RemoteCheckout, quoteShell } from "./remote-checkout.js"
 import { promptUserContentSection } from "./sanitize-prompt-user-content.js"
-
-// Matched to Git's own lines, so that output of a pre-push hook does not count.
-const REJECTED_BY_GITHUB =
-  /^fatal: (?:Authentication failed|could not read (?:Username|Password)|unable to access .*returned error: 40[134])|^remote: (?:Repository not found|Permission to \S+ denied)|\[remote rejected\].*refusing to allow/im
-
-/** Whether Git output says that GitHub refused the MicroVM's token. */
-export const isRejectedByGitHub = (output: string): boolean =>
-  REJECTED_BY_GITHUB.test(output)
 
 const DIAGNOSTIC_CHAR_LIMIT = 8_000
 
 const WITHOUT_CHECKOUT =
   "To continue without the MicroVM, fix the pull request on GitHub yourself, then Retry."
 
-const rejectedCredential = () =>
+const rejectedCredential = (remedy: string) =>
   new LifecycleStepFailedError({
-    message: `GitHub rejected the MicroVM's token. Check its expiry and its Contents and Workflows access, then Retry. Commits that were not pushed are still in the remote checkout. The MicroVM keeps the token it was launched with, so it cannot use a replacement token. ${WITHOUT_CHECKOUT} To start again on a new MicroVM, Reset the Work Item.`,
+    message: `GitHub rejected your GitHub CLI login on the MicroVM. ${remedy} Then Retry: the Harness sends the current login to the MicroVM again. Commits that were not pushed are still in the remote checkout. ${WITHOUT_CHECKOUT}`,
   })
 
 /**
@@ -58,8 +51,9 @@ export const fetchRemotePr = (directory: string, branch: string) =>
       command: `git fetch --quiet origin && git rev-parse --verify ${quoteShell(`refs/remotes/origin/${branch}`)}`,
     })
     if (exitCode === 0) return stdout.trim()
-    return yield* isRejectedByGitHub(stderr)
-      ? rejectedCredential()
+    const remedy = githubRejectionRemedy(stderr)
+    return yield* remedy !== null
+      ? rejectedCredential(remedy)
       : new LifecycleStepFailedError({
           message: `Could not fetch the pull request into the remote checkout: ${stderr.trim().slice(-500)}`,
         })
@@ -94,7 +88,8 @@ export const pushRemotePrRepair = (
       ].join("\n"),
     })
     if (exitCode === 0) return null
-    if (isRejectedByGitHub(stderr)) return yield* rejectedCredential()
+    const remedy = githubRejectionRemedy(stderr)
+    if (remedy !== null) return yield* rejectedCredential(remedy)
     const output = [stdout, stderr]
       .map((text) => text.trim())
       .filter(Boolean)
@@ -124,7 +119,7 @@ export const hasUnpushedCommits = (directory: string, branch: string) =>
 /** What a remote agent can and cannot do about its pull request. */
 export const remotePrRepairGuidance = (branch: string): readonly string[] => [
   `Work on the branch ${branch} in this checkout. The pull request is currently at origin/${branch}, which was just fetched. If the checkout is behind it or differs from it, first bring in those commits; do not drop another contributor's commits.`,
-  "Git can fetch from origin here. The GitHub CLI and API are unavailable, and the harness monitors the status checks itself.",
+  "Git can fetch from origin here, and the gh CLI can read the pull request. The harness monitors the status checks itself.",
   "Commit the result without bypassing hooks. Exclude harness-owned files such as `.ready-for-agent/`.",
   "Do not push, comment on the pull request, or open another one. The harness pushes the branch to the existing pull request after this turn.",
 ]

@@ -52,10 +52,6 @@ import {
   IssueReconcilerLive,
   type IssueReconcilerShape,
 } from "@ready-for-agent/issue-reconciler"
-import {
-  KeymaxxerError,
-  KeymaxxerService,
-} from "@ready-for-agent/keymaxxer-service"
 import { classifyIntakeCandidates } from "@ready-for-agent/lifecycle-model"
 import {
   LinearService,
@@ -153,27 +149,6 @@ const dbLayer = (
     listRepositories: Effect.succeed(repositories),
   })
 
-const keymaxxerLayer = (
-  credentialedAccounts: ReadonlySet<string> = new Set([
-    `${repository.projectPath}`,
-    `${otherRepository.projectPath}`,
-  ]),
-  credentialedProvider = "github",
-) =>
-  Layer.succeed(KeymaxxerService, {
-    initialize: Effect.void,
-    findSecret: ({ account, provider }) =>
-      Effect.succeed(
-        provider === credentialedProvider && credentialedAccounts.has(account)
-          ? `GITHUB_TOKEN_${account.replace("/", "_").toUpperCase()}`
-          : null,
-      ),
-    findSecrets: () => Effect.die("not used"),
-    hasSecret: () => Effect.die("not used"),
-    addSecret: () => Effect.die("not used"),
-    runWithSecrets: () => Effect.die("not used"),
-  })
-
 const defaultGitlabLayer = Layer.succeed(GitLabService, {
   verifyProject: (repository) => Effect.succeed(repository),
   getAuthenticatedUserLogin: () => Effect.succeed("test-operator"),
@@ -207,6 +182,14 @@ const defaultGitlabLayer = Layer.succeed(GitLabService, {
   observeCiGate: () =>
     Effect.succeed({ defaultBranch: "main", observations: [] }),
 } satisfies GitLabServiceShape)
+
+const signedOutGitLab = Layer.effect(
+  GitLabService,
+  Effect.map(GitLabService, (service) => ({
+    ...service,
+    hasAmbientCredentials: () => Effect.succeed(false),
+  })),
+).pipe(Layer.provide(defaultGitlabLayer))
 
 const defaultAzureDevOpsShape = {
   verifyProject: (repository) => Effect.succeed(repository),
@@ -502,17 +485,11 @@ const stubActiveAgentBackend = (): ActiveAgentBackendShape => {
     getRegistration: () =>
       Effect.succeed({
         descriptor: { id: "opencode", label: "OpenCode" },
-        capabilities: [
-          { _tag: "SessionTelemetry", supported: true },
-          { _tag: "KeymaxxerMcp", supported: true },
-        ],
+        capabilities: [{ _tag: "SessionTelemetry", supported: true }],
       }),
     getActiveRegistration: Effect.succeed({
       descriptor: { id: "opencode", label: "OpenCode" },
-      capabilities: [
-        { _tag: "SessionTelemetry", supported: true },
-        { _tag: "KeymaxxerMcp", supported: true },
-      ],
+      capabilities: [{ _tag: "SessionTelemetry", supported: true }],
     }),
     startTurn: () => Effect.die("unused"),
     continueTurn: () => Effect.die("unused"),
@@ -623,7 +600,6 @@ describe("Job worker", () => {
             ),
             dbLayer(),
             Layer.succeed(IssueReconciler, { reconcile: unused }),
-            keymaxxerLayer(),
           ),
         )
       }),
@@ -681,7 +657,6 @@ describe("Job worker", () => {
           ),
           dbLayer(),
           Layer.succeed(IssueReconciler, { reconcile: unused }),
-          keymaxxerLayer(),
         ),
       )
     }),
@@ -735,7 +710,6 @@ describe("Job worker", () => {
           ),
           dbLayer(),
           Layer.succeed(IssueReconciler, { reconcile: unused }),
-          keymaxxerLayer(),
         ),
       )
     }),
@@ -812,7 +786,6 @@ describe("Job worker", () => {
                   }),
                 ),
             }),
-            keymaxxerLayer(),
             Logger.layer([logger]),
           ),
         )
@@ -852,7 +825,6 @@ describe("Job worker", () => {
           ),
           dbLayer(),
           Layer.succeed(IssueReconciler, { reconcile: unused }),
-          keymaxxerLayer(),
         ),
       )
     }),
@@ -952,7 +924,6 @@ describe("Job worker", () => {
         database,
         reconciler,
         queue,
-        keymaxxerLayer(),
         defaultGithubLayer,
       )
 
@@ -1037,7 +1008,6 @@ describe("Job worker", () => {
             ),
             dbLayer(),
             Layer.succeed(IssueReconciler, { reconcile: unused }),
-            keymaxxerLayer(),
           ),
         )
       }
@@ -1097,7 +1067,6 @@ describe("Job worker", () => {
               }),
             ),
             reconciler,
-            keymaxxerLayer(),
           ),
         )
       }),
@@ -1172,7 +1141,6 @@ describe("Job worker", () => {
               database,
               queue,
               reconciler,
-              keymaxxerLayer(),
               Layer.succeed(ActiveAgentBackend, stubActiveAgentBackend()),
               sessionStore,
               defaultGithubLayer,
@@ -1305,7 +1273,6 @@ describe("Job worker", () => {
           ),
           dbLayer(),
           reconciler,
-          keymaxxerLayer(),
         ),
       )
     }),
@@ -1365,7 +1332,6 @@ describe("Job worker", () => {
                 new GitHubThrottledError({ retryAt, usedFallback: false }),
               ),
           }),
-          keymaxxerLayer(),
         ),
       )
     }),
@@ -1426,7 +1392,6 @@ describe("Job worker", () => {
           queueLayer(jobs),
           dbLayer([repository, otherRepository]),
           reconciler,
-          keymaxxerLayer(),
         ),
       )
     }),
@@ -1493,7 +1458,6 @@ describe("Job worker", () => {
           ),
           dbLayer(),
           reconciler,
-          keymaxxerLayer(),
         ),
       )
     }),
@@ -1562,7 +1526,6 @@ describe("Job worker", () => {
                   competingObservations: [],
                 }),
             } satisfies IssueReconcilerShape),
-            keymaxxerLayer(),
           ),
         )
       }),
@@ -1618,7 +1581,6 @@ describe("Job worker", () => {
                 competingObservations: [],
               }),
           }),
-          keymaxxerLayer(),
         ),
       )
     }),
@@ -1664,7 +1626,6 @@ describe("Job worker", () => {
             ),
             dbLayer(),
             reconciler,
-            keymaxxerLayer(),
           ),
         )
       }),
@@ -1797,7 +1758,6 @@ describe("Job worker", () => {
                   }
                 }),
             }),
-            keymaxxerLayer(),
           ),
         )
       }),
@@ -1856,7 +1816,6 @@ describe("Job worker", () => {
                 competingObservations: [],
               }),
           }),
-          keymaxxerLayer(),
         ),
       )
     }),
@@ -1865,7 +1824,7 @@ describe("Job worker", () => {
   it.live("postpones a failed scheduled poll without publishing success", () =>
     Effect.gen(function* () {
       // Unique Repository id so process-local consecutive-failure counts start
-      // at 0; keep default projectPath so keymaxxerLayer credentials match.
+      // at 0.
       const failingRepo = makeRepositoryRecord({
         id: RepositoryId.make("repo-01J0000000000000000000000A"),
         paused: true,
@@ -1929,7 +1888,6 @@ describe("Job worker", () => {
             reconcile: () =>
               Effect.fail(new DatabaseError({ message: "scheduled fail" })),
           }),
-          keymaxxerLayer(),
         ),
       )
     }),
@@ -1939,7 +1897,7 @@ describe("Job worker", () => {
     "backs off successive scheduled poll failures and resets after success",
     () =>
       Effect.gen(function* () {
-        // Unique id; default projectPath stays credentialed via keymaxxerLayer.
+        // Unique id.
         const backoffRepo = makeRepositoryRecord({
           id: RepositoryId.make("repo-01J0000000000000000000000B"),
           paused: true,
@@ -2009,7 +1967,6 @@ describe("Job worker", () => {
                 })
               },
             }),
-            keymaxxerLayer(),
           ),
         )
       }),
@@ -2074,7 +2031,6 @@ describe("Job worker", () => {
                   new GitHubThrottledError({ retryAt, usedFallback: false }),
                 ),
             }),
-            keymaxxerLayer(),
           ),
         )
       }),
@@ -2114,7 +2070,6 @@ describe("Job worker", () => {
             ),
             dbLayer([]),
             Layer.succeed(IssueReconciler, { reconcile: unused }),
-            keymaxxerLayer(),
           ),
         )
       }),
@@ -2124,6 +2079,11 @@ describe("Job worker", () => {
     "finalizes a scheduled poll without recurrence when uncredentialed",
     () =>
       Effect.gen(function* () {
+        const gitlab = makeRepositoryRecord({
+          id: repository.id,
+          forge: "gitlab",
+          forgeHost: "gitlab.com",
+        })
         const job = rawJob(refreshPayload, ISSUE_POLL_QUEUE, repository.id)
         const acknowledged = yield* Deferred.make<string>()
         let savedMiss = false
@@ -2155,14 +2115,11 @@ describe("Job worker", () => {
                 }),
             ),
             stubDbServiceLayer({
-              listRepositories: Effect.succeed([repository]),
-              saveRepositoryCredential: (saved, details) =>
+              listRepositories: Effect.succeed([gitlab]),
+              saveRepositoryCredential: (saved, configured) =>
                 Effect.sync(() => {
                   expect(saved.id).toBe(repository.id)
-                  expect(details).toEqual({
-                    configured: false,
-                    secretName: null,
-                  })
+                  expect(configured).toBe(false)
                   savedMiss = true
                 }),
             }),
@@ -2170,7 +2127,7 @@ describe("Job worker", () => {
               reconcile: () =>
                 Effect.fail(new DatabaseError({ message: "no credential" })),
             }),
-            keymaxxerLayer(new Set()),
+            signedOutGitLab,
           ),
         )
       }),
@@ -2230,7 +2187,6 @@ describe("Job worker", () => {
                   competingObservations: [],
                 }),
             }),
-            keymaxxerLayer(),
           ),
         )
       }),
@@ -2280,7 +2236,6 @@ describe("Job worker", () => {
                 }
               }),
           }),
-          keymaxxerLayer(),
         ),
       )
     }),
@@ -2334,9 +2289,6 @@ describe("Job worker", () => {
                 }
               }),
           }),
-          // GitHub has no credential, proving GitLab ambient auth owns this
-          // Repository's polling eligibility.
-          keymaxxerLayer(new Set()),
         ),
       )
     }),
@@ -2346,6 +2298,19 @@ describe("Job worker", () => {
     "polls a credentialed Azure DevOps Repository while Paused, via the explicit Azure DevOps branch",
     () =>
       Effect.gen(function* () {
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            const operatorToken = process.env.AZURE_DEVOPS_EXT_PAT
+            process.env.AZURE_DEVOPS_EXT_PAT = "synthetic-pat"
+            return operatorToken
+          }),
+          (operatorToken) =>
+            Effect.sync(() => {
+              if (operatorToken === undefined)
+                delete process.env.AZURE_DEVOPS_EXT_PAT
+              else process.env.AZURE_DEVOPS_EXT_PAT = operatorToken
+            }),
+        )
         const pausedAzureDevOps = makeRepositoryRecord({
           id: repository.id,
           forge: "azure-devops",
@@ -2406,7 +2371,6 @@ describe("Job worker", () => {
             // if ever called) — proving the explicit `azure-devops` branch,
             // not a GitHub fallback, gates this Repository's polling
             // eligibility.
-            keymaxxerLayer(new Set(["acme/widgets"]), "azure-devops"),
           ),
         )
       }),
@@ -2709,7 +2673,6 @@ describe("Job worker", () => {
               database,
               queue,
               reconciler,
-              keymaxxerLayer(),
               lifecycle,
             ),
           ),
@@ -2810,7 +2773,6 @@ describe("Job worker", () => {
               Layer.succeed(IssueReconciler, {
                 reconcile: () => Effect.die("not used"),
               }),
-              keymaxxerLayer(),
               lifecycle,
             ),
           ),
@@ -2889,23 +2851,22 @@ describe("Job worker", () => {
           completeParkedAttentionWhenIssueNoLongerRelevant: () =>
             Effect.succeed(0),
         })
-        // Block Keymaxxer so auto-heal cannot finish during startup.
-        const blockedKeymaxxer = Layer.succeed(KeymaxxerService, {
-          initialize: Effect.void,
-          findSecret: () => Effect.never,
-          findSecrets: () => Effect.die("not used"),
-          hasSecret: () => Effect.die("not used"),
-          addSecret: () => Effect.die("not used"),
-          runWithSecrets: () => Effect.die("not used"),
-        })
+        // Block the credential check so auto-heal cannot finish during startup.
+        const blockedGitLab = Layer.effect(
+          GitLabService,
+          Effect.map(GitLabService, (service) => ({
+            ...service,
+            hasAmbientCredentials: () => Effect.never,
+          })),
+        ).pipe(Layer.provide(defaultGitlabLayer))
 
         yield* Effect.gen(function* () {
           const db = yield* DbService
           const service = yield* QueueService
-          // Ensure auto-heal must consult Keymaxxer (and therefore blocks).
+          // Ensure auto-heal must check a credential (and therefore blocks).
           yield* db.addRepository({
-            forge: repository.forge,
-            forgeHost: repository.forgeHost,
+            forge: "gitlab",
+            forgeHost: "gitlab.com",
             projectPath: repository.projectPath,
             localPath: repository.localPath,
             isBare: true,
@@ -2917,7 +2878,7 @@ describe("Job worker", () => {
                 samplePollingDelay: Effect.succeed(Duration.seconds(120)),
               })
               // startJobWorker returns after durable enqueue + forking workers,
-              // without waiting for auto-heal to finish (blocked on Keymaxxer).
+              // without waiting for auto-heal to finish (blocked on GitLab).
               const autoHeal = yield* service.listKeyed(ISSUE_REFRESH_QUEUE)
               expect(autoHeal).toHaveLength(1)
               expect(autoHeal[0]?.key).toBe(POLLING_AUTO_HEAL_KEY)
@@ -2937,7 +2898,7 @@ describe("Job worker", () => {
               Layer.succeed(IssueReconciler, {
                 reconcile: () => Effect.die("not used"),
               }),
-              blockedKeymaxxer,
+              blockedGitLab,
               lifecycle,
             ),
           ),
@@ -3068,8 +3029,8 @@ describe("Job worker", () => {
             isBare: true,
           })
           const uncredentialed = yield* db.addRepository({
-            forge: "github",
-            forgeHost: "github.com",
+            forge: "gitlab",
+            forgeHost: "gitlab.com",
             projectPath: "other/uncredentialed",
             localPath: "/repos/other/uncredentialed.git",
             isBare: true,
@@ -3171,157 +3132,7 @@ describe("Job worker", () => {
               database,
               queue,
               reconciler,
-              keymaxxerLayer(
-                new Set([
-                  `${repository.projectPath}`,
-                  `${otherRepository.projectPath}`,
-                ]),
-              ),
-              lifecycle,
-            ),
-          ),
-          Effect.orDie,
-        )
-      }),
-  )
-
-  it.effect(
-    "auto-heal treats KeymaxxerError as ambient and does not ERROR-loop",
-    () =>
-      Effect.gen(function* () {
-        const database = DbServiceLive.pipe(Layer.provideMerge(DatabaseTest))
-        const queue = SqliteQueueServiceLive.pipe(Layer.provideMerge(database))
-        let findSecretCalls = 0
-        const keymaxxer = Layer.succeed(KeymaxxerService, {
-          initialize: Effect.void,
-          findSecret: () =>
-            Effect.gen(function* () {
-              findSecretCalls += 1
-              return yield* new KeymaxxerError({
-                operation: "findSecret",
-                message: "Keymaxxer list failed",
-              })
-            }),
-          findSecrets: () => Effect.die("not used"),
-          hasSecret: () => Effect.die("not used"),
-          addSecret: () => Effect.die("not used"),
-          runWithSecrets: () => Effect.die("not used"),
-        })
-        const lifecycle = Layer.succeed(WorkItemLifecycle, {
-          maxDurations: {
-            create_worktree: Duration.minutes(5),
-            install_dependencies: Duration.minutes(15),
-            validate_spec: Duration.hours(2),
-            implement: Duration.hours(2),
-            assess_changes: Duration.minutes(5),
-            pre_commit: Duration.hours(2),
-            review: Duration.hours(1),
-            commit: Duration.minutes(5),
-            create_pr: Duration.minutes(10),
-            watch_pr_status_checks: Duration.minutes(5),
-            resolve_pr_merge_conflict: Duration.hours(2),
-            investigate_pr_status_checks: Duration.hours(2),
-            mark_pr_ready_for_review: Duration.minutes(5),
-            decide_pr_merge: Duration.minutes(15),
-            merge_pr: Duration.minutes(5),
-            close_issue: Duration.minutes(5),
-            local_cleanup: Duration.minutes(5),
-          },
-          implementNow: unused,
-          implementCiRepair: unused,
-          unfinishedCiRepairWorkItem: unused,
-          startCiRepair: unused,
-          considerAutomaticCiRepair: () => Effect.succeed(null),
-          considerSpecValidation: () => Effect.void,
-          authorizeAsCiRepair: unused,
-          implementWith: unused,
-          updateWorkItemExecutionProfile: unused,
-          implementLocally: unused,
-          implementRemotely: unused,
-          remoteUsage: unused,
-          remoteStatistics: unused,
-          implementAllWithAutoMerge: unused,
-          queue: unused,
-          recoverOrphanedStepRuns: Effect.succeed(0),
-          interruptRunningStepRunsFromPriorWorker: Effect.succeed(0),
-          runStep: () => Effect.succeed({ _tag: "noop" as const }),
-          wakePostponedStep: () => Effect.succeed({ _tag: "stale" as const }),
-          wakeProviderRecovery: () =>
-            Effect.succeed({ _tag: "stale" as const }),
-          retry: unused,
-          resume: unused,
-          pause: unused,
-          interrupt: unused,
-          start: unused,
-          abandon: unused,
-          reset: unused,
-          getWorkItem: unused,
-          listWorkItemsForIssue: unused,
-          listWorkItemsForRepository: () => Effect.succeed([]),
-          listCompletedWorkItems: () =>
-            Effect.succeed({ items: [], page: 1, pageSize: 20, totalCount: 0 }),
-          ownsSessionId: () => Effect.succeed(false),
-          findWorkItemBySessionId: unused,
-          countCommittedPullRequests: () => Effect.succeed(0),
-          timingHistory: emptyTimingHistory,
-          continueAfterHumanPrOutcome: unused,
-          stopForCompetingIssueClosingPullRequests: () => Effect.succeed(0),
-          releaseWaitingForBlockers: () => Effect.succeed(0),
-          releaseWaitingForCiRepair: () => Effect.succeed(0),
-          completeParkedAttentionWhenIssueNoLongerRelevant: () =>
-            Effect.succeed(0),
-        })
-
-        yield* Effect.gen(function* () {
-          const db = yield* DbService
-          const service = yield* QueueService
-          const added = yield* db.addRepository({
-            forge: repository.forge,
-            forgeHost: repository.forgeHost,
-            projectPath: repository.projectPath,
-            localPath: repository.localPath,
-            isBare: true,
-          })
-
-          yield* Effect.scoped(
-            Effect.gen(function* () {
-              yield* startJobWorker({
-                idlePollInterval: Duration.zero,
-                samplePollingDelay: Effect.succeed(Duration.seconds(120)),
-                sampleAutoHealBackoff: Effect.succeed(Duration.zero),
-              })
-              while ((yield* service.listKeyed(ISSUE_POLL_QUEUE)).length < 1) {
-                yield* realSleep(5)
-              }
-            }),
-          )
-
-          const schedules = yield* service.listKeyed(ISSUE_POLL_QUEUE)
-          expect(schedules).toHaveLength(1)
-          expect(schedules[0]?.key).toBe(added.id)
-          expect(findSecretCalls).toBe(1)
-          const autoHeal = yield* service.listKeyed(ISSUE_REFRESH_QUEUE)
-          expect(
-            autoHeal.filter((entry) => entry.key === POLLING_AUTO_HEAL_KEY),
-          ).toHaveLength(0)
-        }).pipe(
-          Effect.provide(
-            Layer.mergeAll(
-              defaultGithubLayer,
-              database,
-              queue,
-              Layer.succeed(IssueReconciler, {
-                reconcile: () =>
-                  Effect.succeed({
-                    fetched: 0,
-                    inserted: 0,
-                    updated: 0,
-                    deleted: 0,
-                    unchanged: 0,
-                    competingObservations: [],
-                  }),
-              }),
-              keymaxxer,
+              signedOutGitLab,
               lifecycle,
             ),
           ),
@@ -3470,7 +3281,6 @@ describe("Job worker", () => {
               database,
               queue,
               reconciler,
-              keymaxxerLayer(),
               lifecycle,
             ),
           ),

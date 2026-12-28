@@ -2601,7 +2601,6 @@ describe("DbService", () => {
       runTest(
         Effect.gen(function* () {
           const db = yield* DbService
-          const details = { configured: true, secretName: "MY_TOKEN" }
           let repository = yield* db.addRepository(sampleInput)
           expect(repository.credentialConfigured).toBeNull()
           for (const change of [
@@ -2609,27 +2608,48 @@ describe("DbService", () => {
             { forgeHost: "git.example.com" },
             { forge: "gitlab" as const },
           ]) {
-            yield* db.saveRepositoryCredential(repository, details)
+            yield* db.saveRepositoryCredential(repository, true)
             const edited = yield* db.updateRepositorySettings(
               settingsInput(repository.id, { includeAllIssueAuthors: true }),
             )
             expect(edited.credentialConfigured).toBe(true)
-            expect(edited.credentialSecretName).toBe("MY_TOKEN")
             const previous = repository
             repository = yield* db.updateRepositorySettings(
               settingsInput(repository.id, change),
             )
-            yield* db.saveRepositoryCredential(previous, details)
+            yield* db.saveRepositoryCredential(previous, true)
             const [saved] = yield* db.listRepositories
             expect(saved?.credentialConfigured).toBeNull()
-            expect(saved?.credentialSecretName).toBeNull()
           }
           yield* db.removeRepository(repository.id)
-          yield* db.saveRepositoryCredential(repository, details)
+          yield* db.saveRepositoryCredential(repository, true)
           expect(yield* db.listRepositories).toEqual([])
         }),
       ))
   })
+
+  it("reads the records an older Harness saved for its Keymaxxer secrets", () =>
+    runTest(
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const sql = yield* SqlClient.SqlClient
+        const { id } = yield* db.addRepository(sampleInput)
+        yield* sql`UPDATE repository SET credential_configured = 1,
+          credential_secret_name = 'GITHUB_TOKEN_ACME_WIDGETS' WHERE id = ${id}`
+        yield* sql`INSERT INTO github_authentication_failure (credential)
+          VALUES ('acme/widgets')`
+
+        const repositories = yield* db.listRepositories
+        expect(repositories.map((repository) => repository.id)).toEqual([id])
+        expect(JSON.stringify(repositories)).not.toContain("GITHUB_TOKEN")
+        // A failed Keymaxxer token says nothing about the GitHub CLI login.
+        expect(yield* db.listGitHubAuthenticationFailures).toEqual([])
+        yield* db.recordGitHubAuthentication("failed")
+        expect(yield* db.listGitHubAuthenticationFailures).toEqual([
+          { forgeHost: "github.com", projectPath: "acme/widgets" },
+        ])
+      }),
+    ))
 
   describe("listRepositories", () => {
     it("returns an empty list when none exist", () =>

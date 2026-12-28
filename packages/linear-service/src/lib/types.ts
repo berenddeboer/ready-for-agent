@@ -2,9 +2,6 @@ import type { ReadyLabeledIssue } from "@ready-for-agent/forge-contract"
 
 export const LINEAR_API_URL = "https://api.linear.app/graphql"
 export const LINEAR_API_KEY_ENV_VAR = "LINEAR_API_KEY"
-export const LINEAR_VAULT_PROVIDER = "linear"
-export const LINEAR_VAULT_ACCOUNT = "api"
-export const LINEAR_API_KEY_SECRET_NAME = "LINEAR_API_KEY"
 export const LINEAR_API_KEY_CREATION_URL =
   "https://linear.app/settings/account/security"
 export const LINEAR_READY_LABEL = "ready-for-agent"

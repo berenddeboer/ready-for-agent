@@ -4,12 +4,12 @@ import {
   type GitHubRepository,
   GitHubService,
   type GitHubServiceError,
-  githubHelperCiRepairRejection,
 } from "@ready-for-agent/github-service"
 import type { CiRepairFailingRun } from "./ci-repair-work-item.js"
 import type { StepRunRecord } from "./types.js"
 
 export const CI_REPAIR_RETRY_POLL_MS = 30_000
+const RUN_STILL_ACTIVE = /still (?:running|in progress)|not yet completed/i
 const RETRY_WINDOW_MS = 6 * 60 * 60 * 1000
 
 export const ciRepairRetryDeadline = (requestedAt: number): number =>
@@ -437,10 +437,7 @@ export const observeCiRepairRetry = (
             `GitHub changed run ${identity} before retry dispatch; re-observing.`,
           )
         }
-        if (
-          githubHelperCiRepairRejection(status, error.message).reason ===
-          "active"
-        ) {
+        if (RUN_STILL_ACTIVE.test(error.message)) {
           yield* markOriginalRunActive
           return pending(
             `GitHub still reports run ${identity} in progress; waiting for eligibility.`,

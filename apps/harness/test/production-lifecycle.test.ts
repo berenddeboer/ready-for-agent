@@ -1,39 +1,10 @@
-import { spawn } from "node:child_process"
-import { EventEmitter } from "node:events"
-import {
-  chmodSync,
-  mkdirSync,
-  mkdtempSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs"
-import { createServer } from "node:net"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
-import { createInterface } from "node:readline"
-import { fileURLToPath } from "node:url"
-import {
-  INTERNAL_KEYMAXXER_SIDECAR_ARG,
-  KEYMAXXER_SIDECAR_URL_PREFIX,
-  resolveKeymaxxerSidecarChildSpawn,
-} from "@ready-for-agent/keymaxxer-service"
 import {
   type Application,
   type HttpServerHandle,
-  type OwnedChildProcess,
   type ProductionLifecycleEvent,
-  resolveKeymaxxerMode,
   startProductionLifecycle,
 } from "../src/server/production-lifecycle.ts"
 import { afterEach, describe, expect, test } from "bun:test"
-
-class FakeChild extends EventEmitter implements OwnedChildProcess {
-  killed = false
-  kill(_signal?: NodeJS.Signals) {
-    this.killed = true
-    return true
-  }
-}
 
 const fakeApplication = (): Application => ({
   context: {
@@ -77,7 +48,6 @@ const baseOptions = () => {
     waitForShutdown: false as const,
     environment: {
       SQLITE_DATABASE_PATH: "/tmp/unused.db",
-      KEYMAXXER_ENABLED: "false",
     } satisfies NodeJS.ProcessEnv,
     argv: ["bun", "server.ts"],
     applyMigrations: async () => {
@@ -110,57 +80,6 @@ const baseOptions = () => {
   }
 }
 
-describe("production lifecycle keymaxxer mode", () => {
-  test("disables when KEYMAXXER_ENABLED=false", () => {
-    expect(resolveKeymaxxerMode({ KEYMAXXER_ENABLED: "false" })).toEqual({
-      kind: "disabled",
-    })
-  })
-
-  test("reuses an existing sidecar URL", () => {
-    expect(
-      resolveKeymaxxerMode({
-        KEYMAXXER_SIDECAR_URL: "http://127.0.0.1:6057/cap/mcp",
-      }),
-    ).toEqual({
-      kind: "existing-url",
-      url: "http://127.0.0.1:6057/cap/mcp",
-    })
-  })
-
-  test("disables when Keymaxxer is absent (no entrypoint and not on PATH)", () => {
-    expect(resolveKeymaxxerMode({}, () => false)).toEqual({ kind: "disabled" })
-  })
-
-  test("spawns a Sidecar when Keymaxxer is available", () => {
-    expect(resolveKeymaxxerMode({}, () => true)).toEqual({
-      kind: "spawn-sidecar",
-    })
-  })
-
-  test("disables when a keymaxxer binary is on PATH but no vault exists", () => {
-    const runDir = mkdtempSync(join(tmpdir(), "rfa-keymaxxer-mode-"))
-    try {
-      const home = join(runDir, "home")
-      const binDir = join(runDir, "bin")
-      mkdirSync(home)
-      mkdirSync(binDir)
-      const binary = join(binDir, "keymaxxer")
-      writeFileSync(binary, "#!/bin/sh\nexit 1\n")
-      chmodSync(binary, 0o755)
-      expect(Bun.which("keymaxxer", { PATH: binDir })).toBe(binary)
-      expect(
-        resolveKeymaxxerMode({
-          HOME: home,
-          PATH: binDir,
-        }),
-      ).toEqual({ kind: "disabled" })
-    } finally {
-      rmSync(runDir, { recursive: true, force: true })
-    }
-  })
-})
-
 describe("production lifecycle process behavior", () => {
   test("runs migrations before HTTP readiness and opens browser once", async () => {
     let httpAfterMigrate = false
@@ -186,7 +105,6 @@ describe("production lifecycle process behavior", () => {
     ])
     expect(browserOpens).toEqual(["http://127.0.0.1:4242/"])
     expect(logs.some((line) => line.includes("listening on"))).toBe(true)
-    expect(applicationEnvs[0]?.KEYMAXXER_ENABLED).toBe("false")
 
     await handle.dispose()
     expect(events).toContain("shutdown-start")
@@ -194,7 +112,7 @@ describe("production lifecycle process behavior", () => {
     expect(disposed).toEqual(["server", "application"])
   })
 
-  test("fails fast without starting Sidecar/application/HTTP when migrations reject", async () => {
+  test("fails fast without starting the application or HTTP when migrations reject", async () => {
     await expect(
       startProductionLifecycle({
         ...baseOptions(),
@@ -215,7 +133,7 @@ describe("production lifecycle process behavior", () => {
     )
 
     // No downstream lifecycle events fired: startup failed before the Scope,
-    // Sidecar, application, or HTTP server were ever created (no retry loop).
+    // application, or HTTP server were ever created (no retry loop).
     expect(events).toEqual([])
     expect(applicationEnvs).toEqual([])
   })
@@ -256,7 +174,6 @@ describe("production lifecycle process behavior", () => {
       ...baseOptions(),
       environment: {
         SQLITE_DATABASE_PATH: "/tmp/unused.db",
-        KEYMAXXER_ENABLED: "false",
         NO_BROWSER: "1",
       },
       onEvent: (event) => {
@@ -276,7 +193,6 @@ describe("production lifecycle process behavior", () => {
       ...baseOptions(),
       environment: {
         SQLITE_DATABASE_PATH: "/tmp/unused.db",
-        KEYMAXXER_ENABLED: "false",
         HOST: "0.0.0.0",
       },
       serveHttp: async (input) => {
@@ -305,7 +221,6 @@ describe("production lifecycle process behavior", () => {
       ...baseOptions(),
       environment: {
         SQLITE_DATABASE_PATH: "/tmp/unused.db",
-        KEYMAXXER_ENABLED: "false",
         HOST: "127.0.0.1",
       },
       argv: ["bun", "server.ts", "--host", "192.168.1.10"],
@@ -368,68 +283,13 @@ describe("production lifecycle process behavior", () => {
     await handle.dispose()
   })
 
-  test("gates application startup on owned Sidecar readiness", async () => {
-    const child = new FakeChild()
-    let applicationStarted = false
-    const order: string[] = []
-
-    const handle = await startProductionLifecycle({
-      ...baseOptions(),
-      environment: {
-        SQLITE_DATABASE_PATH: "/tmp/unused.db",
-      },
-      resolveKeymaxxerMode: () => ({ kind: "spawn-sidecar" }),
-      startSidecar: async () => {
-        order.push("sidecar")
-        return {
-          url: "http://127.0.0.1:6057/capability/mcp",
-          child,
-        }
-      },
-      applyMigrations: async () => {
-        order.push("migrate")
-      },
-      createApplication: async (environment) => {
-        applicationStarted = true
-        order.push("application")
-        expect(environment.KEYMAXXER_SIDECAR_URL).toBe(
-          "http://127.0.0.1:6057/capability/mcp",
-        )
-        return fakeApplication()
-      },
-      onEvent: (event) => {
-        events.push(event)
-      },
-    })
-
-    expect(applicationStarted).toBe(true)
-    expect(order).toEqual(["migrate", "sidecar", "application"])
-    expect(events).toContain("sidecar-ready")
-    expect(events.indexOf("sidecar-ready")).toBeLessThan(
-      events.indexOf("application-ready"),
-    )
-    expect(events.indexOf("application-ready")).toBeLessThan(
-      events.indexOf("http-ready"),
-    )
-
-    await handle.dispose()
-    expect(child.killed).toBe(true)
-  })
-
-  test("startup failure after Sidecar spawn disposes owned child", async () => {
-    const child = new FakeChild()
-
+  test("startup failure of the application completes shutdown", async () => {
     await expect(
       startProductionLifecycle({
         ...baseOptions(),
         environment: {
           SQLITE_DATABASE_PATH: "/tmp/unused.db",
         },
-        resolveKeymaxxerMode: () => ({ kind: "spawn-sidecar" }),
-        startSidecar: async () => ({
-          url: "http://127.0.0.1:6057/capability/mcp",
-          child,
-        }),
         applyMigrations: async () => {},
         createApplication: async () => {
           throw new Error("application boom")
@@ -440,73 +300,11 @@ describe("production lifecycle process behavior", () => {
       }),
     ).rejects.toThrow("application boom")
 
-    expect(child.killed).toBe(true)
     expect(events).toContain("shutdown-start")
     expect(events).toContain("shutdown-complete")
   })
 
-  test("configured Sidecar spawn failure stops startup without ambient fallback", async () => {
-    await expect(
-      startProductionLifecycle({
-        ...baseOptions(),
-        environment: {
-          SQLITE_DATABASE_PATH: "/tmp/unused.db",
-        },
-        resolveKeymaxxerMode: () => ({ kind: "spawn-sidecar" }),
-        startSidecar: async () => {
-          throw new Error("sidecar refused")
-        },
-        applyMigrations: async () => {},
-        createApplication: async () => {
-          throw new Error("should not create application")
-        },
-        onEvent: (event) => {
-          events.push(event)
-        },
-      }),
-    ).rejects.toThrow("sidecar refused")
-
-    expect(events).toEqual(["database-ready"])
-    expect(applicationEnvs).toEqual([])
-  })
-
-  test("unexpected owned child exit fails the Harness with a clear non-zero exit", async () => {
-    const child = new FakeChild()
-
-    const handle = await startProductionLifecycle({
-      ...baseOptions(),
-      environment: {
-        SQLITE_DATABASE_PATH: "/tmp/unused.db",
-      },
-      resolveKeymaxxerMode: () => ({ kind: "spawn-sidecar" }),
-      startSidecar: async () => ({
-        url: "http://127.0.0.1:6057/capability/mcp",
-        child,
-      }),
-      applyMigrations: async () => {},
-      onEvent: (event) => {
-        events.push(event)
-      },
-    })
-
-    child.emit("exit", 7, null)
-    await Bun.sleep(20)
-
-    expect(events).toContain("child-failed")
-    expect(
-      errors.some((line) => line.includes("Keymaxxer Sidecar exited")),
-    ).toBe(true)
-    expect(exits).toContain(1)
-    expect(disposed).toContain("server")
-    expect(disposed).toContain("application")
-    expect(child.killed).toBe(true)
-
-    // dispose is idempotent after child-failure cleanup
-    await handle.dispose()
-  })
-
-  test("SIGINT disposes HTTP server, application, and owned child", async () => {
-    const child = new FakeChild()
+  test("SIGINT disposes HTTP server and application", async () => {
     let triggerShutdown: ((signal: NodeJS.Signals) => void) | undefined
 
     const handle = await startProductionLifecycle({
@@ -514,11 +312,6 @@ describe("production lifecycle process behavior", () => {
       environment: {
         SQLITE_DATABASE_PATH: "/tmp/unused.db",
       },
-      resolveKeymaxxerMode: () => ({ kind: "spawn-sidecar" }),
-      startSidecar: async () => ({
-        url: "http://127.0.0.1:6057/capability/mcp",
-        child,
-      }),
       applyMigrations: async () => {},
       installSignalHandlers: (shutdown) => {
         triggerShutdown = shutdown
@@ -538,14 +331,12 @@ describe("production lifecycle process behavior", () => {
     expect(events).toContain("shutdown-start")
     expect(events).toContain("shutdown-complete")
     expect(disposed).toEqual(["server", "application"])
-    expect(child.killed).toBe(true)
     expect(exits).toContain(0)
 
     await handle.dispose()
   })
 
   test("SIGINT finishes remaining cleanup and exits when HTTP stop rejects", async () => {
-    const child = new FakeChild()
     let triggerShutdown: ((signal: NodeJS.Signals) => void) | undefined
     let releaseStop: (() => void) | undefined
     const stopGate = new Promise<void>((resolve) => {
@@ -557,11 +348,6 @@ describe("production lifecycle process behavior", () => {
       environment: {
         SQLITE_DATABASE_PATH: "/tmp/unused.db",
       },
-      resolveKeymaxxerMode: () => ({ kind: "spawn-sidecar" }),
-      startSidecar: async () => ({
-        url: "http://127.0.0.1:6057/capability/mcp",
-        child,
-      }),
       applyMigrations: async () => {},
       createApplication: async () => ({
         context: {
@@ -599,14 +385,12 @@ describe("production lifecycle process behavior", () => {
     // Dispose is in flight; exit must wait until cleanup settles.
     expect(exits).toEqual([])
     expect(disposed).toEqual(["server"])
-    expect(child.killed).toBe(false)
 
     releaseStop!()
     await Bun.sleep(20)
 
     expect(events).toContain("shutdown-complete")
     expect(disposed).toEqual(["server", "application"])
-    expect(child.killed).toBe(true)
     expect(exits).toEqual([0])
     expect(
       errors.some((line) =>
@@ -618,8 +402,7 @@ describe("production lifecycle process behavior", () => {
     await expect(handle.dispose()).rejects.toThrow("server stop failed")
   })
 
-  test("rejected HTTP stop still disposes application and owned Sidecar", async () => {
-    const child = new FakeChild()
+  test("rejected HTTP stop still disposes the application", async () => {
     let stopCalls = 0
     let applicationDisposeCalls = 0
 
@@ -628,11 +411,6 @@ describe("production lifecycle process behavior", () => {
       environment: {
         SQLITE_DATABASE_PATH: "/tmp/unused.db",
       },
-      resolveKeymaxxerMode: () => ({ kind: "spawn-sidecar" }),
-      startSidecar: async () => ({
-        url: "http://127.0.0.1:6057/capability/mcp",
-        child,
-      }),
       applyMigrations: async () => {},
       createApplication: async () => ({
         context: {
@@ -663,13 +441,11 @@ describe("production lifecycle process behavior", () => {
     expect(stopCalls).toBe(1)
     expect(applicationDisposeCalls).toBe(1)
     expect(disposed).toEqual(["server", "application"])
-    expect(child.killed).toBe(true)
     expect(events).toContain("shutdown-start")
     expect(events).toContain("shutdown-complete")
   })
 
-  test("rejected application disposal still terminates owned Sidecar", async () => {
-    const child = new FakeChild()
+  test("rejected application disposal still completes shutdown", async () => {
     let stopCalls = 0
     let applicationDisposeCalls = 0
 
@@ -678,11 +454,6 @@ describe("production lifecycle process behavior", () => {
       environment: {
         SQLITE_DATABASE_PATH: "/tmp/unused.db",
       },
-      resolveKeymaxxerMode: () => ({ kind: "spawn-sidecar" }),
-      startSidecar: async () => ({
-        url: "http://127.0.0.1:6057/capability/mcp",
-        child,
-      }),
       applyMigrations: async () => {},
       createApplication: async () => ({
         context: {
@@ -713,12 +484,10 @@ describe("production lifecycle process behavior", () => {
     expect(stopCalls).toBe(1)
     expect(applicationDisposeCalls).toBe(1)
     expect(disposed).toEqual(["server", "application"])
-    expect(child.killed).toBe(true)
     expect(events).toContain("shutdown-complete")
   })
 
   test("concurrent dispose callers await one shared cleanup attempt", async () => {
-    const child = new FakeChild()
     let stopCalls = 0
     let applicationDisposeCalls = 0
     let releaseStop: (() => void) | undefined
@@ -731,11 +500,6 @@ describe("production lifecycle process behavior", () => {
       environment: {
         SQLITE_DATABASE_PATH: "/tmp/unused.db",
       },
-      resolveKeymaxxerMode: () => ({ kind: "spawn-sidecar" }),
-      startSidecar: async () => ({
-        url: "http://127.0.0.1:6057/capability/mcp",
-        child,
-      }),
       applyMigrations: async () => {},
       createApplication: async () => ({
         context: {
@@ -769,7 +533,6 @@ describe("production lifecycle process behavior", () => {
     await Bun.sleep(10)
     expect(stopCalls).toBe(1)
     expect(applicationDisposeCalls).toBe(0)
-    expect(child.killed).toBe(false)
 
     releaseStop!()
     await Promise.all([first, second, third])
@@ -777,7 +540,6 @@ describe("production lifecycle process behavior", () => {
     expect(stopCalls).toBe(1)
     expect(applicationDisposeCalls).toBe(1)
     expect(disposed).toEqual(["server", "application"])
-    expect(child.killed).toBe(true)
     expect(events.filter((event) => event === "shutdown-start")).toHaveLength(1)
     expect(
       events.filter((event) => event === "shutdown-complete"),
@@ -785,18 +547,11 @@ describe("production lifecycle process behavior", () => {
   })
 
   test("aggregates multiple cleanup failures after all actions attempt", async () => {
-    const child = new FakeChild()
-
     const handle = await startProductionLifecycle({
       ...baseOptions(),
       environment: {
         SQLITE_DATABASE_PATH: "/tmp/unused.db",
       },
-      resolveKeymaxxerMode: () => ({ kind: "spawn-sidecar" }),
-      startSidecar: async () => ({
-        url: "http://127.0.0.1:6057/capability/mcp",
-        child,
-      }),
       applyMigrations: async () => {},
       createApplication: async () => ({
         context: {
@@ -833,215 +588,6 @@ describe("production lifecycle process behavior", () => {
       "Error: application dispose failed",
     ])
     expect(disposed).toEqual(["server", "application"])
-    expect(child.killed).toBe(true)
     expect(events).toContain("shutdown-complete")
-  })
-
-  test("existing Sidecar URL is supplied to the application without spawning", async () => {
-    let startSidecarCalls = 0
-    const handle = await startProductionLifecycle({
-      ...baseOptions(),
-      environment: {
-        SQLITE_DATABASE_PATH: "/tmp/unused.db",
-        KEYMAXXER_SIDECAR_URL: "http://127.0.0.1:6057/cap/mcp",
-      },
-      startSidecar: async () => {
-        startSidecarCalls += 1
-        throw new Error("should not spawn")
-      },
-      applyMigrations: async () => {},
-      onEvent: (event) => {
-        events.push(event)
-      },
-    })
-
-    expect(startSidecarCalls).toBe(0)
-    expect(applicationEnvs[0]?.KEYMAXXER_SIDECAR_URL).toBe(
-      "http://127.0.0.1:6057/cap/mcp",
-    )
-    expect(events).toContain("sidecar-ready")
-    await handle.dispose()
-  })
-
-  test("default owned Sidecar spawn uses internal mode, not workspace main.ts", () => {
-    const spawnPlan = resolveKeymaxxerSidecarChildSpawn({
-      execPath: process.execPath,
-      argv: [
-        process.execPath,
-        fileURLToPath(new URL("../server.ts", import.meta.url)),
-      ],
-    })
-    expect(spawnPlan.args).toContain(INTERNAL_KEYMAXXER_SIDECAR_ARG)
-    expect(spawnPlan.args.join(" ")).not.toContain(
-      "keymaxxer-sidecar/src/main.ts",
-    )
-  })
-
-  test("captures capability URL from an owned internal-mode Sidecar process", async () => {
-    const freePort = async () => {
-      const server = createServer()
-      await new Promise<void>((resolve, reject) => {
-        server.once("error", reject)
-        server.listen(0, "127.0.0.1", () => resolve())
-      })
-      const address = server.address()
-      if (address === null || typeof address === "string") {
-        server.close()
-        throw new Error("failed to allocate port")
-      }
-      const port = address.port
-      await new Promise<void>((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()))
-      })
-      return port
-    }
-
-    const port = await freePort()
-    const serverEntry = fileURLToPath(new URL("../server.ts", import.meta.url))
-    const spawnPlan = resolveKeymaxxerSidecarChildSpawn({
-      execPath: process.execPath,
-      argv: [process.execPath, serverEntry],
-    })
-
-    let capturedUrl: string | undefined
-    const logs: string[] = []
-
-    const handle = await startProductionLifecycle({
-      ...baseOptions(),
-      environment: {
-        SQLITE_DATABASE_PATH: "/tmp/unused.db",
-        KEYMAXXER_SIDECAR_PORT: String(port),
-      },
-      resolveKeymaxxerMode: () => ({ kind: "spawn-sidecar" }),
-      sidecarSpawn: spawnPlan,
-      sidecarBootstrapTimeoutMs: 15_000,
-      applyMigrations: async () => {},
-      createApplication: async (environment) => {
-        capturedUrl = environment.KEYMAXXER_SIDECAR_URL
-        return fakeApplication()
-      },
-      logInfo: (message) => {
-        logs.push(message)
-      },
-      logError: (message) => {
-        errors.push(message)
-      },
-      onEvent: (event) => {
-        events.push(event)
-      },
-      argv: ["bun", "server.ts", "--no-open"],
-    })
-
-    expect(capturedUrl).toBeDefined()
-    expect(capturedUrl?.startsWith(`http://127.0.0.1:${port}/`)).toBe(true)
-    expect(capturedUrl?.endsWith("/mcp")).toBe(true)
-    expect(events).toContain("sidecar-ready")
-    expect(events.indexOf("sidecar-ready")).toBeLessThan(
-      events.indexOf("application-ready"),
-    )
-    // Full capability URL must not appear in parent logs
-    expect(logs.some((line) => line.includes(capturedUrl!))).toBe(false)
-    expect(errors.some((line) => line.includes(capturedUrl!))).toBe(false)
-
-    await handle.dispose()
-  })
-
-  test("absence of Keymaxxer selects ambient mode without spawning", async () => {
-    let startSidecarCalls = 0
-    const handle = await startProductionLifecycle({
-      ...baseOptions(),
-      environment: {
-        SQLITE_DATABASE_PATH: "/tmp/unused.db",
-      },
-      resolveKeymaxxerMode: (environment) =>
-        resolveKeymaxxerMode(environment, () => false),
-      startSidecar: async () => {
-        startSidecarCalls += 1
-        throw new Error("should not spawn when keymaxxer is absent")
-      },
-      applyMigrations: async () => {},
-      onEvent: (event) => {
-        events.push(event)
-      },
-    })
-
-    expect(startSidecarCalls).toBe(0)
-    expect(applicationEnvs[0]?.KEYMAXXER_ENABLED).toBe("false")
-    expect(applicationEnvs[0]?.KEYMAXXER_SIDECAR_URL).toBeUndefined()
-    expect(events).not.toContain("sidecar-ready")
-    await handle.dispose()
-  })
-})
-
-describe("internal Sidecar mode process entry", () => {
-  test("server.ts internal mode bootstraps without workspace sidecar main", async () => {
-    const freePort = async () => {
-      const server = createServer()
-      await new Promise<void>((resolve, reject) => {
-        server.once("error", reject)
-        server.listen(0, "127.0.0.1", () => resolve())
-      })
-      const address = server.address()
-      if (address === null || typeof address === "string") {
-        server.close()
-        throw new Error("failed to allocate port")
-      }
-      const port = address.port
-      await new Promise<void>((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()))
-      })
-      return port
-    }
-
-    const port = await freePort()
-    const serverEntry = fileURLToPath(new URL("../server.ts", import.meta.url))
-    const child = spawn(
-      process.execPath,
-      [
-        "--conditions",
-        "@ready-for-agent/source",
-        serverEntry,
-        INTERNAL_KEYMAXXER_SIDECAR_ARG,
-      ],
-      {
-        env: {
-          ...process.env,
-          KEYMAXXER_SIDECAR_PORT: String(port),
-        },
-        stdio: ["ignore", "pipe", "pipe"],
-      },
-    )
-
-    try {
-      const url = await new Promise<string>((resolve, reject) => {
-        const timeout = setTimeout(() => {
-          reject(new Error("timed out waiting for internal mode bootstrap"))
-        }, 15_000)
-        if (child.stdout === null) {
-          clearTimeout(timeout)
-          reject(new Error("stdout missing"))
-          return
-        }
-        const lines = createInterface({ input: child.stdout })
-        lines.on("line", (line) => {
-          if (!line.startsWith(KEYMAXXER_SIDECAR_URL_PREFIX)) return
-          clearTimeout(timeout)
-          lines.close()
-          resolve(line.slice(KEYMAXXER_SIDECAR_URL_PREFIX.length).trim())
-        })
-        child.on("exit", (code) => {
-          clearTimeout(timeout)
-          reject(new Error(`exited early: ${code}`))
-        })
-      })
-
-      expect(url.startsWith(`http://127.0.0.1:${port}/`)).toBe(true)
-      child.kill("SIGTERM")
-      await new Promise<void>((resolve) => {
-        child.once("exit", () => resolve())
-      })
-    } finally {
-      child.kill("SIGTERM")
-    }
   })
 })

@@ -1,6 +1,5 @@
 import { Context, Effect, FileSystem, Layer, Path, Schema } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { isStandaloneExecutable } from "@ready-for-agent/keymaxxer-service"
 import { experimentalEnvironment } from "../../../harness/src/server/experimental.ts"
 import {
   resolveBrowserOpenUrl,
@@ -12,10 +11,7 @@ import {
   shouldOpenBrowser,
 } from "../browser-open.ts"
 import { checkForgeTlsTrust } from "../forge-tls-preflight.ts"
-import {
-  checkHostTools,
-  keymaxxerCanResolveVault,
-} from "../host-tools-preflight.ts"
+import { checkHostTools } from "../host-tools-preflight.ts"
 import {
   peekForgeApiEndpoints,
   peekRepositoryForges,
@@ -79,7 +75,7 @@ export class StartHarness extends Context.Service<
     Layer.effect(
       StartHarness,
       Effect.gen(function* () {
-        const standalone = input.standalone ?? isStandaloneExecutable()
+        const standalone = input.standalone ?? Bun.isStandaloneExecutable
         const bootStandalone = input.bootStandalone ?? bootStandaloneProduction
         const config = yield* ApplicationConfig
         const fs = yield* FileSystem.FileSystem
@@ -112,10 +108,7 @@ export class StartHarness extends Context.Service<
             const repositoryForges = peekRepositoryForges(config.databasePath)
             const result = checkHostTools(
               (command) => Bun.which(command) !== null,
-              {
-                repositoryForges,
-                keymaxxerEnabled: keymaxxerCanResolveVault(process.env),
-              },
+              { repositoryForges },
             )
             if (!result.ok) {
               return yield* new StartHarnessFailed({ detail: result.message })

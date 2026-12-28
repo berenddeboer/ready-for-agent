@@ -1,13 +1,5 @@
 import { createHash } from "node:crypto"
-import {
-  Config,
-  Duration,
-  Effect,
-  Layer,
-  Redacted,
-  Result,
-  Schema,
-} from "effect"
+import { Duration, Effect, Result, Schema } from "effect"
 import {
   type ClosedSpecDescendants,
   SPEC_LABEL,
@@ -21,13 +13,11 @@ import {
   specFollowUpMarker,
 } from "@ready-for-agent/forge-contract"
 import { LinearRequestError } from "./errors.js"
-import {
-  LinearService,
-  type LinearServiceError,
-  type LinearServiceShape,
+import type {
+  LinearServiceError,
+  LinearServiceShape,
 } from "./linear-service.js"
 import {
-  LINEAR_API_KEY_ENV_VAR,
   LINEAR_API_URL,
   LINEAR_READY_LABEL,
   type LinearIssueSnapshot,
@@ -729,7 +719,7 @@ const isNestedGraphqlFieldError = (error: {
 const authenticationError = (statusCode?: number) =>
   new LinearRequestError({
     message:
-      "Linear API key is invalid or expired. Create a new personal API key and store it in Keymaxxer.",
+      "Linear API key is invalid or expired. Create a new personal API key, then restart the Harness with LINEAR_API_KEY set to it.",
     ...(statusCode === undefined ? {} : { statusCode }),
     code: "AUTHENTICATION_ERROR",
   })
@@ -737,7 +727,7 @@ const authenticationError = (statusCode?: number) =>
 const missingKeyError = () =>
   new LinearRequestError({
     message:
-      "Linear API key is not configured. Store a personal API key in Keymaxxer, then try again.",
+      "Linear API key is not configured. Restart the Harness with LINEAR_API_KEY set to a personal API key.",
     code: "NOT_CONFIGURED",
   })
 
@@ -1774,16 +1764,3 @@ export const makeLinearServiceFromToken = (
 export const makeAnonymousLinearService = (
   fetchImpl: LinearFetch = fetch,
 ): LinearServiceShape => makeLinearService({ fetch: fetchImpl })
-
-/**
- * Helper-process Live layer: reads `LINEAR_API_KEY` from the environment.
- * Keymaxxer injects the named vault secret aliased as `LINEAR_API_KEY`
- * so the raw token never enters the Harness process.
- */
-export const LinearServiceLive = Layer.effect(
-  LinearService,
-  Effect.gen(function* () {
-    const token = yield* Config.Redacted(LINEAR_API_KEY_ENV_VAR)
-    return makeLinearServiceFromToken(Redacted.value(token))
-  }),
-)

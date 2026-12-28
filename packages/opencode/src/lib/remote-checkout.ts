@@ -8,21 +8,30 @@
  * act on the host instead.
  */
 
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { createHash } from "node:crypto"
+import { mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { Effect, Schedule } from "effect"
-import { AgentBackendConfigError } from "@ready-for-agent/agent-backend"
-import type { OwnedOpenCodeServer } from "./owned-server.js"
+import {
+  AgentBackendConfigError,
+  directCommand,
+} from "@ready-for-agent/agent-backend"
+import {
+  type OpencodeExplicitServer,
+  readRegisteredEndpoint,
+} from "./opencode-v2-client.js"
+import { openCodeBasicAuthHeaders } from "./temporary-server.js"
 
 const PLUGIN_ID = "ready-for-agent-remote-checkout"
 /** Session metadata naming the checkout. Subagents are matched by parent. */
 const CHECKOUT_KEY = "readyForAgentCheckout"
 
-export type RemoteCheckoutServer = Pick<
-  OwnedOpenCodeServer,
-  "baseUrl" | "headers" | "remoteSessionDirectory"
->
+export type RemoteCheckoutServer = {
+  readonly baseUrl: string
+  readonly headers: Readonly<Record<string, string>>
+  /** Host directory of sessions whose checkout is on a Machine. */
+  readonly remoteSessionDirectory: string
+}
 
 const MACHINE_DIRECTORY = /^([a-z0-9][a-z0-9_-]+):~?\//i
 
@@ -126,12 +135,20 @@ export default {
 }
 `
 
-/** Write the plugin where OpenCode can load it. */
-export const writeRemoteCheckoutPlugin = async () => {
-  const directory = await mkdtemp(join(tmpdir(), "ready-for-agent-opencode-"))
-  await writeFile(join(directory, "index.js"), PLUGIN_SOURCE)
+/**
+ * Prepare the neutral host directory of remote sessions; it never holds a
+ * checkout. Its project configuration loads the plugin, so OpenCode applies it
+ * to these sessions only and the operator's own configuration stays untouched.
+ * The files outlive the Harness, as the shared service does.
+ */
+export const prepareRemoteSessionDirectory = async (directory: string) => {
+  // A new version gets a new path, which makes a running OpenCode load it.
+  const version = createHash("sha256").update(PLUGIN_SOURCE).digest("hex")
+  const plugin = join(directory, `plugin-${version.slice(0, 12)}`)
+  await mkdir(plugin, { recursive: true })
+  await writeFile(join(plugin, "index.js"), PLUGIN_SOURCE)
   await writeFile(
-    join(directory, "package.json"),
+    join(plugin, "package.json"),
     JSON.stringify({
       name: PLUGIN_ID,
       version: "0.0.0",
@@ -140,10 +157,10 @@ export const writeRemoteCheckoutPlugin = async () => {
       exports: { ".": "./index.js", "./server": "./index.js" },
     }),
   )
-  return {
-    directory,
-    dispose: () => rm(directory, { recursive: true, force: true }),
-  }
+  await writeFile(
+    join(directory, "opencode.json"),
+    JSON.stringify({ plugins: [plugin] }),
+  )
 }
 
 const failure = (message: string) => new AgentBackendConfigError({ message })
@@ -171,7 +188,7 @@ const request = (
           ...server.headers,
           "content-type": "application/json",
           "x-opencode-directory": encodeURIComponent(
-            server.remoteSessionDirectory ?? "",
+            server.remoteSessionDirectory,
           ),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -383,6 +400,113 @@ export const runRemoteCommand = (
   )
 }
 
-/** The neutral host directory of remote sessions; it never holds a checkout. */
-export const prepareRemoteSessionDirectory = (directory: string) =>
-  mkdir(directory, { recursive: true })
+const isLoopback = (baseUrl: string) => {
+  try {
+    const { protocol, hostname } = new URL(baseUrl)
+    return (
+      protocol === "http:" &&
+      ["127.0.0.1", "localhost", "[::1]"].includes(hostname)
+    )
+  } catch {
+    return false
+  }
+}
+
+/** Undefined when nothing answers there. */
+const machineStatus = (server: RemoteCheckoutServer) =>
+  fetch(new URL("/api/experimental/machine", server.baseUrl), {
+    headers: server.headers,
+    signal: AbortSignal.timeout(5_000),
+    redirect: "error",
+    proxy: false,
+  }).then(
+    async (response) => {
+      await response.body?.cancel()
+      return response.status
+    },
+    () => undefined,
+  )
+
+/**
+ * The OpenCode server Agent Turns use, checked for Machine support. Resolve it
+ * for each use: a shared service that restarted has another address.
+ */
+export const resolveRemoteCheckoutServer = (options: {
+  readonly remoteSessionDirectory: string
+  readonly server?: OpencodeExplicitServer
+  readonly environment?: Readonly<Record<string, string | undefined>>
+  readonly binary?: string
+}): Effect.Effect<RemoteCheckoutServer, AgentBackendConfigError> =>
+  Effect.gen(function* () {
+    const { remoteSessionDirectory, server } = options
+    const environment = options.environment ?? process.env
+    const registered = (): RemoteCheckoutServer | undefined => {
+      const endpoint = readRegisteredEndpoint({ ...environment })
+      return endpoint === null
+        ? undefined
+        : {
+            baseUrl: endpoint.url,
+            headers:
+              endpoint.auth === undefined
+                ? {}
+                : openCodeBasicAuthHeaders(endpoint.auth.password),
+            remoteSessionDirectory,
+          }
+    }
+    if (server !== undefined && !isLoopback(server.baseUrl))
+      return yield* failure(
+        "Remote execution needs an OpenCode server on this machine. The configured OpenCode server is on another host.",
+      )
+    let selected =
+      server === undefined
+        ? registered()
+        : {
+            baseUrl: server.baseUrl,
+            headers: server.headers ?? {},
+            remoteSessionDirectory,
+          }
+    const probe = (target: RemoteCheckoutServer | undefined) =>
+      target === undefined
+        ? Effect.succeed(undefined)
+        : Effect.promise(() => machineStatus(target))
+    let status = yield* probe(selected)
+    if (status === undefined && server === undefined) {
+      // Any CLI request starts the shared service, as an Agent Turn would.
+      yield* Effect.tryPromise({
+        try: async (signal) => {
+          const launch = directCommand(
+            options.binary ?? "opencode",
+            ["api", "get", "/api/info"],
+            { ...environment },
+          )
+          await Bun.spawn([launch.command, ...launch.args], {
+            env: { ...environment },
+            stdin: "ignore",
+            stdout: "ignore",
+            stderr: "ignore",
+            signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+          }).exited
+        },
+        catch: () => failure("Could not run OpenCode. Check its installation."),
+      })
+      selected = registered()
+      status = yield* probe(selected)
+    }
+    if (selected === undefined || status === undefined)
+      return yield* failure(
+        "The OpenCode server is not available. Start it, then try again.",
+      )
+    if (status === 401)
+      return yield* failure(
+        "OpenCode rejected the Harness. Check OPENCODE_PASSWORD for the configured server.",
+      )
+    if (status === 403)
+      return yield* failure(
+        'Remote execution needs Machine support in OpenCode. Add "experimental": { "machines": true } to your OpenCode configuration (usually ~/.config/opencode/opencode.json), then try again.',
+      )
+    if (status !== 200)
+      return yield* failure(
+        `OpenCode cannot run remote checkouts (HTTP ${status}). Update OpenCode, then try again.`,
+      )
+    return selected
+  })

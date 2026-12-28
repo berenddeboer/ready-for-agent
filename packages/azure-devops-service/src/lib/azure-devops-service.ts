@@ -37,8 +37,7 @@ export type AzureDevOpsServiceError =
  * GitLab's 18-method surface plus {@link AzureDevOpsServiceShape.ensurePullRequestLinkedToIssue}
  * and Repository CI Gate catalog/observation. Azure Boards does not honor
  * `Closes #N` as a PR association, so Create PR must write an ArtifactLink.
- * 18 methods perform live Azure DevOps REST requests (and have matching
- * Keymaxxer helper operations), `hasAmbientCredentials` is a
+ * 18 methods perform live Azure DevOps REST requests, `hasAmbientCredentials` is a
  * local credential check, and only `countOpenNonDraftPullRequests`
  * still fails with `AzureDevOpsNotImplementedError` (see method-level docs).
  */
@@ -97,7 +96,7 @@ export interface AzureDevOpsServiceShape
     input: ObserveCiGateInput,
   ) => Effect.Effect<CiGateObservation, AzureDevOpsServiceError>
   /**
-   * Whether ambient credentials resolve, ignoring Keymaxxer vault.
+   * Whether ambient credentials resolve.
    * Implemented.
    */
   readonly hasAmbientCredentials: (

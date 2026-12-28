@@ -5,24 +5,17 @@ import { TestClock } from "effect/testing"
 import { DatabaseTest } from "@ready-for-agent/db/test"
 import { DbService, DbServiceLive } from "@ready-for-agent/db-service"
 import {
-  GITHUB_HELPER_AUTHENTICATION_EXIT_CODE,
-  GITHUB_HELPER_PERMISSION_EXIT_CODE,
   GitHubRequestError,
   GitHubService,
   type GitHubServiceError,
   type GitHubServiceShape,
   GitHubThrottledError,
-  githubHelperSuccess,
-  serializeGitHubHelperControl,
+  githubCliLoginRemedy,
 } from "@ready-for-agent/github-service"
 import {
   type GraphqlRuntime,
   createGraphqlApi,
 } from "@ready-for-agent/graphql-api"
-import {
-  KeymaxxerService,
-  disabledKeymaxxerLayer,
-} from "@ready-for-agent/keymaxxer-service"
 import { ambientGitHubLayer } from "../src/server/ambient-github-layer.js"
 import {
   githubCredentialRecoveryLayer,
@@ -32,12 +25,9 @@ import {
   GitHubOperationCoordinator,
   GitHubOperationCoordinatorLive,
 } from "../src/server/github-operation-coordinator.js"
-import { keymaxxerGitHubLayer } from "../src/server/keymaxxer-github-layer.js"
 import { afterEach, expect, test } from "bun:test"
 
-const CLI_MESSAGE = "GitHub authentication failed — run gh auth login."
-const KEYMAXXER_MESSAGE =
-  "GitHub authentication failed — check GITHUB_TOKEN_ACME_GADGETS for acme/gadgets in Keymaxxer."
+const CLI_MESSAGE = `GitHub authentication failed. ${githubCliLoginRemedy()} If the organization requires single sign-on, authorize the login for it with \`gh auth refresh\`.`
 
 const forgeRepository = (projectPath: string) => ({
   forge: "github" as const,
@@ -61,11 +51,10 @@ const start = async (
     | GitHubOperationCoordinator
     | Layer.Success<ReturnType<typeof githubCredentialRecoveryLayer>>
   >,
-  keymaxxer: Layer.Layer<KeymaxxerService>,
 ) => {
   const database = DbServiceLive.pipe(Layer.provideMerge(DatabaseTest))
   const runtime = ManagedRuntime.make(
-    Layer.mergeAll(github, keymaxxer).pipe(
+    github.pipe(
       Layer.provide(githubCredentialRecoveryLayer(Effect.void)),
       Layer.provideMerge(GitHubOperationCoordinatorLive),
       Layer.provideMerge(database),
@@ -74,7 +63,7 @@ const start = async (
   )
   dispose = () => runtime.dispose()
   const coordinator = await runtime.runPromise(GitHubOperationCoordinator)
-  // This query needs only the database and Keymaxxer's local mode flag.
+  // This query needs only the database.
   const api = createGraphqlApi(runtime as unknown as GraphqlRuntime, {
     githubThrottleRetryAt: () => coordinator.throttleStatus()?.retryAt ?? null,
   })
@@ -175,7 +164,6 @@ const startAmbient = async (
           getAuthenticatedUserLogin: () => respond("operator"),
         }) as unknown as GitHubServiceShape,
     }).pipe(Layer.provide(unusedSpawner)),
-    disabledKeymaxxerLayer,
   )
   return { ...harness, calls: () => calls }
 }
@@ -230,9 +218,7 @@ test("a failure saved before a restart is rechecked without a Repository refresh
   await harness.add(widgets)
   await harness.add(gadgets)
   await harness.runtime.runPromise(
-    Effect.flatMap(DbService, (db) =>
-      db.recordGitHubAuthentication("ambient", "failed"),
-    ),
+    Effect.flatMap(DbService, (db) => db.recordGitHubAuthentication("failed")),
   )
   // Credential lookup and SQLite use real I/O. Advance virtual time only
   // once the offline retry or the recovery loop has scheduled its probe.
@@ -244,9 +230,7 @@ test("a failure saved before a restart is rechecked without a Repository refresh
     expect
       .poll(() => clock.stateUnsafe().sleeps.map(([at]) => at))
       .toContain(clock.currentTimeMillisUnsafe() + probeInterval)
-  const startup = harness.runtime.runFork(
-    resumeGitHubCredentialRecovery("ambient"),
-  )
+  const startup = harness.runtime.runFork(resumeGitHubCredentialRecovery())
   await waitForProbe()
   expect(harness.calls()).toBe(1)
   expect((await harness.status()).authenticationError).toBe(CLI_MESSAGE)
@@ -290,75 +274,4 @@ test("the throttle warning follows the coordinator's in-memory deadline", async 
   })
   await harness.runtime.runPromise(TestClock.setTime(retryAt))
   expect((await harness.status()).throttleRetryAtMs).toBeNull()
-})
-
-test("Keymaxxer credentials fail and recover independently, and removal clears the warning", async () => {
-  const exitCodes = new Map([
-    [
-      "GITHUB_TOKEN_ACME_WIDGETS",
-      GITHUB_HELPER_AUTHENTICATION_EXIT_CODE as number,
-    ],
-    [
-      "GITHUB_TOKEN_ACME_GADGETS",
-      GITHUB_HELPER_AUTHENTICATION_EXIT_CODE as number,
-    ],
-  ])
-  let vaultCalls = 0
-  const keymaxxer = Layer.succeed(KeymaxxerService, {
-    initialize: Effect.void,
-    findSecret: ({ account }) =>
-      Effect.sync(() => {
-        vaultCalls += 1
-        return account === widgets.projectPath
-          ? "GITHUB_TOKEN_ACME_WIDGETS"
-          : "GITHUB_TOKEN_ACME_GADGETS"
-      }),
-    findSecrets: () => Effect.die("not used"),
-    hasSecret: () => Effect.die("not used"),
-    addSecret: () => Effect.die("not used"),
-    runWithSecrets: ({ secrets: [secret = ""] }) =>
-      Effect.sync(() => ({
-        exitCode: exitCodes.get(secret) ?? 1,
-        stdout: "[]",
-        stderr: serializeGitHubHelperControl(githubHelperSuccess()),
-      })),
-  })
-  const harness = await start(
-    keymaxxerGitHubLayer({ workspaceRoot: "/workspace" }).pipe(
-      Layer.provide(keymaxxer),
-    ),
-    keymaxxer,
-  )
-  await harness.add(widgets)
-  const second = await harness.add(gadgets)
-  await harness.refresh(widgets)
-  await harness.refresh(gadgets)
-  const callsBeforeRead = vaultCalls
-  const warning = (await harness.status()).authenticationError
-  expect(warning).toContain("GITHUB_TOKEN_ACME_WIDGETS for acme/widgets")
-  expect(warning).toContain("GITHUB_TOKEN_ACME_GADGETS for acme/gadgets")
-  expect(vaultCalls).toBe(callsBeforeRead)
-
-  exitCodes.set("GITHUB_TOKEN_ACME_WIDGETS", 0)
-  await harness.refresh(widgets)
-  expect((await harness.status()).authenticationError).toBe(KEYMAXXER_MESSAGE)
-
-  // After a restart, only the credential saved as failing is rechecked.
-  exitCodes.set("GITHUB_TOKEN_ACME_GADGETS", 0)
-  const callsBeforeResume = vaultCalls
-  await harness.runtime.runPromise(resumeGitHubCredentialRecovery("keymaxxer"))
-  expect(vaultCalls).toBe(callsBeforeResume + 1)
-  expect((await harness.status()).authenticationError).toBeNull()
-  exitCodes.set(
-    "GITHUB_TOKEN_ACME_GADGETS",
-    GITHUB_HELPER_AUTHENTICATION_EXIT_CODE,
-  )
-  await harness.refresh(gadgets)
-
-  exitCodes.set("GITHUB_TOKEN_ACME_GADGETS", GITHUB_HELPER_PERMISSION_EXIT_CODE)
-  await harness.refresh(gadgets)
-  expect((await harness.status()).authenticationError).toBe(KEYMAXXER_MESSAGE)
-
-  await harness.remove(second.id)
-  expect((await harness.status()).authenticationError).toBeNull()
 })

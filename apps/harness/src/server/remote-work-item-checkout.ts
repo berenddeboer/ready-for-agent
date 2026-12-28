@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { Clock, Effect, Layer, Schedule, Schema, Semaphore } from "effect"
 import { SqlClient } from "effect/sql"
 import { ulid } from "ulidx"
@@ -7,13 +8,11 @@ import {
   type RepositoryRecord,
 } from "@ready-for-agent/db-service"
 import {
-  KeymaxxerService,
-  findGitHubToken,
-  githubCredentialLabel,
-} from "@ready-for-agent/keymaxxer-service"
+  GITHUB_HOST,
+  type GitHubRequestError,
+} from "@ready-for-agent/github-service"
 import {
-  OWNED_OPENCODE_SERVER_MISSING_MESSAGE,
-  type OwnedOpenCodeServer,
+  type RemoteCheckoutServer,
   machineOfDirectory,
   runRemoteCommand,
 } from "@ready-for-agent/opencode"
@@ -99,24 +98,28 @@ type Checkout = {
   /** Uses in progress, and all uses so far. */
   holds: number
   uses: number
+  /** Digest of the GitHub token that the MicroVM last received. */
+  login: string | undefined
   /** The current uses found the checkout connected. */
   ready: boolean
   /** It may be running, so stopping the Harness suspends it. */
   awake: boolean
 }
 
+const digest = (token: string) =>
+  createHash("sha256").update(token).digest("base64")
+
 /** Launch, suspend, resume and terminate the MicroVMs of remote Work Items. */
 export const remoteWorkItemCheckoutLayer = (options: {
   readonly checkouts: Pick<ReturnType<typeof makeRemoteCheckoutScope>, "launch">
-  readonly openCodeServer:
-    | Pick<
-        OwnedOpenCodeServer,
-        "baseUrl" | "headers" | "assertAvailable" | "remoteSessionDirectory"
-      >
-    | undefined
-  readonly keymaxxerEnabled: boolean
+  /** Resolved for each use: the shared OpenCode service may have restarted. */
+  readonly openCodeServer: Effect.Effect<
+    RemoteCheckoutServer,
+    { readonly message: string }
+  >
+  /** The operator's current GitHub CLI token for github.com. */
+  readonly githubToken: Effect.Effect<string, GitHubRequestError>
   readonly attemptsDirectory: string
-  readonly cwd: string
   readonly awsBinary?: string
   readonly reconnect?: typeof reconnectRemoteCheckout
   /** False when another Harness may be using the recorded MicroVMs. */
@@ -127,8 +130,7 @@ export const remoteWorkItemCheckoutLayer = (options: {
     Effect.gen(function* () {
       const db = yield* DbService
       const sql = yield* SqlClient.SqlClient
-      const keymaxxer = yield* KeymaxxerService
-      const { attemptsDirectory, awsBinary, cwd } = options
+      const { attemptsDirectory, awsBinary } = options
       const reconnect = options.reconnect ?? reconnectRemoteCheckout
       const scope = yield* Effect.scope
       const runPromise = Effect.runPromiseWith(yield* Effect.context<never>())
@@ -141,6 +143,7 @@ export const remoteWorkItemCheckoutLayer = (options: {
           connection: undefined,
           holds: 0,
           uses: 0,
+          login: undefined,
           ready: false,
           awake: false,
         }
@@ -163,28 +166,19 @@ export const remoteWorkItemCheckoutLayer = (options: {
             )
           if (
             repository.forge !== "github" ||
-            repository.forgeHost.toLowerCase() !== "github.com" ||
+            repository.forgeHost.toLowerCase() !== GITHUB_HOST ||
             !/^[a-z0-9][a-z0-9-]*\/[a-z0-9_.-]+$/i.test(repository.projectPath)
           )
             return yield* unavailable("Select a github.com repository.")
-          if (!options.keymaxxerEnabled)
-            return yield* unavailable(
-              "Enable Keymaxxer and configure a repository GitHub token.",
-            )
-          if (!Bun.which("curl"))
-            return yield* unavailable("Install curl on the Harness host.")
-          const openCode = options.openCodeServer
-          if (openCode === undefined || openCode.assertAvailable())
-            return yield* unavailable(OWNED_OPENCODE_SERVER_MISSING_MESSAGE)
-          const secret = yield* findGitHubToken(
-            keymaxxer,
-            repository.projectPath,
-          ).pipe(Effect.mapError((error) => unavailable(error.message)))
-          if (!secret)
-            return yield* unavailable(
-              `Missing Keymaxxer secret ${githubCredentialLabel(repository.projectPath)}.`,
-            )
-          return { settings, openCode, secret }
+          const describe = ({ message }: { readonly message: string }) =>
+            unavailable(message)
+          const token = yield* options.githubToken.pipe(
+            Effect.mapError(describe),
+          )
+          const openCode = yield* options.openCodeServer.pipe(
+            Effect.mapError(describe),
+          )
+          return { settings, openCode, token }
         })
 
       /**
@@ -390,12 +384,27 @@ export const remoteWorkItemCheckoutLayer = (options: {
 
       const connect = (attemptId: string, checkout: Checkout) =>
         Effect.gen(function* () {
+          const token = yield* options.githubToken
+          const login = digest(token)
           const { connection } = checkout
-          if (connection && (yield* settled(() => connection.isAlive()))) return
+          if (
+            connection &&
+            checkout.login === login &&
+            (yield* settled(() => connection.isAlive()))
+          )
+            return
           disconnect(checkout)
-          const [row] = yield* sql.unsafe<AttemptRow>(`${ATTEMPT} AND id = ?`, [
-            attemptId,
-          ])
+          const [row] = yield* sql.unsafe<
+            AttemptRow & { readonly project_path: string | null }
+          >(
+            `SELECT attempt.id, settings, vm_id, attempt.state, started_at,
+               attempt.created_at, repository.project_path
+             FROM remote_checkout_attempt AS attempt
+             LEFT JOIN work_item ON work_item.id = attempt.work_item_id
+             LEFT JOIN repository ON repository.id = work_item.repository_id
+             WHERE vm_id IS NOT NULL AND attempt.id = ?`,
+            [attemptId],
+          )
           if (row === undefined)
             return yield* Effect.fail(
               new Error("This remote checkout has no recorded MicroVM."),
@@ -405,15 +414,23 @@ export const remoteWorkItemCheckoutLayer = (options: {
             remoteCheckoutLost: true,
           })
           if (yield* recordExpiry(row)) return yield* Effect.fail(ended)
-          const server = options.openCodeServer
-          if (server === undefined || server.assertAvailable())
+          const project = row.project_path
+          if (project === null)
             return yield* Effect.fail(
-              new Error(OWNED_OPENCODE_SERVER_MISSING_MESSAGE),
+              new Error("The Repository of this remote checkout was removed."),
             )
+          const server = yield* options.openCodeServer
           const { microvm } = yield* microvmOf(row)
           checkout.awake = true
           checkout.connection = yield* settled((signal) =>
-            reconnect({ ...microvm, openCode: server, signal }),
+            reconnect({
+              ...microvm,
+              openCode: server,
+              project,
+              sendCredential: (request) =>
+                sendCheckoutCredential({ ...request, token }),
+              signal,
+            }),
           ).pipe(
             Effect.mapError((error) =>
               error instanceof MicrovmEnded
@@ -423,6 +440,7 @@ export const remoteWorkItemCheckoutLayer = (options: {
                   ),
             ),
           )
+          checkout.login = login
         }).pipe(Effect.mapError(stepFailure))
 
       const hold = <A, E, R>(
@@ -515,7 +533,7 @@ export const remoteWorkItemCheckoutLayer = (options: {
         launch: ({ workItemId, repository, branch }) =>
           prerequisites(repository).pipe(
             Effect.mapError(stepFailure),
-            Effect.flatMap(({ settings, openCode, secret }) =>
+            Effect.flatMap(({ settings, openCode, token }) =>
               Effect.callback<{ directory: string }, LifecycleStepFailedError>(
                 (resume) => {
                   const interrupted = new AbortController()
@@ -530,18 +548,14 @@ export const remoteWorkItemCheckoutLayer = (options: {
                       signal: interrupted.signal,
                       saveAttempt: saveAttempt(workItemId),
                       sendCredential: (request) =>
-                        sendCheckoutCredential({
-                          ...request,
-                          keymaxxer,
-                          secret,
-                          cwd,
-                        }),
+                        sendCheckoutCredential({ ...request, token }),
                     }))()
                   starting.then(
                     ({ directory, connection }) => {
                       const attemptId = machineOfDirectory(directory) ?? ""
                       const checkout = checkoutOf(attemptId)
                       checkout.connection = connection
+                      checkout.login = digest(token)
                       checkout.awake = true
                       resume(
                         suspendWhenIdle(attemptId).pipe(
@@ -572,21 +586,14 @@ export const remoteWorkItemCheckoutLayer = (options: {
             ),
           ),
         hold,
-        run: (input) => {
-          const server = options.openCodeServer
-          return server === undefined || server.assertAvailable()
-            ? Effect.fail(
-                new LifecycleStepFailedError({
-                  message: OWNED_OPENCODE_SERVER_MISSING_MESSAGE,
-                }),
-              )
-            : hold(
-                input.directory,
-                runRemoteCommand(server, input).pipe(
-                  Effect.mapError(stepFailure),
-                ),
-              )
-        },
+        run: (input) =>
+          hold(
+            input.directory,
+            options.openCodeServer.pipe(
+              Effect.flatMap((server) => runRemoteCommand(server, input)),
+              Effect.mapError(stepFailure),
+            ),
+          ),
         terminate: (workItemId) =>
           Effect.gen(function* () {
             const attempts = yield* sql.unsafe<AttemptRow>(

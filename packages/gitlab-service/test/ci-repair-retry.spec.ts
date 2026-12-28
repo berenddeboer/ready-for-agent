@@ -1,14 +1,6 @@
 import { Effect } from "effect"
-import { retryPipelineProgram } from "../src/bin/retry-pipeline.js"
-import {
-  GitLabService,
-  type GitLabServiceShape,
-  makeGitLabServiceFromToken,
-} from "../src/index.js"
+import { makeGitLabServiceFromToken } from "../src/index.js"
 import { describe, expect, test } from "bun:test"
-
-const encode = (value: string) =>
-  Buffer.from(value, "utf8").toString("base64url")
 
 const repository = {
   forge: "gitlab" as const,
@@ -64,42 +56,5 @@ describe("GitLab pipeline retry", () => {
       Effect.runPromise(service.retryPipeline(repository, 0)),
     ).rejects.toThrow(/Invalid pipeline id 0/)
     expect(called).toBe(false)
-  })
-
-  test("helper program retries the decoded pipeline id", async () => {
-    const calls: number[] = []
-    await Effect.runPromise(
-      retryPipelineProgram([
-        encode("gitlab"),
-        encode("gitlab.example"),
-        encode("acme/widgets"),
-        encode("99"),
-      ]).pipe(
-        Effect.provideService(GitLabService, {
-          retryPipeline: (_repository, pipelineId) => {
-            calls.push(pipelineId)
-            return Effect.void
-          },
-        } as unknown as GitLabServiceShape),
-      ),
-    )
-    expect(calls).toEqual([99])
-  })
-
-  test("helper program rejects a non-positive pipeline id", async () => {
-    await expect(
-      Effect.runPromise(
-        retryPipelineProgram([
-          encode("gitlab"),
-          encode("gitlab.example"),
-          encode("acme/widgets"),
-          encode("0"),
-        ]).pipe(
-          Effect.provideService(GitLabService, {
-            retryPipeline: () => Effect.die("must not retry"),
-          } as unknown as GitLabServiceShape),
-        ),
-      ),
-    ).rejects.toThrow(/Invalid pipeline id/)
   })
 })
