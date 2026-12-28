@@ -11,8 +11,19 @@ import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js"
 import { z } from "zod"
 import { mcpToolCallTimeoutMs } from "./config.js"
 import { keymaxxerEnvironment, keymaxxerMcpCommand } from "./mcp-layer.js"
+import {
+  UNLOCK_PROMPT_MESSAGE,
+  WAITING_PROMPT_PATH,
+  addSecretPromptMessage,
+  approvalPromptMessage,
+  repositoryOfSecret,
+  secretRepositories,
+} from "./operator-prompt.js"
 
 export const KEYMAXXER_SIDECAR_URL_PREFIX = "KEYMAXXER_SIDECAR_URL="
+
+/** How long Keymaxxer may stay silent before it is taken to be prompting. */
+export const PROMPT_NOTICE_DELAY_MS = 5_000
 
 /** Max unlock probe attempts for wrong-passphrase failures (inclusive). */
 export const MAX_UNLOCK_ATTEMPTS = 3
@@ -61,6 +72,9 @@ export type StartFacadeOptions = {
   readonly createUpstream?: () => Promise<KeymaxxerUpstreamClient>
   readonly onBootstrapUrl?: (url: string) => void
   readonly log?: (message: string) => void
+  /** Called once for each prompt that is still open after the notice delay. */
+  readonly notify?: (message: string) => void
+  readonly promptNoticeDelayMs?: number
 }
 
 export type KeymaxxerUpstreamClient = {
@@ -382,6 +396,27 @@ export const startKeymaxxerFacade = async (
   /** Shared in-flight unlock so concurrent waiters share one probe outcome. */
   let unlockInFlight: Promise<UpstreamToolResult> | null = null
 
+  /** Repository per secret name, from the latest metadata list. */
+  let repositories: ReadonlyMap<string, string> = new Map()
+  /** Prompts open for longer than the notice delay, oldest first. */
+  const waitingPrompts = new Set<{ readonly message: string }>()
+
+  /**
+   * Report a prompt once Keymaxxer has been silent for the notice delay. Call
+   * the returned function as soon as the prompt can no longer be open.
+   */
+  const watchPrompt = (message: string): (() => void) => {
+    const prompt = { message }
+    const timer = setTimeout(() => {
+      waitingPrompts.add(prompt)
+      options.notify?.(message)
+    }, options.promptNoticeDelayMs ?? PROMPT_NOTICE_DELAY_MS)
+    return () => {
+      clearTimeout(timer)
+      waitingPrompts.delete(prompt)
+    }
+  }
+
   const ensureUpstream = () => {
     if (upstream) return Promise.resolve(upstream)
     if (upstreamPromise) return upstreamPromise
@@ -430,6 +465,22 @@ export const startKeymaxxerFacade = async (
     }
   }
 
+  /** A metadata list needs no approval, so it is only slow while locked. */
+  const listUpstream = async (): Promise<UpstreamToolResult> => {
+    // Starting Keymaxxer is not a prompt.
+    await ensureUpstream()
+    const answered = watchPrompt(UNLOCK_PROMPT_MESSAGE)
+    try {
+      const result = await callUpstream("keymaxxer_list", {})
+      if (result.isError !== true) {
+        repositories = secretRepositories(toolResultText(result))
+      }
+      return result
+    } finally {
+      answered()
+    }
+  }
+
   /**
    * Note a locked-vault list failure so later traffic re-enters the unlock path.
    * Wrong passphrase is the only Keymaxxer 0.2.x signal we treat as re-lock.
@@ -449,13 +500,13 @@ export const startKeymaxxerFacade = async (
    */
   const unlockProbe = async (): Promise<UpstreamToolResult> => {
     if (unlockObserved) {
-      return noteListResult(await callUpstream("keymaxxer_list", {}))
+      return noteListResult(await listUpstream())
     }
 
     log("[facade] waiting for vault unlock")
 
     for (let attempt = 1; attempt <= MAX_UNLOCK_ATTEMPTS; attempt++) {
-      const result = await callUpstream("keymaxxer_list", {})
+      const result = await listUpstream()
       if (result.isError !== true) {
         unlockObserved = true
         return result
@@ -532,7 +583,7 @@ export const startKeymaxxerFacade = async (
         // Once unlocked, metadata-only list bypasses a run/add waiting on approval.
         if (unlockObserved) {
           if (signal?.aborted) throw new DialogLaneCancelledError()
-          return noteListResult(await callUpstream(name, args))
+          return noteListResult(await listUpstream())
         }
         return await raceAbort(sharedUnlockProbe(), signal)
       }
@@ -567,9 +618,18 @@ export const startKeymaxxerFacade = async (
           // No preemptive per-call "may require operator interaction" log: the facade
           // cannot know if Keymaxxer will dialog, and that line spam looks stuck after
           // Allow-session. Unlock waits stay in unlockProbe only.
+          const answered = watchPrompt(
+            name === "keymaxxer_run"
+              ? approvalPromptMessage(args.secrets, repositories)
+              : addSecretPromptMessage(repositoryOfSecret(args)),
+          )
+          const onStart = () => {
+            answered()
+            release()
+          }
           try {
             if (name === "keymaxxer_run" && typeof args.command === "string") {
-              return await withStartNotice(args.command, release, (command) =>
+              return await withStartNotice(args.command, onStart, (command) =>
                 callUpstream(name, { ...args, command }, deadlineMs),
               )
             }
@@ -578,6 +638,8 @@ export const startKeymaxxerFacade = async (
             // callUpstream already logs and converts timeouts; remaining throws
             // are execution/transport failures (client already invalidated).
             return executionFailureResult(name)
+          } finally {
+            answered()
           }
         },
         {
@@ -729,15 +791,21 @@ export const startKeymaxxerFacade = async (
         const url = new URL(request.url)
         const parts = url.pathname.split("/").filter(Boolean)
         const pathCapability = parts[0]
+        const isWaitingPrompt =
+          request.method === "GET" && parts[1] === WAITING_PROMPT_PATH
         if (
           parts.length !== 2 ||
-          parts[1] !== "mcp" ||
+          (parts[1] !== "mcp" && !isWaitingPrompt) ||
           pathCapability === undefined
         ) {
           return new Response("not found", { status: 404 })
         }
         if (!constantTimeEqual(pathCapability, capability)) {
           return new Response("not found", { status: 404 })
+        }
+        if (isWaitingPrompt) {
+          const [oldest] = waitingPrompts
+          return Response.json({ message: oldest?.message ?? null })
         }
 
         try {

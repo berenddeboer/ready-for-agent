@@ -1073,6 +1073,18 @@ export const createGraphqlApi = <R>(
               }).pipe(Effect.withSpan("graphql-api.githubConnection")),
               context,
             ),
+          keymaxxerWaitingPrompt: async (
+            _parent: unknown,
+            _args: unknown,
+            context: GraphqlRequestContext,
+          ) =>
+            runGraphql(
+              Effect.gen(function* () {
+                const keymaxxer = yield* KeymaxxerService
+                return yield* keymaxxer.waitingPrompt ?? Effect.succeed(null)
+              }).pipe(Effect.withSpan("graphql-api.keymaxxerWaitingPrompt")),
+              context,
+            ),
           repositoryCredentials: async (
             _parent: unknown,
             _args: unknown,

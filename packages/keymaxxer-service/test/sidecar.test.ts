@@ -684,3 +684,37 @@ describe("sidecar-backed Keymaxxer layer", () => {
     }
   })
 })
+
+test("the Harness reads the waiting prompt from the Sidecar", async () => {
+  let answer!: () => void
+  const prompt = new Promise<void>((resolve) => {
+    answer = resolve
+  })
+  const facade = await startKeymaxxerFacade({
+    createUpstream: async () => ({
+      ...mockUpstream(),
+      callTool: async () => {
+        await prompt
+        return { content: [{ type: "text", text: "[]" }] }
+      },
+    }),
+    onBootstrapUrl: () => {},
+    log: () => {},
+    promptNoticeDelayMs: 20,
+  })
+  const runtime = ManagedRuntime.make(sidecarKeymaxxerLayer(facade.url))
+  try {
+    const keymaxxer = await runtime.runPromise(KeymaxxerService)
+    const waiting = () =>
+      runtime.runPromise(keymaxxer.waitingPrompt ?? Effect.die("missing"))
+    expect(await waiting()).toBeNull()
+    const lookup = runtime.runPromise(keymaxxer.hasSecret("ANY"))
+    await expect.poll(waiting).toContain("unlock the vault")
+    answer()
+    await lookup
+    expect(await waiting()).toBeNull()
+  } finally {
+    await runtime.dispose()
+    await facade.stop()
+  }
+})

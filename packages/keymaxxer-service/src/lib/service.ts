@@ -11,6 +11,11 @@ import { type KeymaxxerError, keymaxxerError } from "./models.js"
 export interface KeymaxxerServiceShape {
   readonly enabled?: boolean
   readonly initialize: Effect.Effect<void, KeymaxxerError>
+  /**
+   * What Keymaxxer is waiting for the operator to answer, or null. Absent when
+   * nothing watches its prompts. Never opens a prompt itself.
+   */
+  readonly waitingPrompt?: Effect.Effect<string | null, KeymaxxerError>
   readonly hasSecret: (name: string) => Effect.Effect<boolean, KeymaxxerError>
   readonly findSecret: (
     input: FindSecretInput,

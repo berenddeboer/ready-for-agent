@@ -1,5 +1,6 @@
 import { defaultKeymaxxerSidecarPort } from "./config.js"
 import { startKeymaxxerFacade } from "./facade.js"
+import { notifyDesktop } from "./operator-prompt.js"
 
 export { defaultKeymaxxerSidecarPort } from "./config.js"
 
@@ -139,6 +140,7 @@ export const runKeymaxxerSidecarProcess = async (
       host: keymaxxerSidecarHost,
       port,
       environment,
+      notify: notifyDesktop,
     })
 
     const stop = async () => {

@@ -28,6 +28,12 @@ type Query {
   GitHub connection warnings held by the Harness. Makes no outside call.
   """
   githubConnection: GitHubConnection!
+  """
+  What Keymaxxer is waiting for the operator to answer on the desktop, such as
+  unlocking the vault or approving a command. Null when nothing is waiting.
+  Never opens a prompt.
+  """
+  keymaxxerWaitingPrompt: String
   config: Config!
   remoteExecutionOptions: RemoteExecutionOptions!
   """

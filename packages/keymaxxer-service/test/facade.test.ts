@@ -842,14 +842,25 @@ describe("Keymaxxer MCP facade security surface", () => {
    * A keyholder that prompts for a secret until it is allowed for the session,
    * then runs the command in a real shell, as Keymaxxer does.
    */
-  const promptingKeyholder = (allow: "once" | "session") => {
+  const promptingKeyholder = (
+    allow: "once" | "session",
+    list: () => Promise<
+      Awaited<ReturnType<KeymaxxerUpstreamClient["callTool"]>>
+    > = async () => listResult(),
+  ) => {
     const approved = new Set<string>()
     const prompts: Array<{ secret: string; answer: () => void }> = []
     let open = 0
     let maxOpen = 0
     const upstream: KeymaxxerUpstreamClient = {
       callTool: async ({ name, arguments: args }) => {
-        if (name === "keymaxxer_list") return listResult()
+        if (name === "keymaxxer_list") return list()
+        if (name === "keymaxxer_add") {
+          await new Promise<void>((resolve) =>
+            prompts.push({ secret: String(args.name), answer: resolve }),
+          )
+          return { content: [{ type: "text", text: "Stored" }] }
+        }
         const secret = String((args.secrets as string[])[0])
         if (!approved.has(secret)) {
           open += 1
@@ -930,6 +941,184 @@ describe("Keymaxxer MCP facade security surface", () => {
       await facade.stop()
     }
   }
+
+  const NOTICE_MS = 100
+
+  /** A Sidecar whose waiting prompt, notifications and logs are observable. */
+  const withWatchedKeyholder = async (
+    upstream: KeymaxxerUpstreamClient,
+    use: (sidecar: {
+      call: (name: string, args?: Record<string, unknown>) => Promise<string>
+      waiting: () => Promise<string | null>
+      notifications: string[]
+      logs: string[]
+    }) => Promise<void>,
+  ) => {
+    const notifications: string[] = []
+    const logs: string[] = []
+    const facade = await startKeymaxxerFacade({
+      createUpstream: async () => upstream,
+      onBootstrapUrl: () => {},
+      log: (message) => logs.push(message),
+      notify: (message) => notifications.push(message),
+      promptNoticeDelayMs: NOTICE_MS,
+    })
+    try {
+      const { client, transport } = await connectClient(facade.url)
+      try {
+        await use({
+          call: async (name, args = {}) =>
+            toolText(await client.callTool({ name, arguments: args })),
+          waiting: async () => {
+            const response = await fetch(
+              facade.url.replace(/mcp$/, "waiting-prompt"),
+            )
+            const body = (await response.json()) as { message: string | null }
+            return body.message
+          },
+          notifications,
+          logs,
+        })
+      } finally {
+        await transport.close()
+      }
+    } finally {
+      await facade.stop()
+    }
+  }
+
+  test("reports each unanswered approval once, naming only the repository", async () => {
+    const keyholder = promptingKeyholder("once", async () =>
+      listResult([
+        { name: "REPO_A", provider: "github", account: "acme/widgets" },
+        { name: "LINEAR", provider: "linear", account: "workspace" },
+      ]),
+    )
+    await withWatchedKeyholder(
+      keyholder.upstream,
+      async ({ call, waiting, notifications, logs }) => {
+        // Still running long after the notice delay once it is approved.
+        const first = call("keymaxxer_run", {
+          command: "sleep 0.5; echo private-output",
+          secrets: ["REPO_A"],
+        })
+        await until(() => notifications.length === 1)
+        expect(notifications[0]).toContain(
+          "approve a command for acme/widgets.",
+        )
+        expect(await waiting()).toBe(notifications[0] as string)
+
+        // Queued behind the open prompt, so it has no prompt of its own yet.
+        const second = call("keymaxxer_run", {
+          command: "echo private-output",
+          secrets: ["LINEAR"],
+        })
+        await Bun.sleep(NOTICE_MS * 2)
+        expect(notifications).toHaveLength(1)
+
+        keyholder.prompts[0]?.answer()
+        await until(() => notifications.length === 2)
+        expect(notifications[1]).toContain("approve a command.")
+        expect(await waiting()).toBe(notifications[1] as string)
+        keyholder.prompts[1]?.answer()
+        await second
+        expect(await waiting()).toBeNull()
+        await first
+        expect(notifications).toHaveLength(2)
+        expect([...notifications, ...logs].join("\n")).not.toMatch(
+          /private-output|REPO_A|LINEAR|workspace/,
+        )
+      },
+    )
+  })
+
+  test("a slow command that started without a prompt is never reported", async () => {
+    const keyholder = promptingKeyholder("session")
+    keyholder.approved.add("REPO_A")
+    await withWatchedKeyholder(
+      keyholder.upstream,
+      async ({ call, waiting, notifications }) => {
+        const slow = call("keymaxxer_run", {
+          command: "sleep 0.5",
+          secrets: ["REPO_A"],
+        })
+        await Bun.sleep(NOTICE_MS * 3)
+        expect(await waiting()).toBeNull()
+        await slow
+        expect(notifications).toEqual([])
+      },
+    )
+  })
+
+  test("reports every unlock prompt, and clears when unlocking fails", async () => {
+    const answers: Array<
+      (result: Awaited<ReturnType<KeymaxxerUpstreamClient["callTool"]>>) => void
+    > = []
+    const keyholder = promptingKeyholder(
+      "session",
+      () => new Promise((resolve) => answers.push(resolve)),
+    )
+    await withWatchedKeyholder(
+      keyholder.upstream,
+      async ({ call, waiting, notifications }) => {
+        const failed = call("keymaxxer_list")
+        await until(() => notifications.length === 1)
+        expect(notifications[0]).toContain("unlock the vault.")
+        expect(await waiting()).toBe(notifications[0] as string)
+
+        // A wrong passphrase opens a second prompt.
+        answers[0]?.(wrongPassphraseResult())
+        await until(() => notifications.length === 2)
+        answers[1]?.({
+          content: [{ type: "text", text: "error: no passphrase provided" }],
+          isError: true,
+        })
+        await failed
+        expect(await waiting()).toBeNull()
+      },
+    )
+  })
+
+  test("reports a prompt to add a secret", async () => {
+    const keyholder = promptingKeyholder("session")
+    await withWatchedKeyholder(
+      keyholder.upstream,
+      async ({ call, waiting, notifications }) => {
+        const added = call("keymaxxer_add", {
+          name: "NEW",
+          provider: "github",
+          account: "acme/widgets",
+        })
+        await until(() => notifications.length === 1)
+        expect(await waiting()).toContain("add a secret for acme/widgets.")
+        keyholder.prompts[0]?.answer()
+        await added
+        expect(await waiting()).toBeNull()
+      },
+    )
+  })
+
+  test("the waiting prompt needs the capability and refuses browsers", async () => {
+    const facade = await startKeymaxxerFacade({
+      createUpstream: async () => mockUpstream(),
+      onBootstrapUrl: () => {},
+      log: () => {},
+    })
+    try {
+      const url = facade.url.replace(/mcp$/, "waiting-prompt")
+      expect((await fetch(url)).status).toBe(200)
+      expect(
+        (await fetch(`http://127.0.0.1:${facade.port}/wrong/waiting-prompt`))
+          .status,
+      ).toBe(404)
+      expect(
+        (await fetch(url, { headers: { origin: "http://evil.example" } }))
+          .status,
+      ).toBe(403)
+    } finally {
+      await facade.stop()
+    }
+  })
 
   test("a fast approved command finishes while a slow one is still running", async () => {
     const keyholder = promptingKeyholder("session")

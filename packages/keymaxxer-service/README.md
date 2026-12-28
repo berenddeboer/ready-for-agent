@@ -44,6 +44,9 @@ result; transport, protocol, and execution failures use `KeymaxxerError`.
   URLs. Dialog-capable ops share one serialized dialog lane. A `keymaxxer_run`
   leaves it as soon as its command starts, which a line added in front of the
   command reports, so started commands run concurrently (ADR 0004).
+  A prompt left open for `PROMPT_NOTICE_DELAY_MS` (5s) is passed once to
+  `notify` and reported at `GET /<capability>/waiting-prompt`, which
+  `KeymaxxerService.waitingPrompt` reads.
 - `runKeymaxxerSidecarProcess()` — sidecar process body (listen, bootstrap URL,
   signals). Uses zod only for MCP SDK tool `inputSchema` registration; Effect
   client payloads use Schema.
