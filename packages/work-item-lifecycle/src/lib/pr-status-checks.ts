@@ -36,10 +36,20 @@ import type { LifecycleStepContext } from "./lifecycle-steps.js"
 import {
   buildRemotePrRecoveryPrompt,
   fetchRemotePr,
+  hasUnpushedCommits,
   pushRemotePrRepair,
   remotePrRepairGuidance,
   withRemotePrCheckout,
 } from "./remote-pr-repair.js"
+import {
+  REMOTE_REVIEW_OUTCOME_CONTRACT,
+  type RemotePrReview,
+  buildRemotePrReviewPrompt,
+  locateUnfinishedReview,
+  readRemotePrReview,
+  remotePrReviewUnavailableReason,
+  unfinishedElsewhere,
+} from "./remote-pr-review.js"
 import {
   promptUserContentSection,
   sanitizePromptUserContent,
@@ -916,6 +926,45 @@ export const investigatePrStatusChecks = (context: LifecycleStepContext) =>
       } satisfies PrStatusCheckInvestigationResult
     }
     const redChecks = unhandled.filter((check) => check.outcome === "red")
+    // The pull request changed under a remote assessment: Watch hands off the
+    // same checks again, together with those of the new head.
+    const reassess = {
+      _tag: "checks_triggered",
+      handledCheckIds: [],
+      checkStartAnchorRecorded: false,
+    } satisfies PrStatusCheckInvestigationResult
+    const reviewUnavailable = (reason: string) =>
+      ({
+        _tag: "needs_human",
+        reason: remotePrReviewUnavailableReason(reason),
+        handledCheckIds: unhandled.map((check) => check.id),
+      }) satisfies PrStatusCheckInvestigationResult
+    /** Read the review of one observed head on behalf of a remote agent. */
+    const readReviewOf = (
+      headSha: string,
+      observed: readonly TerminalPrStatusCheck[],
+    ) => {
+      const current = new Set(observed.map(({ externalId }) => externalId))
+      return readRemotePrReview(repository, {
+        headRefName: branch,
+        pullRequestNumber: context.pullRequestNumber ?? null,
+        headSha,
+        checks: [
+          ...observed.map(({ externalId, name }) => ({
+            externalId,
+            name,
+            current: true,
+          })),
+          ...unhandled
+            .filter((check) => !current.has(check.external_id))
+            .map((check) => ({
+              externalId: check.external_id,
+              name: check.name,
+              current: false,
+            })),
+        ],
+      })
+    }
     // Green-only handoffs: skip the Agent Turn when harness-owned observation
     // proves there is no positive automated-review evidence. GitLab starts with
     // an empty recognized-reviewer set, so green-only is always this fast path.
@@ -1058,19 +1107,68 @@ export const investigatePrStatusChecks = (context: LifecycleStepContext) =>
                 "Manual fixing may be required. Could not resolve the pull request head SHA to authorize an incomplete automated review recovery rerun. Please fix or rerun the checks on GitHub, then click Retry checks.",
             })
           }
-          const permit = yield* reserveAutomatedReviewRerun(
-            context.workItemId,
-            headSha,
-            evidence.workflowRunId,
-            workflowName,
-            {
-              limit: AUTOMATED_REVIEW_INCOMPLETE_RERUN_LIMIT,
-              signature: evidence.signature,
-            },
-          )
-          if (permit._tag === "exhausted") {
+          let unfinished: ReturnType<typeof locateUnfinishedReview> = "current"
+          if (context.remote) {
+            if (status._tag === "pending" || status._tag === "closed")
+              return reassess
+            const feedback = yield* readReviewOf(
+              headSha,
+              "terminalChecks" in status ? status.terminalChecks : [],
+            )
+            if (feedback._tag === "superseded") return reassess
+            unfinished = locateUnfinishedReview(
+              feedback,
+              evidence.workflowRunId,
+            )
+            if (typeof unfinished !== "string")
+              return reviewUnavailable(unfinished.unavailable)
+          }
+          // A finished review of the current commit is assessed below instead.
+          if (unfinished === "current") {
+            const permit = yield* reserveAutomatedReviewRerun(
+              context.workItemId,
+              headSha,
+              evidence.workflowRunId,
+              workflowName,
+              {
+                limit: AUTOMATED_REVIEW_INCOMPLETE_RERUN_LIMIT,
+                signature: evidence.signature,
+              },
+            )
+            if (permit._tag === "exhausted") {
+              yield* Effect.logInfo(
+                "Status Check Handoff: incomplete automated review recovery exhausted",
+                {
+                  workItemId: context.workItemId,
+                  headSha,
+                  workflowRunId: evidence.workflowRunId,
+                  signature: evidence.signature,
+                },
+              )
+              return {
+                _tag: "needs_human",
+                reason:
+                  automatedReviewIncompleteRerunLimitReason(workflowIdentity),
+                handledCheckIds,
+              } satisfies PrStatusCheckInvestigationResult
+            }
+            const rerunResult = yield* Effect.result(
+              github.rerunWorkflowRun(repository, evidence.workflowRunId),
+            )
+            if (rerunResult._tag === "Failure") {
+              return yield* settleAuthorizedReviewRerunFailure(
+                permit.id,
+                rerunResult.failure,
+                handledCheckIds,
+              )
+            }
+            yield* completeAuthorizedReviewRerun(
+              permit.id,
+              context.workItemId,
+              headSha,
+            )
             yield* Effect.logInfo(
-              "Status Check Handoff: incomplete automated review recovery exhausted",
+              "Status Check Handoff: authorized incomplete automated review recovery rerun",
               {
                 workItemId: context.workItemId,
                 headSha,
@@ -1079,56 +1177,19 @@ export const investigatePrStatusChecks = (context: LifecycleStepContext) =>
               },
             )
             return {
-              _tag: "needs_human",
-              reason:
-                automatedReviewIncompleteRerunLimitReason(workflowIdentity),
+              _tag: "checks_triggered",
               handledCheckIds,
+              checkStartAnchorRecorded: true,
             } satisfies PrStatusCheckInvestigationResult
           }
-          const rerunResult = yield* Effect.result(
-            github.rerunWorkflowRun(repository, evidence.workflowRunId),
-          )
-          if (rerunResult._tag === "Failure") {
-            return yield* settleAuthorizedReviewRerunFailure(
-              permit.id,
-              rerunResult.failure,
-              handledCheckIds,
-            )
-          }
-          yield* completeAuthorizedReviewRerun(
-            permit.id,
-            context.workItemId,
-            headSha,
-          )
-          yield* Effect.logInfo(
-            "Status Check Handoff: authorized incomplete automated review recovery rerun",
-            {
-              workItemId: context.workItemId,
-              headSha,
-              workflowRunId: evidence.workflowRunId,
-              signature: evidence.signature,
-            },
-          )
-          return {
-            _tag: "checks_triggered",
-            handledCheckIds,
-            checkStartAnchorRecorded: true,
-          } satisfies PrStatusCheckInvestigationResult
         }
         // Positive or ambiguous evidence falls through to the Agent Turn path.
       }
     }
+    /** The review a remote agent assesses, and how to read it again. */
+    let review: RemotePrReview | null = null
+    let readReview: ReturnType<typeof readRemotePrReview> | null = null
     if (context.remote) {
-      if (redChecks.length === 0) {
-        return {
-          _tag: "needs_human",
-          reason:
-            "An automated review may have run on this pull request. Its result cannot be assessed on a MicroVM yet, even when it found nothing. Read it, address any feedback and merge the pull request yourself; the Harness then completes this Work Item. Retry checks only looks for a review again.",
-          handledCheckIds: unhandled.map((check) => check.id),
-        } satisfies PrStatusCheckInvestigationResult
-      }
-      // A person can have repaired the pull request before Retry, perhaps
-      // because the MicroVM is gone. Then there is nothing to do there.
       const status = yield* (yield* forgeObservation(
         repository,
       )).getPullRequestCheckStatus(
@@ -1136,16 +1197,34 @@ export const investigatePrStatusChecks = (context: LifecycleStepContext) =>
         branch,
         context.pullRequestNumber,
       )
-      const failing = new Set(
-        ("terminalChecks" in status ? status.terminalChecks : [])
-          .filter(({ outcome }) => outcome === "red")
-          .map(({ externalId }) => externalId),
-      )
-      if (!redChecks.some((check) => failing.has(check.external_id))) {
-        return {
-          _tag: "processed",
-          handledCheckIds: redChecks.map((check) => check.id),
-        } satisfies PrStatusCheckInvestigationResult
+      const observed = "terminalChecks" in status ? status.terminalChecks : []
+      if (redChecks.length === 0) {
+        if (status._tag === "pending" || status._tag === "closed")
+          return reassess
+        if (status.headSha === null || status.headSha.trim() === "")
+          return reviewUnavailable(
+            "GitHub did not report the pull request's current commit",
+          )
+        readReview = readReviewOf(status.headSha, observed)
+        const feedback = yield* readReview
+        if (feedback._tag === "superseded") return reassess
+        if (feedback._tag === "unavailable")
+          return reviewUnavailable(feedback.reason)
+        review = feedback
+      } else {
+        // A person can have repaired the pull request before Retry, perhaps
+        // because the MicroVM is gone. Then there is nothing to do there.
+        const failing = new Set(
+          observed
+            .filter(({ outcome }) => outcome === "red")
+            .map(({ externalId }) => externalId),
+        )
+        if (!redChecks.some((check) => failing.has(check.external_id))) {
+          return {
+            _tag: "processed",
+            handledCheckIds: redChecks.map((check) => check.id),
+          } satisfies PrStatusCheckInvestigationResult
+        }
       }
     }
     // A remote agent has no Forge access: the Harness observes and pushes.
@@ -1207,9 +1286,12 @@ export const investigatePrStatusChecks = (context: LifecycleStepContext) =>
         ? `${agentBackendLabel(context.agentBackend)} did not report CHECKS_TRIGGERED, PROCESSED, RERUN_REVIEW, FAILED, or NEEDS_HUMAN`
         : `${agentBackendLabel(context.agentBackend)} did not report CHECKS_TRIGGERED, PROCESSED, FAILED, or NEEDS_HUMAN`
 
-    const outcomeContract = context.remote
-      ? REMOTE_REPAIR_OUTCOME_CONTRACT
-      : investigationOutcomeContractLines(repository.forge)
+    const outcomeContract =
+      review !== null
+        ? REMOTE_REVIEW_OUTCOME_CONTRACT
+        : context.remote
+          ? REMOTE_REPAIR_OUTCOME_CONTRACT
+          : investigationOutcomeContractLines(repository.forge)
 
     const continueInvestigationTurn = (
       prompt: string,
@@ -1295,32 +1377,65 @@ export const investigatePrStatusChecks = (context: LifecycleStepContext) =>
       }
     })()
     const workPrompt = (history?: readonly string[]) =>
-      auth === null
-        ? buildRemoteInvestigationPrompt(redChecks, diagnostics, target, branch)
-        : buildInvestigationWorkPrompt(
-            repository.forge,
-            unhandled,
-            diagnostics,
-            target,
-            agentTurnForgeCredentialGuidance(repository, auth, accessScope),
-            history,
-          )
+      review !== null
+        ? buildRemotePrReviewPrompt(review, target, branch)
+        : auth === null
+          ? buildRemoteInvestigationPrompt(
+              redChecks,
+              diagnostics,
+              target,
+              branch,
+            )
+          : buildInvestigationWorkPrompt(
+              repository.forge,
+              unhandled,
+              diagnostics,
+              target,
+              agentTurnForgeCredentialGuidance(repository, auth, accessScope),
+              history,
+            )
     const investigate = Effect.gen(function* () {
       const pullRequestHead = context.remote
         ? yield* fetchRemotePr(worktreePath, branch)
         : null
+      if (review !== null && pullRequestHead !== review.headSha)
+        return "superseded" as const
       /** A remote repair counts once the Harness has pushed it. */
       const publish = (outcome: ParsedInvestigationResult) =>
         Effect.gen(function* () {
           if (pullRequestHead === null) return outcome
           if (typeof outcome !== "string") {
-            return outcome._tag === "rerun_review"
-              ? {
-                  _tag: "failed" as const,
-                  reason: "A review workflow cannot be rerun from this session",
+            if (outcome._tag !== "rerun_review") return outcome
+            // The reviewer's text must not choose another workflow to run.
+            const reviews = (review?.entries ?? []).filter(
+              ({ workflowRunId }) => workflowRunId === outcome.workflowRunId,
+            )
+            if (reviews.length === 0)
+              return {
+                _tag: "failed" as const,
+                reason:
+                  review === null
+                    ? "A review workflow cannot be rerun from this session"
+                    : `Workflow run ${outcome.workflowRunId} does not belong to the supplied reviews`,
+              }
+            // Rerunning an earlier commit's review adds no check to this one,
+            // so nothing would wait for its result before the merge.
+            return reviews.some(({ commit }) => commit === review?.headSha)
+              ? outcome
+              : {
+                  _tag: "needs_human" as const,
+                  reason: remotePrReviewUnavailableReason(
+                    unfinishedElsewhere(outcome.workflowRunId),
+                  ),
                 }
-              : outcome
           }
+          // Nothing to repair, unless an earlier commit was never pushed.
+          if (
+            review !== null &&
+            outcome === "processed" &&
+            !(yield* hasUnpushedCommits(worktreePath, branch))
+          )
+            return outcome
           const problem = yield* pushRemotePrRepair(worktreePath, branch, {
             newCommitSince: pullRequestHead,
           })
@@ -1368,10 +1483,18 @@ export const investigatePrStatusChecks = (context: LifecycleStepContext) =>
       ? withRemotePrCheckout(worktreePath, investigate)
       : investigate
 
-    // A remote repair leaves green checks unhandled, so that an automated
-    // review among them is still read.
+    if (investigation === "superseded") return reassess
+    if (readReview !== null && investigation === "processed") {
+      // Only what is still the latest review lets the Work Item advance.
+      const latest = yield* readReview
+      if (latest._tag === "unavailable") return reviewUnavailable(latest.reason)
+      if (JSON.stringify(latest) !== JSON.stringify(review)) return reassess
+    }
+
+    // Repairing a failed check leaves green checks unhandled, so that an
+    // automated review among them is still read.
     const handledCheckIds = (
-      context.remote && investigation === "checks_triggered"
+      context.remote && review === null && investigation === "checks_triggered"
         ? redChecks
         : unhandled
     ).map((check) => check.id)

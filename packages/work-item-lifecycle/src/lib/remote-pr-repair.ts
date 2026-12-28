@@ -104,6 +104,23 @@ export const pushRemotePrRepair = (
     )
   })
 
+/**
+ * Whether the checkout has commits that were never on GitHub. A person can
+ * replace the branch, so what was pushed before is found in its history.
+ */
+export const hasUnpushedCommits = (directory: string, branch: string) =>
+  Effect.gen(function* () {
+    const ref = quoteShell(`refs/remotes/origin/${branch}`)
+    const { exitCode, stdout, stderr } = yield* (yield* RemoteCheckout).run({
+      directory,
+      command: `git rev-list --count HEAD --not --remotes $(git reflog show --format=%H ${ref})`,
+    })
+    if (exitCode === 0) return stdout.trim() !== "0"
+    return yield* new LifecycleStepFailedError({
+      message: `Could not compare the remote checkout with the pull request: ${stderr.trim().slice(-500)}`,
+    })
+  })
+
 /** What a remote agent can and cannot do about its pull request. */
 export const remotePrRepairGuidance = (branch: string): readonly string[] => [
   `Work on the branch ${branch} in this checkout. The pull request is currently at origin/${branch}, which was just fetched. If the checkout is behind it or differs from it, first bring in those commits; do not drop another contributor's commits.`,

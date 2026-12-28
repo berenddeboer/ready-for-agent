@@ -425,6 +425,19 @@ export const ambientGitHubLayer = (options: {
             ),
           ),
         ),
+        readAutomatedReviewFeedback: (repository, request) =>
+          authenticated(
+            "lifecycle",
+            repository,
+            (service) =>
+              service.readAutomatedReviewFeedback?.(repository, request) ??
+              Effect.fail(
+                new GitHubRequestError({
+                  message:
+                    "Automated review feedback is unavailable on this connection.",
+                }),
+              ),
+          ),
         getPullRequestLifecycleStatus: Effect.fn(
           "AmbientGitHub.getPullRequestLifecycleStatus",
         )((repository, headRefName, pullRequestNumber) =>

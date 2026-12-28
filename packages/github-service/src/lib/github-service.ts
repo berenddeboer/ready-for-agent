@@ -31,6 +31,10 @@ import type {
   AutomatedReviewEvidenceCheck,
   AutomatedReviewEvidenceObservation,
 } from "./automated-review-evidence.js"
+import type {
+  AutomatedReviewFeedback,
+  AutomatedReviewFeedbackRequest,
+} from "./automated-review-feedback.js"
 import type { GitHubServiceError } from "./errors.js"
 import type {
   GitHubRepository,
@@ -153,6 +157,11 @@ export interface GitHubServiceShape
     headRefName: string,
     checks: readonly AutomatedReviewEvidenceCheck[],
   ) => Effect.Effect<AutomatedReviewEvidenceObservation, GitHubServiceError>
+  /** Automated review text for an agent without GitHub access. */
+  readonly readAutomatedReviewFeedback?: (
+    repository: GitHubRepository,
+    request: AutomatedReviewFeedbackRequest,
+  ) => Effect.Effect<AutomatedReviewFeedback, GitHubServiceError>
   readonly getPullRequestLifecycleStatus: (
     repository: GitHubRepository,
     headRefName: string,

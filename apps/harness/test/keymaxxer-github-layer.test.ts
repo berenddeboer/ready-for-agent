@@ -2401,6 +2401,61 @@ describe("Keymaxxer-backed GitHub layer", () => {
       }),
   )
 
+  it.effect("reads automated review feedback through the helper", () =>
+    Effect.gen(function* () {
+      const feedback = {
+        _tag: "available" as const,
+        pullRequestNumber: 7,
+        headSha: "abc",
+        title: "feat: answer",
+        body: "",
+        entries: [
+          {
+            kind: "inline_comment" as const,
+            author: "claude[bot]",
+            commit: null,
+            workflowRunId: null,
+            updatedAt: null,
+            state: null,
+            path: "src/a.ts",
+            line: 3,
+            body: "Off by one.",
+          },
+        ],
+      }
+      const runs: RunWithSecretsInput[] = []
+      const keymaxxerLayer = Layer.succeed(KeymaxxerService, {
+        initialize: Effect.void,
+        findSecret: () => Effect.succeed("GITHUB_TOKEN_ACME_WIDGETS"),
+        findSecrets: () => Effect.die("not used"),
+        hasSecret: () => Effect.die("not used"),
+        addSecret: () => Effect.die("not used"),
+        runWithSecrets: (input) => {
+          runs.push(input)
+          return Effect.succeed({
+            exitCode: 0,
+            stdout: JSON.stringify(feedback),
+            stderr: successfulHelperControl,
+          })
+        },
+      })
+      const layer = keymaxxerGitHubLayer({
+        workspaceRoot: "/workspace",
+      }).pipe(Layer.provide(keymaxxerLayer))
+      const read = yield* Effect.gen(function* () {
+        const github = yield* GitHubService
+        return yield* github.readAutomatedReviewFeedback!(acmeWidgets, {
+          headRefName: "feature/branch",
+          pullRequestNumber: 7,
+          headSha: "abc",
+          checks: [],
+        })
+      }).pipe(Effect.provide(layer))
+      expect(read).toEqual(feedback)
+      expect(JSON.stringify(runs)).toContain("read-automated-review-feedback")
+    }),
+  )
+
   it.effect(
     "decodes incomplete automated-review evidence with null workflow run id",
     () =>
