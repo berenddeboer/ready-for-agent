@@ -1,12 +1,13 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
-import { Clock, Effect, Layer } from "effect"
+import { Clock, Effect, Layer, Schema } from "effect"
 import {
   type KeymaxxerToolClient,
   makeKeymaxxerClientService,
 } from "./client-service.js"
 import { mcpToolCallTimeoutMs } from "./config.js"
 import { type KeymaxxerError, keymaxxerError } from "./models.js"
+import { WAITING_PROMPT_PATH } from "./operator-prompt.js"
 import { KeymaxxerService } from "./service.js"
 
 /** Minimal fetch surface used by sidecar TCP/HTTP readiness probes. */
@@ -93,9 +94,34 @@ export const sidecarKeymaxxerLayer = (
         ),
         (managed) => managed.close,
       )
-      return managed.service
+      return {
+        ...managed.service,
+        waitingPrompt: readWaitingPrompt(parsed, options),
+      }
     }),
   )
+
+const WaitingPrompt = Schema.Struct({ message: Schema.NullOr(Schema.String) })
+
+const readWaitingPrompt = (
+  parsed: ParsedSidecarUrl,
+  options: SidecarLayerOptions,
+): Effect.Effect<string | null, KeymaxxerError> => {
+  const fetchImplementation = options.fetch ?? globalThis.fetch
+  const url = new URL(WAITING_PROMPT_PATH, parsed.url)
+  return Effect.tryPromise(async (signal) => {
+    const response = await fetchImplementation(url, { signal })
+    return (await response.json()) as unknown
+  }).pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(WaitingPrompt)),
+    Effect.timeout("2 seconds"),
+    Effect.map(({ message }) => message),
+    Effect.mapError(() =>
+      keymaxxerError("waitingPrompt", "Keymaxxer sidecar request failed"),
+    ),
+    Effect.withSpan("KeymaxxerService.waitingPrompt"),
+  )
+}
 
 const waitForTcp = (
   parsed: ParsedSidecarUrl,

@@ -4960,6 +4960,19 @@ describe("GraphQL API", () => {
     expect(ensured).toEqual([repository.id])
   })
 
+  test("keymaxxerWaitingPrompt reports the open prompt, or null without a Sidecar", async () => {
+    const read = async () =>
+      (
+        await createGraphqlApi(runtime).fetch(
+          graphqlRequest({ query: "{ keymaxxerWaitingPrompt }" }),
+        )
+      ).json()
+    expect(await read()).toEqual({ data: { keymaxxerWaitingPrompt: null } })
+    await runtime.dispose()
+    runtime = makeRuntime({}, { waitingPrompt: Effect.succeed("unlock") })
+    expect(await read()).toEqual({ data: { keymaxxerWaitingPrompt: "unlock" } })
+  })
+
   test.each([
     { enabled: false, source: "ambient", fix: "run gh auth login." },
     {

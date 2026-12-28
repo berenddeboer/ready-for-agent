@@ -61,6 +61,7 @@ import { getHarnessSettingsAutoOpenAction } from "../harness-settings-auto-open.
 import { openHarnessSettings } from "../harness-settings-nav.js"
 import { JobsRepositoryFilterProvider } from "../jobs-repository-filter.js"
 import { JobsViewSwitcher } from "../jobs-view-switcher.js"
+import { KeymaxxerPromptBanner } from "../keymaxxer-prompt-banner.js"
 import { MastheadScrollwork } from "../masthead-scrollwork.js"
 import { ProviderRecoverySettingsFields } from "../provider-recovery-settings.js"
 import { RemoteExecutionSettings } from "../remote-execution-settings.js"
@@ -1336,6 +1337,7 @@ function SettingsChrome() {
       </div>
 
       <div className={ui.pageShell}>
+        <KeymaxxerPromptBanner />
         <GitHubAuthBanner
           message={githubConnection?.authenticationError ?? null}
         />

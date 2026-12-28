@@ -36,6 +36,19 @@ the helper settles. The Sidecar remains responsible only for vault interaction
 and named-secret injection, so it neither owns coordinator state nor derives
 GitHub throttling from helper stderr.
 
+## Telling the operator about an open prompt
+
+Silence is the only sign of an open prompt. The Sidecar treats Keymaxxer as
+waiting for the operator when, for 5 seconds, a sent command has not given its
+start notice, or a secret list (slow only while the vault is locked) or
+`keymaxxer_add` has not returned. It then sends one desktop notification
+(`notify-send` or `osascript`, best effort) and reports the message at
+`GET /<capability>/waiting-prompt` until the prompt is answered or the call
+ends. The Harness reads that path while a page is open and shows the message as
+a banner. The message names a Repository only from a secret's provider and
+account metadata, never a secret name, command or output. If Keymaxxer locks
+again on idle, an unlock prompt opened by a command is reported as an approval.
+
 ## Security
 
 - Bind `127.0.0.1` only. MCP lives only at `/<capability>/mcp`.
