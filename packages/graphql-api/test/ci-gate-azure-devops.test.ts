@@ -315,7 +315,6 @@ describe("Azure DevOps Repository CI Gate", () => {
       updateWorkItemExecutionProfile: unused,
       implementLocally: unused,
       implementRemotely: unused,
-      remoteExecutionProblem: unused,
       remoteUsage: unused,
       remoteStatistics: unused,
       implementAllWithAutoMerge: unused,

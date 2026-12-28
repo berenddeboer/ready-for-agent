@@ -67,6 +67,10 @@ type Script = {
   readonly launches: string[]
   readonly terminated: string[]
   launchFailure: string | null
+  /** Default branches read and checked for a bootstrap task. */
+  checks: number
+  /** A live prerequisite that is missing. */
+  notReady: string | null
   /** The MicroVM ended, instead of only being disconnected. */
   lost: boolean
   /** Skips the agent turn, to test only its capacity. */
@@ -107,14 +111,27 @@ const makeLayer = (script: Script) => {
     Layer.provide(LifecycleStepsLive),
     Layer.provide(
       Layer.succeed(RemoteCheckout, {
-        requireReady: (_repository, miseConfig) =>
-          miseConfig?.includes("[tasks.bootstrap]")
-            ? Effect.void
-            : Effect.fail(
-                new RemoteExecutionUnavailableError({
-                  message: "Declare a bootstrap task.",
-                }),
-              ),
+        requireBootstrap: (miseConfig) =>
+          Effect.suspend(() => {
+            script.checks += 1
+            return miseConfig?.includes("[tasks.bootstrap]")
+              ? Effect.void
+              : Effect.fail(
+                  new RemoteExecutionUnavailableError({
+                    message: "Declare a bootstrap task.",
+                  }),
+                )
+          }),
+        requireReady: () =>
+          Effect.suspend(() =>
+            script.notReady === null
+              ? Effect.void
+              : Effect.fail(
+                  new RemoteExecutionUnavailableError({
+                    message: script.notReady,
+                  }),
+                ),
+          ),
         launch: ({ workItemId, branch }) =>
           Effect.suspend(() => {
             script.launches.push(branch)
@@ -188,6 +205,8 @@ const scenario = async <A, E>(
     launches: [],
     terminated: [],
     launchFailure: null,
+    checks: 0,
+    notReady: null,
     lost: false,
     remoteImplement: false,
   }
@@ -247,9 +266,13 @@ const seed = (localPath: string) =>
       localPath,
       isBare: true,
     })
-    const storeIssue = (issueNumber: number, blocked = false) =>
+    const storeIssue = (
+      issueNumber: number,
+      blocked = false,
+      repositoryId = repository.id,
+    ) =>
       db.storeIssue({
-        repositoryId: repository.id,
+        repositoryId,
         issueNumber,
         title: "Issue",
         body: "body",
@@ -617,25 +640,6 @@ describe("Implement Remotely eligibility", () => {
       { miseConfig: '[tools]\nbun = "1"\n' },
     ))
 
-  for (const { miseConfig, problem } of [
-    { miseConfig: undefined, problem: null },
-    { miseConfig: null, problem: "Declare a bootstrap task." },
-  ])
-    it(`reports ${problem ?? "no problem"} without running setup or launching`, () =>
-      scenario(
-        (script, { repository }) =>
-          Effect.gen(function* () {
-            const lifecycle = yield* WorkItemLifecycle
-            expect(yield* lifecycle.remoteExecutionProblem(repository.id)).toBe(
-              problem,
-            )
-            expect(script.launches).toEqual([])
-            for (const directory of [repository.localPath, process.cwd()])
-              expect(existsSync(join(directory, "ran-on-host"))).toBe(false)
-          }),
-        miseConfig,
-      ))
-
   it("rejects a blocked Issue", () =>
     rejects(
       () => Effect.void,
@@ -678,6 +682,134 @@ describe("Implement Remotely eligibility", () => {
         )
         expect((yield* runNext(created.id)).state).toBe("install_dependencies")
         expect(script.launches).toHaveLength(1)
+      }),
+    ))
+})
+
+describe("Implement Remotely eligibility checks", () => {
+  const start = (repositoryId: string, nativeId: string) =>
+    Effect.gen(function* () {
+      const lifecycle = yield* WorkItemLifecycle
+      return yield* lifecycle.implementRemotely(repositoryId, nativeId)
+    })
+
+  it("run once for concurrent and later starts, without origin", () =>
+    scenario((script, { repository, storeIssue }) =>
+      Effect.gen(function* () {
+        const issues = yield* Effect.forEach([1, 2, 3], (n) => storeIssue(n))
+        const [first, second, third] = issues.map(({ nativeId }) => nativeId)
+        yield* Effect.all(
+          [start(repository.id, first!), start(repository.id, second!)],
+          { concurrency: "unbounded" },
+        )
+        expect(script.checks).toBe(1)
+
+        git(repository.localPath, "remote", "remove", "origin")
+        yield* TestClock.adjust("7 days")
+        expect((yield* start(repository.id, third!)).remote).toBe(true)
+        expect(script.checks).toBe(1)
+        expect(existsSync(join(repository.localPath, "ran-on-host"))).toBe(
+          false,
+        )
+      }),
+    ))
+
+  it("still check live prerequisites on every start", () =>
+    scenario((script, { repository, storeIssue }) =>
+      Effect.gen(function* () {
+        const { nativeId } = yield* storeIssue(1)
+        const other = yield* storeIssue(2)
+        yield* start(repository.id, nativeId)
+        script.notReady = "Missing Keymaxxer secret."
+        const error = yield* start(repository.id, other.nativeId).pipe(
+          Effect.flip,
+        )
+        expect(error.message).toBe("Missing Keymaxxer secret.")
+        script.notReady = null
+        yield* start(repository.id, other.nativeId)
+        expect(script.checks).toBe(1)
+      }),
+    ))
+
+  it("run again for another Repository and after configuration changes", () =>
+    scenario((script, { configure, repository, storeIssue }) =>
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const sql = yield* SqlClient.SqlClient
+        let number = 0
+        const checksAfterStart = (repositoryId = repository.id) =>
+          Effect.gen(function* () {
+            number += 1
+            const { nativeId } = yield* storeIssue(number, false, repositoryId)
+            yield* start(repositoryId, nativeId)
+            return script.checks
+          })
+        expect(yield* checksAfterStart()).toBe(1)
+
+        const moved = `${repository.localPath}-moved`
+        git(repository.localPath, "clone", "--bare", ".", moved)
+        const other = yield* db.addRepository({
+          forge: "github",
+          forgeHost: "github.com",
+          projectPath: "acme/other",
+          localPath: moved,
+          isBare: true,
+        })
+        expect(yield* checksAfterStart(other.id)).toBe(2)
+        expect(yield* checksAfterStart()).toBe(2)
+
+        yield* configure({ maxConcurrentAgentTurns: 2 })
+        expect(yield* checksAfterStart()).toBe(2)
+        yield* configure({
+          remoteExecution: { ...remoteExecution, memoryMiB: 2048 },
+        })
+        expect(yield* checksAfterStart()).toBe(3)
+        // Going back is a change too.
+        yield* configure()
+        expect(yield* checksAfterStart()).toBe(4)
+
+        yield* sql.unsafe(
+          "UPDATE repository SET project_path = 'acme/renamed' WHERE id = ?",
+          [repository.id],
+        )
+        expect(yield* checksAfterStart()).toBe(5)
+        expect(yield* checksAfterStart()).toBe(5)
+      }),
+    ))
+
+  it("explain a missing bootstrap task and run again once it is added", () =>
+    scenario(
+      (script, { repository, storeIssue }) =>
+        Effect.gen(function* () {
+          const { nativeId } = yield* storeIssue(1)
+          const failed = start(repository.id, nativeId).pipe(Effect.flip)
+          expect((yield* failed).message).toBe("Declare a bootstrap task.")
+          expect((yield* failed).message).toBe("Declare a bootstrap task.")
+          expect(script.checks).toBe(2)
+
+          const source = join(repository.localPath, "..", "source")
+          yield* Effect.promise(() =>
+            writeFile(join(source, "mise.toml"), "[tasks.bootstrap]\n"),
+          )
+          git(source, "add", ".")
+          git(source, "commit", "--no-verify", "-m", "bootstrap")
+          yield* start(repository.id, nativeId)
+          expect(script.checks).toBe(3)
+        }),
+      null,
+    ))
+
+  it("run again after origin could not be read", () =>
+    scenario((script, { repository, storeIssue }) =>
+      Effect.gen(function* () {
+        const { nativeId } = yield* storeIssue(1)
+        const source = join(repository.localPath, "..", "source")
+        git(repository.localPath, "remote", "set-url", "origin", "/missing")
+        const error = yield* start(repository.id, nativeId).pipe(Effect.flip)
+        expect(error.message).toContain("Could not read")
+        git(repository.localPath, "remote", "set-url", "origin", source)
+        yield* start(repository.id, nativeId)
+        expect(script.checks).toBe(1)
       }),
     ))
 })

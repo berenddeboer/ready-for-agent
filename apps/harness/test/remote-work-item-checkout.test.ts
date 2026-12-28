@@ -558,18 +558,17 @@ test("interrupting a launch cancels it and waits for its MicroVM to go", () => {
 test("checks prerequisites without launching", () =>
   scenario(({ remote, repository }) =>
     Effect.gen(function* () {
-      const reason = (target: typeof repository, miseConfig: string | null) =>
-        remote.requireReady(target, miseConfig).pipe(
-          Effect.flip,
-          Effect.map(({ message }) => message),
-        )
-      yield* remote.requireReady(repository, bootstrap)
-      yield* remote.requireReady(repository, '[tasks]\nbootstrap = "true"\n')
-      for (const config of [null, "[tasks]\n", "tasks = 1\n", "not toml ["])
-        expect(yield* reason(repository, config)).toContain("bootstrap task")
-      expect(
-        yield* reason({ ...repository, forgeHost: "ghe.example" }, bootstrap),
-      ).toContain("github.com")
+      yield* remote.requireBootstrap(bootstrap)
+      yield* remote.requireBootstrap('[tasks]\nbootstrap = "true"\n')
+      for (const config of [null, "[tasks]\n", "tasks = 1\n", "not toml ["]) {
+        const error = yield* remote.requireBootstrap(config).pipe(Effect.flip)
+        expect(error.message).toContain("bootstrap task")
+      }
+      yield* remote.requireReady(repository)
+      const error = yield* remote
+        .requireReady({ ...repository, forgeHost: "ghe.example" })
+        .pipe(Effect.flip)
+      expect(error.message).toContain("github.com")
     }),
   ))
 
@@ -578,7 +577,7 @@ test("requires the Repository's own GitHub token", () =>
     ({ remote, repository }) =>
       Effect.gen(function* () {
         const { message } = yield* remote
-          .requireReady(repository, bootstrap)
+          .requireReady(repository)
           .pipe(Effect.flip)
         expect(message).toContain(
           "Missing Keymaxxer secret GITHUB_TOKEN_ACME_WIDGETS for acme/widgets",

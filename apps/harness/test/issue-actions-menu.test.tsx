@@ -120,7 +120,6 @@ function ObservedCards({
 const defaultProps = {
   displayId: "1034",
   issueId: "issue-1034",
-  repositoryId: "repo-1034",
   implementPending: false,
   canImplementCiRepair: false,
   onImplementNow: () => undefined,
@@ -828,25 +827,17 @@ describe("IssueActionsMenu interaction", () => {
       const fixture = await issueCardFixture({ experimental })
       const client = new QueryClient()
       await fixture.runtime.runPromise(configure)
-      const requests: string[] = []
+      const starts: string[] = []
       /** Holds the next remote start until resolved. */
-      const gate: { hold: Promise<void> | null; hangCheck: boolean } = {
-        hold: null,
-        hangCheck: false,
-      }
+      const gate: { hold: Promise<void> | null } = { hold: null }
       const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(
         Object.assign(
           async (url: RequestInfo | URL, init?: RequestInit) => {
             const body = String(init?.body)
-            for (const field of ["remoteExecutionProblem", "implementRemotely"])
-              if (body.includes(field)) requests.push(field)
-            if (body.includes("implementRemotely")) await gate.hold
-            if (gate.hangCheck && body.includes("remoteExecutionProblem"))
-              await new Promise((_resolve, reject) => {
-                init?.signal?.addEventListener("abort", () =>
-                  reject(new Error("timed out")),
-                )
-              })
+            if (body.includes("implementRemotely")) {
+              starts.push(body)
+              await gate.hold
+            }
             return fixture.fetch(url, init)
           },
           { preconnect: fetch.preconnect },
@@ -881,7 +872,7 @@ describe("IssueActionsMenu interaction", () => {
         fixture,
         client,
         node,
-        requests,
+        starts,
         gate,
         toggleMenu,
         items,
@@ -959,44 +950,44 @@ describe("IssueActionsMenu interaction", () => {
           ])
           expect(labels).toHaveLength(offered ? 4 : 3)
           if (offered) expect(labels[3]).toBe("Implement remotely")
-          else expect(repos.requests).toEqual([])
+          else expect(repos.starts).toEqual([])
         } finally {
           await repos.close()
         }
       })
     }
 
-    test("explains a missing prerequisite, then starts once with a Remote badge", async () => {
+    test("starts in one click and explains a failure until a retry succeeds", async () => {
       const repos = await openRepos(configureRemote)
-      const { fixture, node, requests, gate, remoteItem, toggleMenu } = repos
+      const { fixture, node, starts, gate, remoteItem, toggleMenu } = repos
       try {
-        const reason = () =>
-          node.querySelector(
-            `[id='${remoteItem().getAttribute("aria-describedby")}']`,
-          )?.textContent
         fixture.remote.problem = missingBootstrap
-        expect(requests).toEqual([])
+        for (let opened = 0; opened < 3; opened++) {
+          toggleMenu()
+          expect(remoteItem().disabled).toBe(false)
+          await pause()
+          toggleMenu()
+        }
+        expect(starts).toEqual([])
+        expect(fixture.remote.checks).toBe(0)
+
         toggleMenu()
-        expect(remoteItem().disabled).toBe(true)
-        expect(reason()).toContain("Checking the repository")
+        act(() => fire(remoteItem(), "click"))
         await act(async () => {
-          while (reason()?.includes("Checking"))
+          while (repos.client.isMutating())
             await new Promise<void>((resolve) => setTimeout(resolve, 5))
         })
-        expect(remoteItem().disabled).toBe(true)
-        expect(reason()).toBe(missingBootstrap)
-        expect(repos.items().filter(({ disabled }) => disabled)).toHaveLength(1)
+        await pause()
+        expect(node.querySelector("[role='alert']")?.textContent).toContain(
+          missingBootstrap,
+        )
+        expect(await repos.started()).toEqual([])
+        expect(fixture.remote.checks).toBe(1)
 
-        // Reopening the menu notices the fix.
-        toggleMenu()
         fixture.remote.problem = null
+        starts.length = 0
         toggleMenu()
-        await act(async () => {
-          while (remoteItem().disabled)
-            await new Promise<void>((resolve) => setTimeout(resolve, 5))
-        })
-        expect(reason()).toBeUndefined()
-
+        expect(remoteItem().disabled).toBe(false)
         const accept = Promise.withResolvers<void>()
         gate.hold = accept.promise
         const settled = actionsSettled(repos.client)
@@ -1014,9 +1005,8 @@ describe("IssueActionsMenu interaction", () => {
           await settled
         })
         await pause()
-        expect(
-          requests.filter((request) => request === "implementRemotely"),
-        ).toHaveLength(1)
+        expect(starts).toHaveLength(1)
+        expect(fixture.remote.checks).toBe(2)
         expect(
           node.querySelector("[aria-label='Implement issue #1']"),
         ).toBeNull()
@@ -1031,50 +1021,11 @@ describe("IssueActionsMenu interaction", () => {
       }
     })
 
-    test("a check that never answers times out and can be repeated", async () => {
-      const repos = await openRepos(configureRemote)
-      const { node, gate, remoteItem, toggleMenu } = repos
-      gate.hangCheck = true
-      const limit = new AbortController()
-      const timeout = spyOn(AbortSignal, "timeout").mockReturnValue(
-        limit.signal,
-      )
-      const untilSettled = (done: () => boolean) =>
-        act(async () => {
-          while (!done())
-            await new Promise<void>((resolve) => setTimeout(resolve, 5))
-        })
-      try {
-        toggleMenu()
-        await pause()
-        expect(node.textContent).toContain("Checking the repository")
-        limit.abort()
-        await untilSettled(
-          () => !node.textContent?.includes("Checking the repository"),
-        )
-        expect(node.textContent).toContain("Could not check the repository")
-        expect(remoteItem().disabled).toBe(true)
-
-        toggleMenu()
-        timeout.mockRestore()
-        gate.hangCheck = false
-        toggleMenu()
-        await untilSettled(() => !remoteItem().disabled)
-      } finally {
-        timeout.mockRestore()
-        await repos.close()
-      }
-    })
-
     test("a start that loses to another window shows the error", async () => {
       const repos = await openRepos(configureRemote)
       const { fixture, node, gate, remoteItem, toggleMenu } = repos
       try {
         toggleMenu()
-        await act(async () => {
-          while (remoteItem().disabled)
-            await new Promise<void>((resolve) => setTimeout(resolve, 5))
-        })
         const accept = Promise.withResolvers<void>()
         gate.hold = accept.promise
         act(() => fire(remoteItem(), "click"))

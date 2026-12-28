@@ -10,7 +10,6 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Page, expect } from "@playwright/test"
 import { graphqlRequest } from "../support/clear-repositories.ts"
-import { E2E_GRAPHQL_URL } from "../support/constants.ts"
 import {
   CONTROL_FILES,
   readLiveHarnessState,
@@ -282,14 +281,11 @@ Then("no Repository offers Implement remotely", async ({ page }) => {
 })
 
 Then(
-  "only the OpenCode Repository offers Implement remotely, disabled for its missing bootstrap task",
+  "only the OpenCode Repository offers Implement remotely, ready to select",
   async ({ page }) => {
     const [openCode, ...others] = repositories
     const { remote } = await openMenu(page, openCode)
-    await expect(remote).toHaveAccessibleDescription(
-      /declaring a bootstrap task/,
-    )
-    await expect(remote).toBeDisabled()
+    await expect(remote).toBeEnabled()
     await page.keyboard.press("Escape")
     for (const repository of others) {
       const menu = await openMenu(page, repository)
@@ -348,17 +344,6 @@ Then("Statistics shows the remote execution costs", async ({ page }) => {
     "No remote Work Item completed in these dates",
   )
 })
-
-Given(
-  "the menu's check finds the OpenCode Repository ready",
-  async ({ page }) => {
-    await page.route(E2E_GRAPHQL_URL, (route) =>
-      route.request().postData()?.includes("remoteExecutionProblem")
-        ? route.fulfill({ json: { data: { remoteExecutionProblem: null } } })
-        : route.fallback(),
-    )
-  },
-)
 
 When("I choose Implement remotely", async ({ page }) => {
   const { remote } = await openMenu(page, repositories[0])

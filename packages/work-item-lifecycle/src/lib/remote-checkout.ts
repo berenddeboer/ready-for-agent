@@ -1,5 +1,9 @@
-import { Context, Effect } from "effect"
-import type { RepositoryRecord } from "@ready-for-agent/db-service"
+import { Cache, Context, Effect, Equal } from "effect"
+import {
+  DbService,
+  type RemoteExecution,
+  type RepositoryRecord,
+} from "@ready-for-agent/db-service"
 import { HARNESS_WORK, withCapacity } from "./capacity-gate.js"
 import { readDefaultBranchFile, resolveRepository } from "./create-worktree.js"
 import {
@@ -14,12 +18,18 @@ import { workItemBranchName } from "./worktree-names.js"
 /** Dedicated MicroVM checkouts, implemented by the Harness application. */
 export interface RemoteCheckoutShape {
   /**
-   * Check everything a launch needs without starting a MicroVM. `miseConfig`
-   * is the default branch's root mise.toml, or null when it has none.
+   * Check that the default branch declares a bootstrap task. `miseConfig` is
+   * its root mise.toml, or null when it has none.
+   */
+  readonly requireBootstrap: (
+    miseConfig: string | null,
+  ) => Effect.Effect<void, RemoteExecutionUnavailableError>
+  /**
+   * Check everything else a launch needs without starting a MicroVM. These can
+   * change at any time, so every start checks them.
    */
   readonly requireReady: (
     repository: RepositoryRecord,
-    miseConfig: string | null,
   ) => Effect.Effect<void, RemoteExecutionUnavailableError>
   /**
    * Launch a MicroVM recorded against the Work Item and bootstrap its
@@ -69,6 +79,10 @@ export const RemoteCheckout = Context.Reference<RemoteCheckoutShape>(
   "@ready-for-agent/work-item-lifecycle/RemoteCheckout",
   {
     defaultValue: () => ({
+      requireBootstrap: () =>
+        Effect.fail(
+          new RemoteExecutionUnavailableError({ message: unavailable }),
+        ),
       requireReady: () =>
         Effect.fail(
           new RemoteExecutionUnavailableError({ message: unavailable }),
@@ -85,26 +99,67 @@ export const RemoteCheckout = Context.Reference<RemoteCheckoutShape>(
   },
 )
 
-export const requireRemoteCheckout = (repositoryId: string) =>
-  Effect.gen(function* () {
-    const remote = yield* RemoteCheckout
-    const { repository, miseConfig } = yield* Effect.gen(function* () {
-      const found = yield* resolveRepository(repositoryId)
-      return {
-        repository: found,
-        miseConfig: yield* readDefaultBranchFile(found, "mise.toml"),
-      }
-    }).pipe(
-      Effect.mapError(
-        () =>
-          new RemoteExecutionUnavailableError({
-            message:
-              "Could not read the Repository's default branch from origin to check its bootstrap task.",
-          }),
-      ),
-    )
-    yield* remote.requireReady(repository, miseConfig)
+/** What an eligibility result depends on; a change to any of it is a new check. */
+type EligibilityKey = Pick<
+  RepositoryRecord,
+  "id" | "forge" | "forgeHost" | "projectPath" | "localPath" | "isBare"
+> & { readonly remoteExecution: RemoteExecution | undefined }
+
+const unreadable = () =>
+  new RemoteExecutionUnavailableError({
+    message:
+      "Could not read the Repository's default branch from origin to check its bootstrap task.",
   })
+
+/**
+ * Checks whether a Repository can run remotely. Fetching the default branch is
+ * slow in a large Repository, so one success counts until the Harness stops or
+ * the Repository or remote execution settings change. Concurrent starts share
+ * a check. A failure is not kept, so the next start checks again.
+ */
+export const makeRequireRemoteCheckout = Effect.gen(function* () {
+  const remote = yield* RemoteCheckout
+  const eligibility = yield* Cache.makeWith(
+    (repository: EligibilityKey) =>
+      readDefaultBranchFile(repository, "mise.toml").pipe(
+        // Starts share this check, so a stuck Git remote must not hold them all.
+        Effect.timeout("2 minutes"),
+        Effect.mapError(unreadable),
+        Effect.flatMap(remote.requireBootstrap),
+      ),
+    {
+      capacity: Number.POSITIVE_INFINITY,
+      timeToLive: (exit) => (exit._tag === "Success" ? "Infinity" : 0),
+    },
+  )
+  const latest = new Map<string, EligibilityKey>()
+
+  return (repositoryId: string) =>
+    Effect.gen(function* () {
+      const db = yield* DbService
+      const [repository, { remoteExecution }] = yield* Effect.all([
+        resolveRepository(repositoryId),
+        db.getConfig,
+      ]).pipe(Effect.mapError(unreadable))
+      const { id, forge, forgeHost, projectPath, localPath, isBare } =
+        repository
+      const key: EligibilityKey = {
+        id,
+        forge,
+        forgeHost,
+        projectPath,
+        localPath,
+        isBare,
+        remoteExecution,
+      }
+      const previous = latest.get(id)
+      if (previous !== undefined && !Equal.equals(previous, key))
+        yield* Cache.invalidate(eligibility, previous)
+      latest.set(id, key)
+      yield* Cache.get(eligibility, key)
+      yield* remote.requireReady(repository)
+    })
+})
 
 const branchFor = (
   repository: RepositoryRecord,

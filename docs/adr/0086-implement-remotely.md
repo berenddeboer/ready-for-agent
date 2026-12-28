@@ -11,9 +11,12 @@ menu for an Actionable Issue only when all four conditions hold:
 - GitHub is the Issue Tracker.
 - OpenCode is the Repository's Effective Agent Backend.
 
-Otherwise omit the action entirely. Once these conditions hold, a
-Repository that lacks the bootstrap prerequisites shows the disabled
-action with an explanation.
+Otherwise omit the action entirely. Once these conditions hold, the action
+can be selected immediately. The first start in a Repository checks its
+bootstrap prerequisites and explains a failure. The Harness reuses a
+successful check until it restarts, or the Repository or remote execution
+configuration changes. A bootstrap task removed meanwhile still fails on the
+MicroVM.
 
 The Harness keeps the OpenCode session and its history on the operator's
 machine for later analysis. Each remote Work Item gets its own AWS Lambda

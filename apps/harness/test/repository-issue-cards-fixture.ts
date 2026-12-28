@@ -20,8 +20,11 @@ import {
 
 // Real migrated SQLite, lifecycle and GraphQL. No worker consumes the jobs.
 export const issueCardFixture = async ({ experimental = false } = {}) => {
-  /** Why the scripted checkout of this Repository cannot run remotely. */
-  const remote: { problem: string | null } = { problem: null }
+  /** Why the scripted checkout cannot run remotely, and how often it was asked. */
+  const remote: { problem: string | null; checks: number } = {
+    problem: null,
+    checks: 0,
+  }
   const runtime = ManagedRuntime.make(
     Layer.merge(WorkItemLifecycleLive, IssueReconcilerLive).pipe(
       Layer.provideMerge(
@@ -29,15 +32,16 @@ export const issueCardFixture = async ({ experimental = false } = {}) => {
           localCleanup: () => Effect.void,
           removeWorktree: () => Effect.void,
           requireRemoteCheckout: () =>
-            Effect.suspend(() =>
-              remote.problem === null
+            Effect.suspend(() => {
+              remote.checks += 1
+              return remote.problem === null
                 ? Effect.void
                 : Effect.fail(
                     new RemoteExecutionUnavailableError({
                       message: remote.problem,
                     }),
-                  ),
-            ),
+                  )
+            }),
         }),
       ),
       Layer.provideMerge(
