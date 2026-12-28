@@ -3905,7 +3905,7 @@ export function RepositoryIssueRow({
   // The page shell loads Harness Config and keeps it current.
   const config = useQuery({ ...configQuery, enabled: false })
   const offersRemote =
-    config.data != null &&
+    config.data?.experimental === true &&
     config.data.remoteExecution !== null &&
     repository.issueTracker === "github" &&
     repository.effectiveAgentBackend === "opencode"

@@ -145,7 +145,7 @@ function buildResources(
     if (others.length)
       return {
         ...found,
-        blocked: `Needed by ${others.join(", ")}. Remove those first, by selecting their architecture and memory in Harness Settings.`,
+        blocked: `Needed by ${others.join(", ")}. Remove those first, by starting the Harness with --experimental and selecting their architecture and memory in Harness Settings.`,
       }
     const bucket = stack.resources.find((r) => r.type === "AWS::S3::Bucket")?.id
     if (bucket === undefined) return found

@@ -447,7 +447,11 @@ function SettingsChrome() {
   const [maxConcurrentWorkItems, setMaxConcurrentWorkItems] = useState("5")
   // An untouched draft follows refreshed settings and is omitted on Save.
   // Explicit null means the operator chose to disable remote execution.
-  const [remoteDraft, setRemoteDraft] = useState<RemoteExecutionInput | null>()
+  const [remoteEdit, setRemoteDraft] = useState<RemoteExecutionInput | null>()
+  // Hidden settings are never read or saved, even when the Harness restarted
+  // without --experimental while this dialog was open.
+  const experimental = config.data?.experimental === true
+  const remoteDraft = experimental ? remoteEdit : undefined
   const remoteExecution =
     remoteDraft === undefined
       ? (config.data?.remoteExecution ?? null)
@@ -455,7 +459,7 @@ function SettingsChrome() {
   const remoteOptions = useQuery({
     queryKey: ["remoteExecutionOptions"],
     staleTime: 0,
-    enabled: dialogOpen && remoteExecution !== null,
+    enabled: dialogOpen && experimental && remoteExecution !== null,
     queryFn: async () =>
       (
         await graphql.query({
@@ -1907,12 +1911,14 @@ function SettingsChrome() {
                   </p>
                 </section>
 
-                <RemoteExecutionSettings
-                  value={remoteExecution}
-                  options={remoteOptions.data}
-                  failed={remoteOptions.isError}
-                  onChange={setRemoteDraft}
-                />
+                {experimental && (
+                  <RemoteExecutionSettings
+                    value={remoteExecution}
+                    options={remoteOptions.data}
+                    failed={remoteOptions.isError}
+                    onChange={setRemoteDraft}
+                  />
+                )}
                 <ProviderRecoverySettingsFields
                   mode={providerRecoveryMode}
                   minutes={providerRecoveryMinutes}

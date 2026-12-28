@@ -75,6 +75,7 @@ import {
   environmentConfigLayer,
   loadApplicationConfig,
 } from "./application-config.js"
+import { isExperimentalEnvironment } from "./experimental.js"
 import {
   githubCredentialRecoveryLayer,
   resumeGitHubCredentialRecovery,
@@ -625,6 +626,7 @@ export const createApplication = async (
       graphqlApi: createGraphqlApi(runtime, {
         agentBackendCwd: toolCwd,
         version: READY_FOR_AGENT_VERSION,
+        experimental: isExperimentalEnvironment(environment),
         githubThrottleRetryAt: () =>
           githubCoordinator.throttleStatus()?.retryAt ?? null,
         resolveClaudeSessionUrl: (sessionId) =>

@@ -41,6 +41,7 @@ import {
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import { experimentalEnvironment } from "../../src/server/experimental.ts"
 import {
   assertNoAmbientAgentCliOnProductPath,
   buildProductPath,
@@ -297,6 +298,12 @@ let child: ChildProcess | null = null
 let stopping = false
 let restarting = false
 
+/** On unless a scenario turned it off, so most scenarios need no restart. */
+const experimentalRequested = () => {
+  const path = controlFile(CONTROL_FILES.experimental)
+  return !existsSync(path) || readFileSync(path, "utf8") !== "0"
+}
+
 const startChild = () => {
   generation += 1
   child = spawn(
@@ -307,7 +314,11 @@ const startChild = () => {
       "@ready-for-agent/source",
       serverEntry,
     ],
-    { cwd: harnessRoot, env, stdio: "inherit" },
+    {
+      cwd: harnessRoot,
+      env: { ...env, ...experimentalEnvironment(experimentalRequested()) },
+      stdio: "inherit",
+    },
   )
   writeFileSync(controlFile(CONTROL_FILES.generation), String(generation))
   child.on("exit", (childCode, signal) => {

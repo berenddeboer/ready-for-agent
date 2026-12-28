@@ -3,8 +3,10 @@
 Status: proposed for the proof of concept
 
 Show **Implement remotely** after **Build only** in the actions
-menu for an Actionable Issue only when all three conditions hold:
+menu for an Actionable Issue only when all four conditions hold:
 
+- The Harness was started with `--experimental`. Without it, Settings hides the
+  remote execution section too.
 - The Harness has a remote execution configuration.
 - GitHub is the Issue Tracker.
 - OpenCode is the Repository's Effective Agent Backend.

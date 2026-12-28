@@ -23,6 +23,7 @@ const requiredConfigFields = [
   "maxConcurrentAgentTurns",
   "maxConcurrentWorkItems",
   "providerRecoveryMaxWaitMs",
+  "experimental",
   "unfinishedWorkItemCount",
   "blockingUnfinishedWorkItemCount",
 ] as const
@@ -36,6 +37,7 @@ const completeConfig = {
   maxConcurrentAgentTurns: 2,
   maxConcurrentWorkItems: 5,
   providerRecoveryMaxWaitMs: null,
+  experimental: false,
   remoteExecution: null,
   unfinishedWorkItemCount: 3,
   blockingUnfinishedWorkItemCount: 1,

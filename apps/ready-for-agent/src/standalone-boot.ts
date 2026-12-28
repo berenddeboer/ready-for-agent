@@ -1,3 +1,4 @@
+import { experimentalEnvironment } from "../../harness/src/server/experimental.ts"
 import { startProductionLifecycle } from "../../harness/src/server/production-lifecycle.ts"
 import {
   embeddedClientAssets,
@@ -50,6 +51,7 @@ const createEmbeddedSpaStartHandler = (input: {
 
 export const bootStandaloneProduction = async (input: {
   readonly noOpen: boolean
+  readonly experimental: boolean
   readonly databasePath: string
   readonly browserEnv: {
     readonly NO_BROWSER?: string | undefined
@@ -70,6 +72,7 @@ export const bootStandaloneProduction = async (input: {
     environment: {
       ...process.env,
       ...input.browserEnv,
+      ...experimentalEnvironment(input.experimental),
       SQLITE_DATABASE_PATH: input.databasePath,
     },
     argv,

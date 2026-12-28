@@ -11002,7 +11002,7 @@ export const makeWorkItemLifecycleLive = (
             new RemoteExecutionUnavailableError({ message })
           if ((yield* db.getConfig).remoteExecution === undefined) {
             return yield* unavailable(
-              "Configure AWS MicroVM execution in Harness Settings.",
+              "Start the Harness with --experimental and configure AWS MicroVM execution in Harness Settings.",
             )
           }
           if (tracker !== "github") {

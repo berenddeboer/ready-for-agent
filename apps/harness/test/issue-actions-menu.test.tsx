@@ -823,8 +823,9 @@ describe("IssueActionsMenu interaction", () => {
         unknown,
         DbService | SqlClient.SqlClient
       >,
+      experimental = true,
     ) => {
-      const fixture = await issueCardFixture()
+      const fixture = await issueCardFixture({ experimental })
       const client = new QueryClient()
       await fixture.runtime.runPromise(configure)
       const requests: string[] = []
@@ -910,8 +911,14 @@ describe("IssueActionsMenu interaction", () => {
       }
     }
 
-    for (const { name, configure, offered } of [
+    for (const { name, configure, experimental, offered } of [
       { name: "without settings", configure: Effect.void, offered: false },
+      {
+        name: "without --experimental, even when configured",
+        configure: configureRemote,
+        experimental: false,
+        offered: false,
+      },
       {
         name: "for a GitHub Repository tracked in Linear",
         configure: Effect.andThen(configureRemote, setTracker("linear")),
@@ -940,7 +947,7 @@ describe("IssueActionsMenu interaction", () => {
       },
     ]) {
       test(`is ${offered ? "offered" : "omitted"} ${name}`, async () => {
-        const repos = await openRepos(configure)
+        const repos = await openRepos(configure, experimental)
         try {
           repos.toggleMenu()
           await pause()

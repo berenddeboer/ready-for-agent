@@ -4,11 +4,12 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { ApplicationConfig } from "./application-config.ts"
 import { StartHarness } from "./start-harness.ts"
 
-const startWith = (standalone: boolean) =>
+const startWith = (standalone: boolean, experimental?: boolean) =>
   Effect.gen(function* () {
     const checkoutLookups: string[] = []
     const commands: string[][] = []
     const embeddedStarts: string[] = []
+    const experimentalStarts: unknown[] = []
 
     const fileSystem = FileSystem.layerNoop({
       exists: (path) =>
@@ -25,6 +26,9 @@ const startWith = (standalone: boolean) =>
             throw new Error("expected standard command")
           }
           commands.push([command.command, ...command.args.map(String)])
+          experimentalStarts.push(
+            command.options.env?.READY_FOR_AGENT_EXPERIMENTAL,
+          )
           return ChildProcessSpawner.makeHandle({
             pid: ChildProcessSpawner.ProcessId(1),
             exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
@@ -50,13 +54,14 @@ const startWith = (standalone: boolean) =>
 
     yield* Effect.gen(function* () {
       const harness = yield* StartHarness
-      yield* harness.start({ noOpen: true })
+      yield* harness.start({ noOpen: true, experimental })
     }).pipe(
       Effect.provide(
         StartHarness.layerWith({
           standalone,
-          bootStandalone: async ({ databasePath }) => {
+          bootStandalone: async ({ databasePath, experimental }) => {
             embeddedStarts.push(databasePath)
+            experimentalStarts.push(experimental)
           },
         }).pipe(
           Layer.provide(
@@ -66,7 +71,7 @@ const startWith = (standalone: boolean) =>
       ),
     )
 
-    return { checkoutLookups, commands, embeddedStarts }
+    return { checkoutLookups, commands, embeddedStarts, experimentalStarts }
   })
 
 describe("StartHarness", () => {
@@ -81,6 +86,16 @@ describe("StartHarness", () => {
         expect(result.checkoutLookups).toEqual([])
         expect(result.commands).toEqual([])
       }),
+  )
+
+  it.effect("passes --experimental on, and turns it off without the flag", () =>
+    Effect.gen(function* () {
+      expect((yield* startWith(true, true)).experimentalStarts).toEqual([true])
+      expect((yield* startWith(true)).experimentalStarts).toEqual([false])
+      // "0" overrides a value the child process would otherwise inherit.
+      expect((yield* startWith(false, true)).experimentalStarts).toEqual(["1"])
+      expect((yield* startWith(false)).experimentalStarts).toEqual(["0"])
+    }),
   )
 
   it.effect("starts the development Harness from a source checkout", () =>

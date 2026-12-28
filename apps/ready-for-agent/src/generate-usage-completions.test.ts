@@ -181,6 +181,7 @@ describe("Usage-generated operator CLI completions", () => {
       expect(words).toContain(flag)
     }
     expect(words).toContain("--no-open")
+    expect(words).toContain("--experimental")
     expect(words).toContain("--host")
     assertNoForbiddenTokens(words.join("\n"))
   })
@@ -188,6 +189,7 @@ describe("Usage-generated operator CLI completions", () => {
   test("complete-word via --usage offers command-local flags", () => {
     const start = completeWordFromUsage(["ready-for-agent", "start", "--"])
     expect(start).toContain("--no-open")
+    expect(start).toContain("--experimental")
     expect(start).toContain("--host")
     for (const flag of EFFECT_GLOBAL_FLAGS) {
       expect(start).toContain(flag)
