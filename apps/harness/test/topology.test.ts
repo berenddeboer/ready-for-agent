@@ -1,4 +1,7 @@
-import { readFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { createServer } from "vite"
 import { describe, expect, test } from "bun:test"
 
@@ -14,6 +17,37 @@ const readJson = async <A>(relativePath: string): Promise<A> =>
   ) as A
 
 describe("single application server topology", () => {
+  test("the dev launcher forwards --experimental to Vite and preserves CLI-provided settings", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "rfa-dev-experimental-"))
+    try {
+      await mkdir(join(cwd, "src/server"), { recursive: true })
+      await mkdir(join(cwd, "node_modules/vite/bin"), { recursive: true })
+      await writeFile(join(cwd, "src/server/preflight.ts"), "")
+      await writeFile(
+        join(cwd, "node_modules/vite/bin/vite.js"),
+        'console.log(process.env.READY_FOR_AGENT_EXPERIMENTAL ?? "unset")',
+      )
+      const launcher = fileURLToPath(
+        new URL("../src/server/run-dev.ts", import.meta.url),
+      )
+      const launch = (args: string[], experimental: string | undefined) => {
+        const result = Bun.spawnSync([process.execPath, launcher, ...args], {
+          cwd,
+          env: { ...process.env, READY_FOR_AGENT_EXPERIMENTAL: experimental },
+        })
+        expect(result.exitCode, result.stderr.toString()).toBe(0)
+        return result.stdout.toString().trim()
+      }
+      expect(
+        launch(["--allowed-hosts", ".ts.net", "--experimental"], undefined),
+      ).toBe("1")
+      expect(launch([], undefined)).toBe("unset")
+      expect(launch([], "1")).toBe("1")
+    } finally {
+      await rm(cwd, { recursive: true, force: true })
+    }
+  })
+
   test("boots the shared Keymaxxer Sidecar via bootstrap capture for harness:dev and start", async () => {
     const harness = await readJson<{ targets: Record<string, Target> }>(
       "../project.json",
