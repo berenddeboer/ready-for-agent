@@ -73,6 +73,13 @@ import {
   workflowNameFromCheckName,
 } from "./automated-review-evidence.js"
 import {
+  type AutomatedReviewFeedback,
+  type AutomatedReviewFeedbackEntry,
+  type AutomatedReviewFeedbackRequest,
+  type AutomatedReviewerRun,
+  selectAutomatedReviewFeedback,
+} from "./automated-review-feedback.js"
+import {
   GitHubRepositoryUnavailableError,
   GitHubRequestError,
   type GitHubThrottledError,
@@ -2076,6 +2083,7 @@ type GitHubApiServiceShape = Omit<
   | "closePassingSpec"
   | "readSpecReopenEventId"
   | "readSpecConversation"
+  | "readAutomatedReviewFeedback"
 > & {
   readonly readSpecConversation: (
     repository: GitHubApiRepository,
@@ -5342,6 +5350,9 @@ const listCommentsWithBodiesFromRestCollection = async (
   return comments
 }
 
+const textOrNull = (value: unknown): string | null =>
+  typeof value === "string" && value !== "" ? value : null
+
 const fetchActionsJobExecution = async (
   token: string,
   repository: { owner: string; name: string },
@@ -5351,6 +5362,8 @@ const fetchActionsJobExecution = async (
 ): Promise<{
   readonly conclusion: unknown
   readonly runId: number | null
+  readonly headSha: string | null
+  readonly startedAt: string | null
   readonly steps: readonly {
     readonly status?: unknown
     readonly conclusion?: unknown
@@ -5366,6 +5379,8 @@ const fetchActionsJobExecution = async (
   const job = await readGitHubJson<{
     readonly conclusion?: unknown
     readonly run_id?: unknown
+    readonly head_sha?: unknown
+    readonly started_at?: unknown
     readonly steps?:
       | readonly {
           readonly status?: unknown
@@ -5386,6 +5401,8 @@ const fetchActionsJobExecution = async (
   return {
     conclusion: job.conclusion,
     runId,
+    headSha: textOrNull(job.head_sha),
+    startedAt: textOrNull(job.started_at),
     steps: job.steps ?? [],
   }
 }
@@ -5899,6 +5916,245 @@ const makeGitHubGraphqlClient = (
   }
 }
 
+type RestReviewItem = {
+  readonly user?: unknown
+  readonly body?: unknown
+  readonly created_at?: unknown
+  readonly updated_at?: unknown
+  readonly submitted_at?: unknown
+  readonly state?: unknown
+  readonly commit_id?: unknown
+  readonly original_commit_id?: unknown
+  readonly path?: unknown
+  readonly line?: unknown
+}
+
+/** Read what automated reviewers posted on one open pull request. */
+const makeReadAutomatedReviewFeedback =
+  (token: string, fetchImpl: GitHubFetch) =>
+  (
+    githubRepository: GitHubRepository,
+    request: AutomatedReviewFeedbackRequest,
+  ): Effect.Effect<
+    AutomatedReviewFeedback,
+    GitHubRequestError | GitHubThrottledError | GitHubTlsTrustError
+  > => {
+    const repository = toGitHubApiRepository(githubRepository)
+    const fullName = `${repository.owner}/${repository.name}`
+    const failure = `Failed to read automated review feedback on ${fullName}:${request.headRefName}`
+    const get = <A>(path: string, query: Record<string, string> = {}) =>
+      githubRequest(failure, async (signal) => {
+        const url = new URL(`${GITHUB_API_URL}/repos/${fullName}${path}`)
+        for (const [key, value] of Object.entries(query))
+          url.searchParams.set(key, value)
+        const response = await fetchImpl(url, {
+          headers: githubRestHeaders(token),
+          signal,
+        })
+        return readGitHubJson<A>(response, failure)
+      })
+    const list = (path: string) =>
+      Effect.gen(function* () {
+        const items: RestReviewItem[] = []
+        for (let page = 1; ; page += 1) {
+          const batch = yield* get<readonly RestReviewItem[]>(path, {
+            per_page: String(PAGE_SIZE),
+            page: String(page),
+          })
+          items.push(...batch)
+          if (batch.length < PAGE_SIZE) break
+        }
+        return items.flatMap((item) => {
+          const author = loginFromAuthor(item.user)
+          return author !== null && isRecognizedAutomatedReviewerLogin(author)
+            ? [{ item, author, body: textOrNull(item.body) ?? "" }]
+            : []
+        })
+      })
+    const unavailable = (reason: string) => ({
+      _tag: "unavailable" as const,
+      reason,
+    })
+    /** A failure that says nothing about GitHub as a whole. */
+    const optional = <A>(effect: Effect.Effect<A, GitHubRequestFailure>) =>
+      effect.pipe(
+        Effect.catch((cause) =>
+          isGitHubThrottledError(cause) || isGitHubAuthenticationError(cause)
+            ? Effect.fail(cause)
+            : Effect.succeed(null),
+        ),
+      )
+
+    return Effect.gen(function* () {
+      const number =
+        request.pullRequestNumber ??
+        (yield* githubRequest(failure, (signal) =>
+          resolveOpenPullRequestNumberForEvidence(
+            token,
+            repository,
+            request.headRefName,
+            fetchImpl,
+            signal,
+          ),
+        ))
+      if (number === null)
+        return unavailable("no open pull request was found for the branch")
+      const pull = yield* get<{
+        readonly state?: unknown
+        readonly title?: unknown
+        readonly body?: unknown
+        readonly head?: {
+          readonly ref?: unknown
+          readonly sha?: unknown
+          readonly repo?: { readonly full_name?: unknown } | null
+        }
+      }>(`/pulls/${number}`)
+      if (
+        pull.state !== "open" ||
+        pull.head?.ref !== request.headRefName ||
+        textOrNull(pull.head.repo?.full_name)?.toLowerCase() !==
+          fullName.toLowerCase()
+      )
+        return unavailable(
+          `pull request #${number} is not the open pull request of ${request.headRefName}`,
+        )
+      if (pull.head.sha !== request.headSha)
+        return { _tag: "superseded" as const }
+
+      const runs: AutomatedReviewerRun[] = []
+      for (const { externalId, name, current } of request.checks) {
+        if (!isRecognizedAutomatedReviewerName(name)) continue
+        const headSha = current ? request.headSha : null
+        const { source, actionsJobId } = parseDiagnosticSource(externalId)
+        if (source !== "actions-job" || actionsJobId === null) {
+          runs.push({
+            name,
+            current,
+            workflowRunId: null,
+            headSha,
+            startedAt: null,
+          })
+          continue
+        }
+        const job = yield* optional(
+          githubRequest(failure, (signal) =>
+            fetchActionsJobExecution(
+              token,
+              repository,
+              actionsJobId,
+              fetchImpl,
+              signal,
+            ),
+          ),
+        )
+        if (job === null)
+          return unavailable(`the job of ${name} could not be read`)
+        if (inspectReviewerJobSteps(job)._tag === "not_executed") continue
+        runs.push({
+          name,
+          current,
+          workflowRunId: job.runId,
+          headSha: headSha ?? job.headSha,
+          startedAt: job.startedAt,
+        })
+      }
+
+      const entries: AutomatedReviewFeedbackEntry[] = []
+      const runCommits = new Map<number, string | null>()
+      for (const { item, author, body } of yield* list(
+        `/issues/${number}/comments`,
+      )) {
+        if (body.trim() === "") continue
+        const workflowRunId = extractWorkflowRunIdFromReviewComment(body)
+        if (workflowRunId !== null && !runCommits.has(workflowRunId)) {
+          const run = yield* optional(
+            get<{ readonly event?: unknown; readonly head_sha?: unknown }>(
+              `/actions/runs/${workflowRunId}`,
+            ),
+          )
+          // Other events run on the default branch, whatever they review.
+          runCommits.set(
+            workflowRunId,
+            run?.event === "pull_request" || run?.head_sha === request.headSha
+              ? textOrNull(run.head_sha)
+              : null,
+          )
+        }
+        entries.push({
+          kind: "pull_request_comment",
+          author,
+          commit:
+            workflowRunId !== null
+              ? (runCommits.get(workflowRunId) ?? null)
+              : body.includes(request.headSha)
+                ? request.headSha
+                : null,
+          workflowRunId,
+          updatedAt: textOrNull(item.updated_at) ?? textOrNull(item.created_at),
+          state: null,
+          path: null,
+          line: null,
+          body,
+        })
+      }
+      for (const { item, author, body } of yield* list(
+        `/pulls/${number}/reviews`,
+      )) {
+        const state = textOrNull(item.state)
+        // GitHub wraps inline comments in a formal review without text.
+        if (body.trim() === "" && (state === null || state === "COMMENTED"))
+          continue
+        entries.push({
+          kind: "formal_review",
+          author,
+          commit: textOrNull(item.commit_id),
+          workflowRunId: extractWorkflowRunIdFromReviewComment(body),
+          updatedAt: textOrNull(item.submitted_at),
+          state,
+          path: null,
+          line: null,
+          body,
+        })
+      }
+      for (const { item, author, body } of yield* list(
+        `/pulls/${number}/comments`,
+      )) {
+        if (body.trim() === "") continue
+        entries.push({
+          kind: "inline_comment",
+          author,
+          // GitHub moves commit_id along with the head.
+          commit: textOrNull(item.original_commit_id),
+          workflowRunId: null,
+          updatedAt: textOrNull(item.updated_at) ?? textOrNull(item.created_at),
+          state: null,
+          path: textOrNull(item.path),
+          line: typeof item.line === "number" ? item.line : null,
+          body,
+        })
+      }
+      return selectAutomatedReviewFeedback({
+        pullRequestNumber: number,
+        headSha: request.headSha,
+        title: textOrNull(pull.title) ?? "",
+        body: textOrNull(pull.body) ?? "",
+        runs,
+        entries,
+      })
+    }).pipe(
+      Effect.catchTag(
+        "GitHubApiRepositoryUnavailableError",
+        () => new GitHubRequestError({ message: failure }),
+      ),
+      Effect.timeout(REQUEST_TIMEOUT),
+      Effect.catchTag(
+        "TimeoutError",
+        (cause) =>
+          new GitHubRequestError({ message: `${failure} timed out`, cause }),
+      ),
+    )
+  }
+
 /**
  * `now` dates throttle evidence inside Promise callbacks, which cannot read the
  * calling Effect's Clock. Effect callers pass their own Clock.
@@ -5949,6 +6205,10 @@ export const makeGitHubServiceFromToken = (
         originalAttempt,
         now,
       ),
+    readAutomatedReviewFeedback: makeReadAutomatedReviewFeedback(
+      token,
+      observingFetch,
+    ),
     rerunFailedJobs: (repository: GitHubRepository, runId: number) =>
       rerunGitHubFailedJobs(token, observingFetch, repository, runId, now),
   })

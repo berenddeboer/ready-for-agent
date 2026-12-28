@@ -133,11 +133,39 @@ that was handed to you continues by itself once cleared.
 The agent has no GitHub API access. It cannot rerun a check that failed for
 outside reasons, and it does not comment on the pull request.
 
-The Harness cannot yet tell a clean automated review from one with feedback on
-a remote Work Item. Whenever an automated reviewer ran or commented, read the
-review, address any feedback and merge the pull request yourself, whatever the
-Merge Policy; the Harness then completes the Work Item. Retry does not get past
-the review.
+Automated reviews are assessed as they are for local work. The Harness reads the
+reviewer's pull request comments, formal reviews and inline comments from GitHub
+and passes the text to the agent as untrusted data; the GitHub API and its
+credentials stay on the host.
+
+- After a clean review, or one without blocking feedback, the Merge Policy and
+  all other merge conditions apply as usual.
+- When feedback needs a change, the agent commits it, the Harness pushes it and
+  waits for fresh checks.
+- An unfinished review of the current commit is rerun within the same limits as
+  for local work.
+- A finding that only a person can settle goes to Needs Human with the reason.
+
+A review counts only for the commit it was made on. The Harness reads it again
+after the assessment and starts over when the review or the pull request changed.
+The Work Item goes to Needs Human, with the reason, when a reviewer ran but its
+output is missing, cannot be tied to that run, cannot be read, or is longer than
+100,000 characters including the pull request description. **Retry checks**
+assesses the latest review. You can also merge the pull request yourself; the
+Harness then completes the Work Item.
+
+Remaining limitations:
+
+- A reviewer that posts nothing when it finds nothing always needs a person,
+  because a successful review job alone does not show a clean review. Configure
+  it to post its conclusion.
+- Only the [recognized reviewers](../packages/github-service/src/lib/automated-review-evidence.ts)
+  are read. The agent does not see replies from people, so answer a question in
+  the Session before Retry checks.
+- When no reviewer ran on the current commit, the agent checks the findings of
+  the earlier review against it.
+- The agent cannot edit the pull request's description or comment on it. Its
+  reasons for declining feedback are in the Session.
 
 **The Harness suspends a MicroVM that nothing has used for a minute.** That
 covers waiting for checks, Pause, a handoff to a person, Provider Recovery and a
@@ -158,7 +186,7 @@ and Autonomous Retry does not either. Your next Retry does:
   is one and otherwise on the default branch, where implementation starts over.
 - The same Session continues. The agent is told that unpushed files are gone.
 - An existing pull request is kept. Retry first checks it again and only starts
-  a new MicroVM when a repair or a risk assessment needs one.
+  a new MicroVM when a repair, a review or a risk assessment needs one.
 
 Retry after any other failure uses the original MicroVM, with its uncommitted
 files.
@@ -184,8 +212,8 @@ that has work and suspends the others. Until the Harness runs again and reaches
 AWS, a MicroVM it left running keeps accruing charges, up to its lifetime.
 
 A Work Item that already has a pull request can finish without its MicroVM,
-unless it needs a repair that you do not make yourself or the Merge Policy asks
-the agent to assess the risk.
+unless it needs a repair that you do not make yourself, an automated review has
+to be assessed, or the Merge Policy asks the agent to assess the risk.
 
 If GitHub rejects the MicroVM's token, the step fails and says so. The MicroVM
 keeps the token it was launched with, so a replacement token needs a Reset.

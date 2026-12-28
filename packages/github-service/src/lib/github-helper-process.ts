@@ -21,6 +21,7 @@ import { observeAutomatedReviewEvidenceProgram } from "../bin/observe-automated-
 import { observeCiGateProgram } from "../bin/observe-ci-gate.js"
 import { observeSpecsProgram } from "../bin/observe-specs.js"
 import { publishSpecFollowUpsProgram } from "../bin/publish-spec-follow-ups.js"
+import { readAutomatedReviewFeedbackProgram } from "../bin/read-automated-review-feedback.js"
 import { readCiRepairRunProgram } from "../bin/read-ci-repair-run.js"
 import { readSpecBaselineProgram } from "../bin/read-spec-baseline.js"
 import { readSpecConversationProgram } from "../bin/read-spec-conversation.js"
@@ -55,6 +56,7 @@ export const GITHUB_HELPER_OPERATIONS = [
   "get-pr-check-status",
   "get-pr-status-check-diagnostics",
   "observe-automated-review-evidence",
+  "read-automated-review-feedback",
   "get-pr-lifecycle-status",
   "mark-pr-ready-for-review",
   "merge-pull-request",
@@ -198,6 +200,7 @@ const programs: Record<
   "get-pr-check-status": getPrCheckStatusProgram,
   "get-pr-status-check-diagnostics": getPrStatusCheckDiagnosticsProgram,
   "observe-automated-review-evidence": observeAutomatedReviewEvidenceProgram,
+  "read-automated-review-feedback": readAutomatedReviewFeedbackProgram,
   "get-pr-lifecycle-status": getPrLifecycleStatusProgram,
   "mark-pr-ready-for-review": markPrReadyForReviewProgram,
   "merge-pull-request": mergePullRequestProgram,

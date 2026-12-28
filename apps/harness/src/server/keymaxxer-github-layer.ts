@@ -104,6 +104,35 @@ const SerializedAutomatedReviewEvidenceObservation = Schema.Union([
   }),
 ])
 
+/** Must stay aligned with AutomatedReviewFeedback in github-service. */
+const SerializedAutomatedReviewFeedback = Schema.Union([
+  Schema.TaggedStruct("available", {
+    pullRequestNumber: Schema.Int,
+    headSha: Schema.String,
+    title: Schema.String,
+    body: Schema.String,
+    entries: Schema.Array(
+      Schema.Struct({
+        kind: Schema.Literals([
+          "pull_request_comment",
+          "formal_review",
+          "inline_comment",
+        ]),
+        author: Schema.String,
+        commit: Schema.NullOr(Schema.String),
+        workflowRunId: Schema.NullOr(Schema.Int),
+        updatedAt: Schema.NullOr(Schema.String),
+        state: Schema.NullOr(Schema.String),
+        path: Schema.NullOr(Schema.String),
+        line: Schema.NullOr(Schema.Int),
+        body: Schema.String,
+      }),
+    ),
+  }),
+  Schema.TaggedStruct("superseded", {}),
+  Schema.TaggedStruct("unavailable", { reason: Schema.String }),
+])
+
 /**
  * Helper output is an untrusted credential boundary. Do not copy it into
  * request errors: those errors can be returned via GraphQL and logged by the
@@ -687,6 +716,18 @@ export const keymaxxerGitHubLayer = (options: {
             ),
           }),
         ),
+        readAutomatedReviewFeedback: (repository, request) =>
+          callHelper({
+            operation: "read-automated-review-feedback",
+            repository,
+            describe: "read automated review feedback",
+            args: [encodeArgument(JSON.stringify(request))],
+            decode: decodeJson(
+              SerializedAutomatedReviewFeedback,
+              repository,
+              "decode automated review feedback",
+            ),
+          }),
         getPullRequestLifecycleStatus: Effect.fn(
           "KeymaxxerGitHub.getPullRequestLifecycleStatus",
         )((repository, headRefName, pullRequestNumber) =>

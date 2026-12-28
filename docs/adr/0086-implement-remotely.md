@@ -59,6 +59,20 @@ internet access. Keep the token out of the reusable image, Git remote
 URLs, logs and OpenCode transcripts. AWS and model-provider credentials
 stay on the Harness host.
 
+## Automated reviews
+
+The agent in the MicroVM has no GitHub API access, so the Harness reads the
+review on the host and passes its text on as untrusted data. The agent decides
+whether feedback needs a change; the Harness pushes a repair and executes any
+[review rerun](0027-bound-automated-review-reruns.md).
+
+The Harness ties each review to a commit. When a reviewer ran on the current
+commit, its output for that run is required: a successful job without output
+goes to Needs Human. Local work keeps treating that as no feedback, because its
+agent can inspect the run. Without a reviewer run on the current commit, the
+agent gets the earlier review, marked as such. Before the Work Item advances,
+the Harness reads the review and head again and reassesses when either changed.
+
 ## Repository requirements
 
 The repository must declare its tools and a bootstrap task in a root
