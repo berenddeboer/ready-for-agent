@@ -73,8 +73,8 @@ type Connection = {
 }
 
 /**
- * Describe a failure by its codes only: error messages can contain the
- * sidecar URL, the command or a response body.
+ * Describe a failure by its code, its cause's code or its class name: error
+ * messages can contain the sidecar URL, the command or a response body.
  */
 const failureReason = (error: unknown): string | undefined => {
   if (!(error instanceof Error)) return undefined
@@ -130,11 +130,10 @@ export const makeKeymaxxerClientService = (
 
   const acquire = (): Connection => {
     if (current === null) {
-      current = {
-        client: (async () => deps.createClient())(),
-        inUse: 0,
-        closing: null,
-      }
+      const client = (async () => deps.createClient())()
+      // An interrupted request may never await it; those that do still fail.
+      client.catch(() => undefined)
+      current = { client, inUse: 0, closing: null }
       connections.add(current)
     }
     current.inUse += 1
