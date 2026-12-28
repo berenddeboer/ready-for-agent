@@ -1,6 +1,7 @@
 import { Context, Effect, FileSystem, Layer, Path, Schema } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { isStandaloneExecutable } from "@ready-for-agent/keymaxxer-service"
+import { experimentalEnvironment } from "../../../harness/src/server/experimental.ts"
 import {
   resolveBrowserOpenUrl,
   resolveListenHost,
@@ -33,6 +34,7 @@ export class StartHarnessFailed extends Schema.TaggedError<StartHarnessFailed>()
 
 export type StartHarnessOptions = {
   readonly noOpen?: boolean
+  readonly experimental?: boolean
   /**
    * Raw `--host` flag value when present (including bare → `0.0.0.0` after
    * argv expansion). Omitted means resolve from `HOST` env / default only.
@@ -171,6 +173,7 @@ export class StartHarness extends Context.Service<
               try: () =>
                 bootStandalone({
                   noOpen: options.noOpen === true,
+                  experimental: options.experimental === true,
                   databasePath: config.databasePath,
                   browserEnv: config.browserEnv,
                   hostname,
@@ -221,6 +224,7 @@ export class StartHarness extends Context.Service<
                       SQLITE_DATABASE_PATH: config.databasePath,
                       // Vite reads HOST for server.host / preview.host.
                       HOST: hostname,
+                      ...experimentalEnvironment(options.experimental === true),
                       ...(options.allowedHosts === undefined
                         ? {}
                         : { ALLOWED_HOSTS: options.allowedHosts }),

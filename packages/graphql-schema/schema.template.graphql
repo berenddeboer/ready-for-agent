@@ -751,6 +751,11 @@ input RemoteExecutionInput {
 }
 
 type Config {
+  """
+  Whether this Harness run was started with --experimental. Not a saved setting.
+  The UI offers remote execution only when true.
+  """
+  experimental: Boolean!
   remoteExecution: RemoteExecution
   """
   Harness default Agent Backend (hot-activated on Save). Repositories without

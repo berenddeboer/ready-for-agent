@@ -19,7 +19,7 @@ import {
 } from "@ready-for-agent/work-item-lifecycle"
 
 // Real migrated SQLite, lifecycle and GraphQL. No worker consumes the jobs.
-export const issueCardFixture = async () => {
+export const issueCardFixture = async ({ experimental = false } = {}) => {
   /** Why the scripted checkout of this Repository cannot run remotely. */
   const remote: { problem: string | null } = { problem: null }
   const runtime = ManagedRuntime.make(
@@ -63,7 +63,7 @@ export const issueCardFixture = async () => {
       Layer.provideMerge(DatabaseTest),
     ),
   )
-  const api = createGraphqlApi(runtime)
+  const api = createGraphqlApi(runtime, { experimental })
   const repositoryId = await runtime.runPromise(
     Effect.gen(function* () {
       const db = yield* DbService

@@ -848,7 +848,7 @@ export const DbServiceLive = Layer.effect(
     // Config is read frequently. Warn once per service without logging stored data.
     const warnInvalidRemote = yield* Effect.cached(
       Effect.logWarning(
-        "Stored remote execution settings are invalid. Remote execution is disabled; reconfigure it in Harness Settings.",
+        "Stored remote execution settings are invalid. Remote execution is disabled; start the Harness with --experimental and reconfigure it in Harness Settings.",
       ),
     )
     const toConfigRecord = Effect.fn("DbService.toConfigRecord")(function* (

@@ -811,6 +811,8 @@ export const createGraphqlApi = <R>(
      * the host does not inject a build-time version.
      */
     readonly version?: string
+    /** Reported by `Config.experimental`. Defaults to false. */
+    readonly experimental?: boolean
     /**
      * Current GitHub throttle deadline in epoch milliseconds, read from the
      * in-memory coordinator. Null when not throttled.
@@ -1958,6 +1960,7 @@ export const createGraphqlApi = <R>(
             ),
         },
         Config: {
+          experimental: () => options.experimental ?? false,
           providerRecoveryMaxWaitMs: async (
             _parent: unknown,
             _args: unknown,

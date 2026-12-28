@@ -267,6 +267,17 @@ ready-for-agent --no-open
 NO_BROWSER=1 ready-for-agent
 ```
 
+### Show experimental features
+
+Remote execution on AWS MicroVMs is experimental. Its settings and the
+**Implement remotely** action are hidden unless you start with:
+
+```bash
+ready-for-agent --experimental
+```
+
+The flag applies to that run only. Saved settings are kept without it.
+
 ### Use a different port
 
 Use a different port than 6056:

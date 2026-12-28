@@ -64,7 +64,7 @@ export function resolveTarget(
   if (settings === null)
     throw new SandboxFailure(
       "SANDBOX_NOT_CONFIGURED",
-      "Remote execution is not configured in this Harness; no changes made. Open the Harness, enable Settings > Remote execution, choose an AWS profile, save and retry.",
+      "Remote execution is not configured in this Harness; no changes made. Start the Harness with --experimental, enable Settings > Remote execution, choose an AWS profile, save and retry.",
     )
   const { profile: savedProfile, region, architecture, memoryMiB } = settings
   if (
@@ -75,7 +75,7 @@ export function resolveTarget(
   )
     throw new SandboxFailure(
       "SANDBOX_NOT_CONFIGURED",
-      "This CLI does not support the saved Remote execution settings; no changes made. Save them again in Harness Settings, or update ready-for-agent.",
+      "This CLI does not support the saved Remote execution settings; no changes made. Update ready-for-agent, or start the Harness with --experimental and save them again in Harness Settings.",
     )
   const profile = options.profile ?? savedProfile
   if (!isProfile(profile))
@@ -98,7 +98,7 @@ export function resolveTarget(
   if (account !== savedAccount)
     throw new SandboxFailure(
       "SANDBOX_ACCOUNT_MISMATCH",
-      `Profile ${profile} belongs to account ${account}, but the saved profile ${savedProfile} belongs to ${savedAccount}; no changes made. Use a profile for account ${savedAccount}, or change the profile in Harness Settings.`,
+      `Profile ${profile} belongs to account ${account}, but the saved profile ${savedProfile} belongs to ${savedAccount}; no changes made. Use a profile for account ${savedAccount}, or start the Harness with --experimental and change the profile in Harness Settings.`,
     )
   if (options.account !== undefined && account !== options.account)
     throw new SandboxFailure(

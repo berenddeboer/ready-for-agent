@@ -51,6 +51,8 @@ export type FakeClaudeMode = "firstParty" | "unauthenticated"
 
 export const CONTROL_FILES = {
   awsConfig: "aws-config",
+  /** "0" starts the Harness as without `--experimental` from the next start. */
+  experimental: "experimental",
   /** Current {@link FakeClaudeMode}, read by the fake CLI on every probe. */
   claudeMode: "claude-mode",
   /**

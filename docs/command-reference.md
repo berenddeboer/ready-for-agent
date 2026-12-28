@@ -135,6 +135,10 @@ Sets the minimum log level
 
 Do not open the default browser after a successful start (also: NO_BROWSER)
 
+### `--experimental`
+
+Show experimental features for this run: Settings > Remote execution and Implement remotely
+
 ### `--host [addr]`
 
 Listen host (default 127.0.0.1). Bare --host binds all interfaces (0.0.0.0); --host <addr> binds that address. Env: HOST (flag wins)
@@ -159,6 +163,10 @@ Start the full Harness (UI + backend); opens the browser unless --no-open / NO_B
 #### `--no-open`
 
 Do not open the default browser after a successful start (also: NO_BROWSER)
+
+#### `--experimental`
+
+Show experimental features for this run: Settings > Remote execution and Implement remotely
 
 #### `--host [addr]`
 

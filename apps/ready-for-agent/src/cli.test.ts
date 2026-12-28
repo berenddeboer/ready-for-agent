@@ -2159,6 +2159,28 @@ describe("operator binary CLI seam", () => {
       }),
   )
 
+  it.live("default and start accept --experimental, off unless given", () =>
+    Effect.gen(function* () {
+      const layer = mockStart.pipe(
+        Layer.provideMerge(mockLocalGit),
+        Layer.provideMerge(Layer.succeed(GraphqlApi, unusedGraphql)),
+      )
+
+      for (const [args, experimental] of [
+        [["--experimental"], true],
+        [["start", "--experimental"], true],
+        [[], false],
+        [["start"], false],
+      ] as const) {
+        yield* runOperator(args, layer)
+        expect(lastStartOptions?.experimental, args.join(" ")).toBe(
+          experimental,
+        )
+      }
+      expect(started).toBe(4)
+    }),
+  )
+
   it.live("default and start accept bind host and dev allowed host flags", () =>
     Effect.gen(function* () {
       const layer = mockStart.pipe(
@@ -2175,6 +2197,7 @@ describe("operator binary CLI seam", () => {
       expect(started).toBe(1)
       expect(lastStartOptions).toEqual({
         noOpen: false,
+        experimental: false,
         host: "0.0.0.0",
         allowedHosts: ".ts.net",
       })
@@ -2183,6 +2206,7 @@ describe("operator binary CLI seam", () => {
       expect(started).toBe(2)
       expect(lastStartOptions).toEqual({
         noOpen: false,
+        experimental: false,
         host: "192.168.1.10",
       })
 
@@ -2200,6 +2224,7 @@ describe("operator binary CLI seam", () => {
       expect(started).toBe(3)
       expect(lastStartOptions).toEqual({
         noOpen: true,
+        experimental: false,
         host: "0.0.0.0",
         allowedHosts: ".ts.net,harness.example",
       })

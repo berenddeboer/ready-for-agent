@@ -159,7 +159,7 @@ export const remoteWorkItemCheckoutLayer = (options: {
           )
           if (settings === undefined)
             return yield* unavailable(
-              "Configure AWS MicroVM execution in Harness Settings.",
+              "Start the Harness with --experimental and configure AWS MicroVM execution in Harness Settings.",
             )
           if (
             repository.forge !== "github" ||

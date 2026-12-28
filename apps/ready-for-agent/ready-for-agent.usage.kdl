@@ -38,6 +38,7 @@ flag "--log-level <level>" help="Sets the minimum log level" global=#true {
 flag "--usage" hide=#true help="Reserved hidden Usage metadata switch; not an Effect-parsed flag"
 
 flag "--no-open" help="Do not open the default browser after a successful start (also: NO_BROWSER)"
+flag "--experimental" help="Show experimental features for this run: Settings > Remote execution and Implement remotely"
 flag "--host [addr]" help="Listen host (default 127.0.0.1). Bare --host binds all interfaces (0.0.0.0); --host <addr> binds that address. Env: HOST (flag wins)" env="HOST"
 flag "--allowed-hosts <list>" help="Comma-separated additional allowed hostnames for the dev server. Env: ALLOWED_HOSTS (flag wins)" env="ALLOWED_HOSTS"
 
@@ -52,6 +53,7 @@ example "ready-for-agent jump 85312e9f-9c57-42ef-9757-b2512cee57cd" header="Sess
 
 cmd "start" help="Start the full Harness (UI + backend); opens the browser unless --no-open / NO_BROWSER" effect="write" {
   flag "--no-open" help="Do not open the default browser after a successful start (also: NO_BROWSER)"
+  flag "--experimental" help="Show experimental features for this run: Settings > Remote execution and Implement remotely"
   flag "--host [addr]" help="Listen host (default 127.0.0.1). Bare --host binds all interfaces (0.0.0.0); --host <addr> binds that address. Env: HOST (flag wins)" env="HOST"
   flag "--allowed-hosts <list>" help="Comma-separated additional allowed hostnames for the dev server. Env: ALLOWED_HOSTS (flag wins)" env="ALLOWED_HOSTS"
   example "ready-for-agent start" header="Start" help="Start the Harness and open the UI"

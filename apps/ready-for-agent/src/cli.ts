@@ -59,6 +59,13 @@ const noOpenFlag = Flag.Boolean("no-open").pipe(
   ),
 )
 
+const experimentalFlag = Flag.Boolean("experimental").pipe(
+  Flag.withDefault(false),
+  Flag.withDescription(
+    "Show experimental features for this run: Settings > Remote execution and Implement remotely",
+  ),
+)
+
 const hostFlag = Flag.String("host").pipe(
   Flag.withDescription(
     "Listen host (default 127.0.0.1). Bare --host binds all interfaces (0.0.0.0); --host <addr> binds that address. Env: HOST (flag wins)",
@@ -68,6 +75,7 @@ const hostFlag = Flag.String("host").pipe(
 
 const startFlags = {
   noOpen: noOpenFlag,
+  experimental: experimentalFlag,
   host: hostFlag,
   allowedHosts: Flag.String("allowed-hosts").pipe(
     Flag.withDescription(
@@ -164,16 +172,19 @@ const maxAutonomousRetriesFlag = Flag.Int("max-autonomous-retries").pipe(
 
 const startHarnessWorkflow = Effect.fn("Cli.startHarness")(function* ({
   noOpen,
+  experimental,
   host,
   allowedHosts,
 }: {
   noOpen: boolean
+  experimental: boolean
   host: Option.Option<string>
   allowedHosts: Option.Option<string>
 }) {
   const startHarnessService = yield* StartHarness
   yield* startHarnessService.start({
     noOpen,
+    experimental,
     host: Option.getOrUndefined(host),
     allowedHosts: Option.getOrUndefined(allowedHosts),
   })

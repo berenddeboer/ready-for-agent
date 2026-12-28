@@ -14,9 +14,9 @@ Before the first deployment:
    with 2.44.5) on the machine where you run the command.
 2. Set up the [runtime and deployment profiles](#access) and sign in to both,
    for example with `aws sso login --profile build-admin`.
-3. Start the Harness and save **Settings > Remote execution**: AWS profile,
-   region, architecture, baseline capacity and lifetime. Saving changes nothing
-   in AWS.
+3. Start the Harness with `ready-for-agent --experimental` and save
+   **Settings > Remote execution**: AWS profile, region, architecture, baseline
+   capacity and lifetime. Saving changes nothing in AWS.
 
 The commands read those settings from the running Harness each time
 (`READY_FOR_AGENT_GRAPHQL_URL` selects another one), so they need no other
@@ -92,10 +92,11 @@ with an error code, the reason and the failed step. See
 ## Remote Work Items
 
 Pick **Implement remotely** from an Issue's kebab menu on Repos, or use the
-`implementRemotely` GraphQL mutation. The menu shows the action only when remote
-execution is configured, GitHub is the Issue Tracker and OpenCode is the
-effective Agent Backend. It is disabled, with the reason, while anything else is
-missing, such as the bootstrap task. Remote Work Items carry a **Remote** badge.
+`implementRemotely` GraphQL mutation. The menu shows the action only when the
+Harness was started with `--experimental`, remote execution is configured,
+GitHub is the Issue Tracker and OpenCode is the effective Agent Backend. It is
+disabled, with the reason, while anything else is missing, such as the bootstrap
+task. Remote Work Items carry a **Remote** badge.
 
 The request is rejected, without creating a Work Item or a MicroVM, unless
 remote execution is configured, GitHub is the Issue Tracker, OpenCode is the

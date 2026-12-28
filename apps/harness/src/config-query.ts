@@ -20,6 +20,7 @@ export const configSelection = {
   maxConcurrentAgentTurns: true,
   maxConcurrentWorkItems: true,
   providerRecoveryMaxWaitMs: true,
+  experimental: true,
   remoteExecution: {
     profile: true,
     region: true,

@@ -203,12 +203,58 @@ After(async () => {
   checkout = undefined
   // Clear the AWS profile first: nothing that fails below may leave it behind.
   writeControlFile(readLiveHarnessState(), CONTROL_FILES.awsConfig, "")
+  writeControlFile(readLiveHarnessState(), CONTROL_FILES.experimental, "1")
   try {
     await seedLiveHarnessAndRestart(RESTORE_CONFIG)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+const restartHarness = async (experimental: boolean) => {
+  writeControlFile(
+    readLiveHarnessState(),
+    CONTROL_FILES.experimental,
+    experimental ? "1" : "0",
+  )
+  await seedLiveHarnessAndRestart("")
+}
+
+When("the Harness restarts without --experimental", () => restartHarness(false))
+When("the Harness restarts with --experimental", () => restartHarness(true))
+
+const openSettings = async (page: Page) => {
+  await page.goto("/settings")
+  const dialog = page.getByRole("dialog", { name: "Harness settings" })
+  await expect(
+    dialog.getByRole("button", { name: "Save settings" }),
+  ).toBeEnabled()
+  return dialog
+}
+
+Then(
+  "Settings omits remote execution and keeps the saved configuration on Save",
+  async ({ page }) => {
+    const dialog = await openSettings(page)
+    await expect(
+      dialog.getByLabel("Configure AWS Lambda MicroVMs"),
+    ).toHaveCount(0)
+    await expect(dialog.getByLabel("AWS profile")).toHaveCount(0)
+    await dialog.getByRole("button", { name: "Save settings" }).click()
+    await expect(dialog).toBeHidden()
+  },
+)
+
+Then(
+  "Settings shows the saved remote execution configuration",
+  async ({ page }) => {
+    const dialog = await openSettings(page)
+    await expect(
+      dialog.getByLabel("Configure AWS Lambda MicroVMs"),
+    ).toBeChecked()
+    await expect(dialog.getByLabel("AWS profile")).toHaveValue("runtime")
+  },
+)
 
 const openMenu = async (
   page: Page,
