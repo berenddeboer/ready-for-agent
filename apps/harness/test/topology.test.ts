@@ -30,19 +30,19 @@ describe("single application server topology", () => {
       const launcher = fileURLToPath(
         new URL("../src/server/run-dev.ts", import.meta.url),
       )
-      const launch = (args: string[], experimental: string | undefined) => {
+      const env = { ...process.env }
+      delete env.READY_FOR_AGENT_EXPERIMENTAL
+      const launch = (args: string[], overrides: NodeJS.ProcessEnv = {}) => {
         const result = Bun.spawnSync([process.execPath, launcher, ...args], {
           cwd,
-          env: { ...process.env, READY_FOR_AGENT_EXPERIMENTAL: experimental },
+          env: { ...env, ...overrides },
         })
         expect(result.exitCode, result.stderr.toString()).toBe(0)
         return result.stdout.toString().trim()
       }
-      expect(
-        launch(["--allowed-hosts", ".ts.net", "--experimental"], undefined),
-      ).toBe("1")
-      expect(launch([], undefined)).toBe("unset")
-      expect(launch([], "1")).toBe("1")
+      expect(launch(["--allowed-hosts", ".ts.net", "--experimental"])).toBe("1")
+      expect(launch([])).toBe("unset")
+      expect(launch([], { READY_FOR_AGENT_EXPERIMENTAL: "1" })).toBe("1")
     } finally {
       await rm(cwd, { recursive: true, force: true })
     }
