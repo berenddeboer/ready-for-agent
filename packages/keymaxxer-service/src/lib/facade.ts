@@ -1,4 +1,8 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto"
+import { existsSync } from "node:fs"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
@@ -168,6 +172,7 @@ type DialogLaneOptions = {
  * A waiter aborted before it acquires the lane is removed and never runs `fn`.
  * Once `fn` starts (forwarded upstream), abort does not stop `fn` and does not
  * clear shared vault state — the result may simply never be delivered.
+ * `fn` holds the lane until it settles or calls `release`, whichever is first.
  */
 const makeDialogLane = () => {
   type Entry = {
@@ -181,7 +186,7 @@ const makeDialogLane = () => {
 
   const removeFromQueue = (entry: Entry) => {
     const index = queue.indexOf(entry)
-    if (index >= 0) queue.splice(index)
+    if (index >= 0) queue.splice(index, 1)
   }
 
   const startNext = () => {
@@ -198,7 +203,7 @@ const makeDialogLane = () => {
   }
 
   return async <T>(
-    fn: () => Promise<T>,
+    fn: (release: () => void) => Promise<T>,
     options: DialogLaneOptions = {},
   ): Promise<T> => {
     const { signal, onQueueWait } = options
@@ -211,10 +216,10 @@ const makeDialogLane = () => {
       onQueueWait?.()
     }
 
-    await new Promise<void>((resolve, reject) => {
+    const acquired = await new Promise<Entry>((resolve, reject) => {
       const entry: Entry = {
         proceed: () => {
-          resolve()
+          resolve(entry)
         },
         fail: (error) => {
           reject(error)
@@ -245,12 +250,46 @@ const makeDialogLane = () => {
       startNext()
     })
 
-    try {
-      return await fn()
-    } finally {
+    const release = () => {
+      // A later holder may own the lane by now.
+      if (active !== acquired) return
       active = null
       startNext()
     }
+    try {
+      return await fn(release)
+    } finally {
+      release()
+    }
+  }
+}
+
+const START_NOTICE_POLL_MS = 20
+
+/**
+ * Run `command` with a first line that reports when it starts. Keymaxxer has no
+ * signal for a closed prompt, but it only starts a command once every prompt
+ * for it is answered. The line is short because the approval dialog shows only
+ * the first 200 characters of a command.
+ */
+const withStartNotice = async <T>(
+  command: string,
+  onStart: () => void,
+  run: (command: string) => Promise<T>,
+): Promise<T> => {
+  const dir = await mkdtemp(join(tmpdir(), "rfa-"))
+  const notice = join(dir, "s")
+  const poll = setInterval(() => {
+    if (!existsSync(notice)) return
+    clearInterval(poll)
+    onStart()
+  }, START_NOTICE_POLL_MS)
+  try {
+    // `true`, unlike `:`, lets the command continue if the file can't be made.
+    return await run(`true >'${notice.replaceAll("'", `'"'"'`)}'\n${command}`)
+  } finally {
+    clearInterval(poll)
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined)
   }
 }
 
@@ -512,7 +551,7 @@ export const startKeymaxxerFacade = async (
       }
 
       return await dialogLane(
-        async () => {
+        async (release) => {
           // Cancellation travels over HTTP and can race the previous
           // approval. Never dispatch an expired read in that gap.
           if (deadlineMs !== undefined && now() >= deadlineMs) {
@@ -529,6 +568,11 @@ export const startKeymaxxerFacade = async (
           // cannot know if Keymaxxer will dialog, and that line spam looks stuck after
           // Allow-session. Unlock waits stay in unlockProbe only.
           try {
+            if (name === "keymaxxer_run" && typeof args.command === "string") {
+              return await withStartNotice(args.command, release, (command) =>
+                callUpstream(name, { ...args, command }, deadlineMs),
+              )
+            }
             return await callUpstream(name, args, deadlineMs)
           } catch {
             // callUpstream already logs and converts timeouts; remaining throws

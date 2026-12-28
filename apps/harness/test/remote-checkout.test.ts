@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Effect, Schema } from "effect"
-import { SecretName } from "@ready-for-agent/keymaxxer-service"
+import { KeymaxxerError, SecretName } from "@ready-for-agent/keymaxxer-service"
 import { startOwnedOpenCodeServer } from "@ready-for-agent/opencode"
 import {
   type MachineConnection,
@@ -576,3 +576,26 @@ for (const mode of [
   "missing-image",
 ])
   test(`remote checkout: ${mode}`, () => scenario(mode), 30_000)
+
+test.each([
+  ["Keymaxxer sidecar request failed: timed out", /Keymaxxer was busy.*Retry/],
+  [
+    "Keymaxxer sidecar request failed",
+    /^Could not send the configured GitHub credential through Keymaxxer\.$/,
+  ],
+])("credential send failure: %s", async (message, expected) => {
+  await expect(
+    sendCheckoutCredential({
+      secret: "REPOSITORY_TOKEN",
+      cwd: tmpdir(),
+      url: `https://${endpointHost}/checkout`,
+      headers: {},
+      keymaxxer: {
+        runWithSecrets: () =>
+          Effect.fail(
+            new KeymaxxerError({ operation: "runWithSecrets", message }),
+          ),
+      },
+    }),
+  ).rejects.toThrow(expected)
+})

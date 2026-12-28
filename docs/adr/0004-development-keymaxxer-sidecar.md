@@ -11,8 +11,26 @@ Ready for Agent uses a shared backend Keymaxxer Service that never exposes raw s
 ## Serialization boundaries
 
 The Sidecar's human-dialog lane prevents competing vault unlock and approval
-dialogs; it is not a GitHub request queue. The Harness-owned, process-local
-**GitHub Operation Coordinator** admits a complete Keymaxxer-backed GitHub
+dialogs; it is not a GitHub request queue. An operation holds the lane only
+while it may still prompt, so commands run at the same time once they have
+started, across all Repositories.
+
+Keymaxxer does not report whether it will prompt, or whether the operator chose
+"Allow once" or "Allow session". It does start a command only after every prompt
+for it is answered. The Sidecar therefore puts a short **start notice** line in
+front of each `keymaxxer_run` command, which creates a private temporary file,
+and releases the lane when that file appears or the call settles. The
+consequences are:
+
+- The line is visible in the approval dialog and in Keymaxxer's audit log.
+- "Allow once", denial and a vault that locks again need no special handling,
+  because the Sidecar never guesses whether a secret is still approved.
+- A new command, even an approved one, waits while another operation's prompt is
+  open. `keymaxxer_add` holds the lane until it finishes.
+- If sending the token for a remote launch times out while waiting, the error
+  says that Keymaxxer was busy and suggests Retry.
+
+The Harness-owned, process-local **GitHub Operation Coordinator** admits a complete Keymaxxer-backed GitHub
 operation before secret lookup and helper dispatch, and keeps its permit until
 the helper settles. The Sidecar remains responsible only for vault interaction
 and named-secret injection, so it neither owns coordinator state nor derives

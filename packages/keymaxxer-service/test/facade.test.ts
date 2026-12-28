@@ -838,6 +838,178 @@ describe("Keymaxxer MCP facade security surface", () => {
     }
   })
 
+  /**
+   * A keyholder that prompts for a secret until it is allowed for the session,
+   * then runs the command in a real shell, as Keymaxxer does.
+   */
+  const promptingKeyholder = (allow: "once" | "session") => {
+    const approved = new Set<string>()
+    const prompts: Array<{ secret: string; answer: () => void }> = []
+    let open = 0
+    let maxOpen = 0
+    const upstream: KeymaxxerUpstreamClient = {
+      callTool: async ({ name, arguments: args }) => {
+        if (name === "keymaxxer_list") return listResult()
+        const secret = String((args.secrets as string[])[0])
+        if (!approved.has(secret)) {
+          open += 1
+          maxOpen = Math.max(maxOpen, open)
+          await new Promise<void>((resolve) =>
+            prompts.push({ secret, answer: resolve }),
+          )
+          open -= 1
+          if (allow === "session") approved.add(secret)
+        }
+        const proc = Bun.spawn(["/bin/sh", "-c", String(args.command)], {
+          stdout: "pipe",
+        })
+        const stdout = await new Response(proc.stdout).text()
+        const exitCode = await proc.exited
+        return {
+          content: [
+            {
+              type: "text",
+              text: `exit_code: ${exitCode}\n--- stdout ---\n${stdout}\n--- stderr ---\n`,
+            },
+          ],
+          isError: exitCode !== 0,
+        }
+      },
+      close: async () => {},
+    }
+    return { approved, prompts, upstream, maxOpen: () => maxOpen }
+  }
+
+  const until = async (condition: () => boolean) => {
+    for (let i = 0; i < 200 && !condition(); i++) await Bun.sleep(10)
+    expect(condition()).toBe(true)
+  }
+
+  const withKeyholder = async (
+    upstream: KeymaxxerUpstreamClient,
+    use: (
+      run: (
+        secret: string,
+        command: string,
+        signal?: AbortSignal,
+      ) => Promise<string>,
+      logs: string[],
+    ) => Promise<void>,
+  ) => {
+    const logs: string[] = []
+    const facade = await startKeymaxxerFacade({
+      host: "127.0.0.1",
+      port: 0,
+      createUpstream: async () => upstream,
+      onBootstrapUrl: () => {},
+      log: (message) => {
+        logs.push(message)
+      },
+    })
+    try {
+      const { client, transport } = await connectClient(facade.url)
+      try {
+        await use(
+          async (secret, command, signal) =>
+            toolText(
+              await client.callTool(
+                {
+                  name: "keymaxxer_run",
+                  arguments: { command, secrets: [secret] },
+                },
+                undefined,
+                { signal },
+              ),
+            ),
+          logs,
+        )
+      } finally {
+        await transport.close()
+      }
+    } finally {
+      await facade.stop()
+    }
+  }
+
+  test("a fast approved command finishes while a slow one is still running", async () => {
+    const keyholder = promptingKeyholder("session")
+    keyholder.approved.add("REPO_A").add("REPO_B")
+    await withKeyholder(keyholder.upstream, async (run) => {
+      let slowDone = false
+      const slow = run("REPO_A", "sleep 1; echo slow; exit 3").then((text) => {
+        slowDone = true
+        return text
+      })
+      expect(await run("REPO_B", "echo fast")).toContain("fast")
+      expect(slowDone).toBe(false)
+      const text = await slow
+      expect(text).toContain("exit_code: 3")
+      expect(text).toContain("slow")
+    })
+  })
+
+  test.each(["once", "session"] as const)(
+    "never shows two approval prompts at once (allow %s)",
+    async (allow) => {
+      const keyholder = promptingKeyholder(allow)
+      await withKeyholder(keyholder.upstream, async (run, logs) => {
+        const first = run("REPO_A", "sleep 0.5; echo first")
+        await until(() => keyholder.prompts.length === 1)
+        const second = run("REPO_B", "echo second")
+        await until(() =>
+          logs.some((line) => line.includes("waiting for dialog lane")),
+        )
+        expect(keyholder.prompts).toHaveLength(1)
+
+        // The second prompt opens once the first command starts, not ends.
+        let firstDone = false
+        void first.then(() => {
+          firstDone = true
+        })
+        keyholder.prompts[0]?.answer()
+        await until(() => keyholder.prompts.length === 2)
+        expect(firstDone).toBe(false)
+        keyholder.prompts[1]?.answer()
+        expect(await second).toContain("second")
+        expect(await first).toContain("first")
+
+        const again = run("REPO_A", "echo again")
+        if (allow === "once") {
+          await until(() => keyholder.prompts.length === 3)
+          keyholder.prompts[2]?.answer()
+        }
+        expect(await again).toContain("again")
+        expect(keyholder.prompts).toHaveLength(allow === "once" ? 3 : 2)
+        expect(keyholder.maxOpen()).toBe(1)
+      })
+    },
+  )
+
+  test("cancelling one waiter keeps the operations queued behind it", async () => {
+    const keyholder = promptingKeyholder("once")
+    await withKeyholder(keyholder.upstream, async (run, logs) => {
+      const waiting = () =>
+        logs.filter((line) => line.includes("waiting for dialog lane")).length
+      const first = run("REPO_A", "echo first")
+      await until(() => keyholder.prompts.length === 1)
+      const abort = new AbortController()
+      const cancelled = run("REPO_B", "echo cancelled", abort.signal)
+      await until(() => waiting() === 1)
+      const last = run("REPO_C", "echo last")
+      await until(() => waiting() === 2)
+
+      abort.abort()
+      await expect(cancelled).rejects.toBeDefined()
+      await Bun.sleep(30)
+      keyholder.prompts[0]?.answer()
+      expect(await first).toContain("first")
+      await until(() => keyholder.prompts.length === 2)
+      expect(keyholder.prompts[1]?.secret).toBe("REPO_C")
+      keyholder.prompts[1]?.answer()
+      expect(await last).toContain("last")
+    })
+  })
+
   test("cancelling one session does not cancel another session's in-flight run", async () => {
     let runCalls = 0
     let releaseRun!: () => void
