@@ -51,8 +51,8 @@ import {
   RemoteCheckout,
   createRemoteCheckout,
   describeRemoteRecovery,
+  makeRequireRemoteCheckout,
   removeRemoteCheckout,
-  requireRemoteCheckout,
   terminateRemoteCheckout,
 } from "./remote-checkout.js"
 import {
@@ -242,6 +242,8 @@ export const LifecycleStepsLive = Layer.effect(
         ),
       )
     }
+
+    const requireRemoteCheckout = yield* withServices(makeRequireRemoteCheckout)
 
     return LifecycleSteps.of({
       requireRemoteCheckout: (repositoryId) =>

@@ -1,12 +1,10 @@
 import { type ReactNode, useEffect, useState } from "react"
 import { formatIssueDisplayId } from "@ready-for-agent/lifecycle-model"
-import { ImplementRemotelyMenuItem } from "./implement-remotely-menu-item.js"
 import { cx, ui } from "./ui.js"
 
 export type IssueActionsMenuProps = {
   readonly displayId: string
   readonly issueId: string
-  readonly repositoryId: string
   readonly canImplement: boolean
   readonly canQueue: boolean
   readonly implementPending: boolean
@@ -29,7 +27,6 @@ export type IssueActionsMenuProps = {
 export function IssueActionsMenu({
   displayId,
   issueId,
-  repositoryId,
   canImplement,
   canQueue,
   implementPending,
@@ -130,11 +127,15 @@ export function IssueActionsMenu({
                 Build only
               </button>
               {onImplementRemotely !== null && (
-                <ImplementRemotelyMenuItem
-                  repositoryId={repositoryId}
-                  pending={implementPending}
-                  onSelect={() => runMenuAction(onImplementRemotely)}
-                />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={ui.menuItem}
+                  disabled={implementPending}
+                  onClick={() => runMenuAction(onImplementRemotely)}
+                >
+                  Implement remotely
+                </button>
               )}
             </>
           )}

@@ -94,14 +94,19 @@ with an error code, the reason and the failed step. See
 Pick **Implement remotely** from an Issue's kebab menu on Repos, or use the
 `implementRemotely` GraphQL mutation. The menu shows the action only when the
 Harness was started with `--experimental`, remote execution is configured,
-GitHub is the Issue Tracker and OpenCode is the effective Agent Backend. It is
-disabled, with the reason, while anything else is missing, such as the bootstrap
-task. Remote Work Items carry a **Remote** badge.
+GitHub is the Issue Tracker and OpenCode is the effective Agent Backend. If
+anything else is missing, such as the bootstrap task, the start is refused with
+the reason and can be retried. Remote Work Items carry a **Remote** badge.
 
 The request is rejected, without creating a Work Item or a MicroVM, unless
 remote execution is configured, GitHub is the Issue Tracker, OpenCode is the
 effective Agent Backend and the default branch has a root `mise.toml` with a
 `bootstrap` task. The usual start rules also apply.
+
+The first start in a Repository fetches the default branch to check the
+`bootstrap` task, which can take a while in a large Repository. Later starts
+reuse a successful check until the Harness restarts, or the Repository or the
+remote execution settings change. A failed check is repeated on the next start.
 
 A remote Work Item takes no local machine capacity. It launches and bootstraps
 its MicroVM, then implements, runs the pre-commit hook and reviews there with

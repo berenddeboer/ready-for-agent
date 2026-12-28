@@ -1740,14 +1740,6 @@ export interface WorkItemLifecycleShape {
     repositoryId: string,
     nativeId: string,
   ) => Effect.Effect<WorkItemRecord, ImplementNowError>
-  /**
-   * Why this Repository cannot run Implement Remotely, or null when it can.
-   * Reads the default branch without running repository code. The Issue and
-   * the Agent Backend are checked when work starts.
-   */
-  readonly remoteExecutionProblem: (
-    repositoryId: string,
-  ) => Effect.Effect<string | null, DatabaseError>
   /** MicroVM details and estimated AWS cost, without attempts for local work. */
   readonly remoteUsage: (
     workItemId: string,
@@ -12369,23 +12361,6 @@ export const makeWorkItemLifecycleLive = (
         })
       })
 
-      const remoteExecutionProblem = Effect.fn(
-        "WorkItemLifecycle.remoteExecutionProblem",
-      )(function* (repositoryId: string) {
-        const repository = (yield* db.listRepositories).find(
-          ({ id }) => id === repositoryId,
-        )
-        return yield* requireRemoteExecution(
-          repositoryId,
-          liveIssueTracker(repository),
-        ).pipe(
-          Effect.as(null),
-          Effect.catchTag("RemoteExecutionUnavailableError", ({ message }) =>
-            Effect.succeed(message),
-          ),
-        )
-      })
-
       /**
        * Parent command: for every open direct child, either adopt the existing
        * unfinished Work Item (set Merge Mode Always only) or create a new one
@@ -12801,7 +12776,6 @@ export const makeWorkItemLifecycleLive = (
         updateWorkItemExecutionProfile,
         implementLocally,
         implementRemotely,
-        remoteExecutionProblem,
         remoteUsage: (workItemId) => loadRemoteUsage(sql, workItemId),
         remoteStatistics: (filter) => loadRemoteStatistics(sql, filter),
         implementAllWithAutoMerge,

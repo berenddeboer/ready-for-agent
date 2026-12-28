@@ -4065,7 +4065,6 @@ export function RepositoryIssueRow({
           <IssueActionsMenu
             displayId={issue.displayId}
             issueId={issue.id}
-            repositoryId={repository.id}
             canImplement={canImplementNow}
             canImplementCiRepair={canImplementCiRepair}
             canQueue={canQueueNow}

@@ -34,12 +34,6 @@ type Query {
   config: Config!
   remoteExecutionOptions: RemoteExecutionOptions!
   """
-  Why this Repository cannot run Implement Remotely, such as a missing bootstrap
-  task, or null when it can. Fetches the default branch from origin and runs no
-  repository code. The Issue and Agent Backend are checked when work starts.
-  """
-  remoteExecutionProblem(repositoryId: ID!): String
-  """
   MicroVM details and estimated AWS cost of one Work Item, from recorded
   observations. Without attempts before its first launch and for local work.
   """

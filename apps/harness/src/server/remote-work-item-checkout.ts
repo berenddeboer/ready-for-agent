@@ -502,15 +502,16 @@ export const remoteWorkItemCheckoutLayer = (options: {
         )
 
       return {
-        requireReady: (repository, miseConfig) =>
-          Effect.gen(function* () {
-            if (miseConfig === null || !declaresBootstrap(miseConfig))
-              return yield* new RemoteExecutionUnavailableError({
-                message:
-                  "The GitHub default branch must contain a root mise.toml declaring a bootstrap task.",
-              })
-            yield* prerequisites(repository)
-          }),
+        requireBootstrap: (miseConfig) =>
+          miseConfig !== null && declaresBootstrap(miseConfig)
+            ? Effect.void
+            : Effect.fail(
+                new RemoteExecutionUnavailableError({
+                  message:
+                    "The GitHub default branch must contain a root mise.toml declaring a bootstrap task.",
+                }),
+              ),
+        requireReady: (repository) => Effect.asVoid(prerequisites(repository)),
         launch: ({ workItemId, repository, branch }) =>
           prerequisites(repository).pipe(
             Effect.mapError(stepFailure),
