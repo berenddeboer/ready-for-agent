@@ -387,6 +387,127 @@ describe("sidecar-backed Keymaxxer layer", () => {
     }
   })
 
+  test("a failed request leaves one in progress alone and closes its session afterwards", async () => {
+    const started = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<void>()
+    const upstream = mockUpstream()
+    const facade = await startKeymaxxerFacade({
+      host: "127.0.0.1",
+      port: 0,
+      createUpstream: async () => ({
+        ...upstream,
+        callTool: async (input) => {
+          if (String(input.arguments.command).includes("slow-command")) {
+            started.resolve()
+            await finish.promise
+          }
+          return upstream.callTool(input)
+        },
+      }),
+      onBootstrapUrl: () => {},
+      log: () => {},
+    })
+    // Stands in for a sidecar that answers one request with HTTP 500.
+    let failNextList = false
+    const proxy = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      idleTimeout: 0,
+      fetch: async (request) => {
+        const body = await request.text()
+        if (failNextList && body.includes("keymaxxer_list")) {
+          failNextList = false
+          return new Response(`leaked ${request.url}`, { status: 500 })
+        }
+        const url = new URL(request.url)
+        return fetch(new URL(url.pathname, facade.url), {
+          method: request.method,
+          headers: request.headers,
+          body: body === "" ? undefined : body,
+          signal: request.signal,
+        })
+      },
+    })
+    const path = new URL(facade.url).pathname
+    const runtime = ManagedRuntime.make(
+      sidecarKeymaxxerLayer(`http://127.0.0.1:${proxy.port}${path}`),
+    )
+
+    try {
+      const keymaxxer = await runtime.runPromise(KeymaxxerService)
+      const slow = runtime.runPromise(
+        keymaxxer.runWithSecrets({
+          command: "slow-command",
+          cwd: "/tmp",
+          secrets: ["PRESENT_SECRET"],
+          timeoutMs: 1_000,
+        }),
+      )
+      await started.promise
+
+      failNextList = true
+      const error = await runtime.runPromise(
+        Effect.flip(keymaxxer.hasSecret("PRESENT_SECRET")),
+      )
+      expect(error).toMatchObject({
+        message: "Keymaxxer sidecar request failed",
+        reason: "HTTP 500",
+      })
+      expect(JSON.stringify(error)).not.toContain(path)
+
+      // The next request connects again while the old session is still in use.
+      expect(
+        await runtime.runPromise(keymaxxer.hasSecret("PRESENT_SECRET")),
+      ).toBe(true)
+      expect(facade.activeHttpSessionCount()).toBe(2)
+
+      finish.resolve()
+      expect(await slow).toMatchObject({ exitCode: 0, stdout: "ok" })
+      while (facade.activeHttpSessionCount() > 1) await Bun.sleep(5)
+      expect(
+        await runtime.runPromise(keymaxxer.hasSecret("PRESENT_SECRET")),
+      ).toBe(true)
+      expect(facade.activeHttpSessionCount()).toBe(1)
+    } finally {
+      finish.resolve()
+      await runtime.dispose()
+      expect(facade.activeHttpSessionCount()).toBe(0)
+      await proxy.stop(true)
+      await facade.stop()
+    }
+  })
+
+  test("connects again after a connection could not be made", async () => {
+    let attempts = 0
+    const names = await Effect.runPromise(
+      Effect.gen(function* () {
+        const keymaxxer = yield* KeymaxxerService
+        const error = yield* Effect.flip(keymaxxer.hasSecret("PRESENT_SECRET"))
+        expect(error).toMatchObject({
+          operation: "connect",
+          reason: "ConnectionRefused",
+        })
+        return yield* keymaxxer.hasSecret("PRESENT_SECRET")
+      }).pipe(
+        Effect.provide(
+          sidecarKeymaxxerLayer("http://127.0.0.1:6057/capability/mcp", {
+            createClient: async () => {
+              attempts += 1
+              if (attempts === 1) {
+                throw Object.assign(new Error("Unable to connect"), {
+                  code: "ConnectionRefused",
+                })
+              }
+              return mockUpstream()
+            },
+          }),
+        ),
+      ),
+    )
+    expect(names).toBe(true)
+    expect(attempts).toBe(2)
+  })
+
   test("disposing one client leaves another client on the shared unlocked vault session", async () => {
     let upstreamCloseCalls = 0
     let listCalls = 0

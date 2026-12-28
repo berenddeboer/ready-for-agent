@@ -107,11 +107,21 @@ export class KeymaxxerError extends Schema.TaggedError<KeymaxxerError>()(
   {
     operation: Schema.String,
     message: Schema.String,
+    /** Underlying cause for logs. Never holds secrets, commands or URLs. */
+    reason: Schema.optionalKey(Schema.String),
   },
 ) {}
 
-export const keymaxxerError = (operation: string, message: string) =>
-  new KeymaxxerError({ operation, message })
+export const keymaxxerError = (
+  operation: string,
+  message: string,
+  reason?: string,
+) =>
+  new KeymaxxerError({
+    operation,
+    message,
+    ...(reason === undefined ? {} : { reason }),
+  })
 
 export const decodeSecretName = (
   operation: string,
