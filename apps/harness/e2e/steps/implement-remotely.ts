@@ -37,6 +37,19 @@ const REMOTE_TITLE = "Already running remotely"
 
 let checkout: string | undefined
 
+/**
+ * Harness settings are shared with every later scenario. Keep a copy in the
+ * database, so restoring them does not depend on Agent Model validation.
+ */
+const SAVE_CONFIG =
+  "CREATE TABLE IF NOT EXISTS e2e_saved_config AS SELECT * FROM config;"
+const RESTORE_CONFIG = `
+  ${SAVE_CONFIG}
+  DELETE FROM config;
+  INSERT INTO config SELECT * FROM e2e_saved_config;
+  DROP TABLE e2e_saved_config;
+`
+
 const git = (...args: string[]) =>
   execFileSync("git", [
     "-c",
@@ -84,7 +97,15 @@ Given(
     const now = Date.now()
     const ids = repositories.map(({ number }) => `'${id("repo", number)}'`)
     await seedLiveHarnessAndRestart(`
-      UPDATE config SET remote_execution = NULL, default_model = '${model}';
+      ${SAVE_CONFIG}
+      UPDATE config SET
+        remote_execution = NULL,
+        selected_agent_backend = 'opencode',
+        agent_backend_configured_at = ${now},
+        default_model = '${model}',
+        default_thinking_level = NULL,
+        review_model = NULL,
+        review_thinking_level = NULL;
       DELETE FROM remote_checkout_interval WHERE attempt_id = 'rfa-e2e-remote';
       DELETE FROM remote_checkout_attempt WHERE id = 'rfa-e2e-remote';
       DELETE FROM work_item WHERE repository_id IN (${ids});
@@ -146,7 +167,7 @@ Given(
   },
 )
 
-const setRemoteExecution = async (remoteExecution: object | null) => {
+const setRemoteExecution = async (remoteExecution: object) => {
   const { config } = await graphqlRequest<{ config: Record<string, unknown> }>(
     `query { config {
       selectedAgentBackend defaultModel defaultThinkingLevel reviewModel
@@ -178,10 +199,15 @@ Given("remote execution is configured", async () => {
 
 After(async () => {
   if (checkout === undefined) return
-  rmSync(checkout, { recursive: true, force: true })
+  const root = checkout
   checkout = undefined
-  await setRemoteExecution(null)
+  // Clear the AWS profile first: nothing that fails below may leave it behind.
   writeControlFile(readLiveHarnessState(), CONTROL_FILES.awsConfig, "")
+  try {
+    await seedLiveHarnessAndRestart(RESTORE_CONFIG)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 
 const openMenu = async (
