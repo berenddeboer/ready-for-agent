@@ -72,6 +72,8 @@ const reviewerOf = (name: string) =>
 const isOutputOf =
   (run: AutomatedReviewerRun) =>
   (entry: AutomatedReviewFeedbackEntry): boolean =>
+    // Two reviewers missing from the list are not the same reviewer.
+    reviewerOf(run.name) !== undefined &&
     reviewerOf(run.name) === reviewerOf(entry.author) &&
     ((run.workflowRunId !== null &&
       entry.workflowRunId === run.workflowRunId) ||

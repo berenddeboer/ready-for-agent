@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest"
 import {
   AUTOMATED_REVIEW_FEEDBACK_CHAR_LIMIT,
   type AutomatedReviewFeedbackRequest,
+  selectAutomatedReviewFeedback,
 } from "../src/lib/automated-review-feedback.js"
 import { makeGitHubServiceFromToken } from "../src/lib/github-service-live.js"
 
@@ -194,6 +195,39 @@ describe("automated review feedback", () => {
       _tag: "available",
       entries: [{ commit: earlier }],
     })
+  })
+
+  it("does not take two unlisted reviewers for the same one", () => {
+    expect(
+      selectAutomatedReviewFeedback({
+        pullRequestNumber: 5130,
+        headSha: head,
+        title: "",
+        body: "",
+        runs: [
+          {
+            name: "Acme review",
+            current: true,
+            workflowRunId: null,
+            headSha: head,
+            startedAt: null,
+          },
+        ],
+        entries: [
+          {
+            kind: "formal_review",
+            author: "other-reviewer[bot]",
+            commit: head,
+            workflowRunId: null,
+            updatedAt: null,
+            state: "APPROVED",
+            path: null,
+            line: null,
+            body: "No findings.",
+          },
+        ],
+      })._tag,
+    ).toBe("unavailable")
   })
 
   it("does not name a commit it cannot establish", async () => {

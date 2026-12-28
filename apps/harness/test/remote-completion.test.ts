@@ -1405,7 +1405,7 @@ test("hands an unfinished review of an earlier commit to a person", () =>
         const parked = yield* drain(id)
         expect(parked.state).toBe("needs_human")
         expect(parked.failureMessage).toContain(
-          "was not made on the current commit",
+          "cannot be tied to the current commit",
         )
         // Neither rerun nor merged.
         expect(world.github).toEqual(["create draft"])
@@ -1436,7 +1436,7 @@ test("never merges on an earlier commit's unfinished review after repairing a fa
         const parked = yield* drain(id)
         expect(parked.state).toBe("needs_human")
         expect(parked.failureMessage).toContain(
-          "was not made on the current commit",
+          "cannot be tied to the current commit",
         )
         expect(world.github).toEqual(["create draft"])
       }),

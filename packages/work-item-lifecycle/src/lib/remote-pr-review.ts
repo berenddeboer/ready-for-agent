@@ -72,7 +72,7 @@ export const locateUnfinishedReview = (
 }
 
 export const unfinishedElsewhere = (workflowRunId: number): string =>
-  `the review of workflow run ${workflowRunId} is unfinished and was not made on the current commit`
+  `the review of workflow run ${workflowRunId} is unfinished and cannot be tied to the current commit`
 
 export const remotePrReviewUnavailableReason = (reason: string): string =>
   `The automated review of this pull request could not be assessed: ${reason.replace(/\.$/, "")}. Read the pull request on GitHub, then Retry checks to assess its latest review, or merge it yourself; the Harness then completes this Work Item.`
