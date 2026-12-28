@@ -1,11 +1,12 @@
 /**
  * Dev entry for `harness:dev`: preflight, then Vite.
  *
- * Nx forwards flags such as `--host` and `--allowed-hosts` to this process.
+ * Nx forwards flags such as `--host` and `--experimental` to this process.
  * Pass their values via the environment before spawning Vite.
  */
 import { spawn, spawnSync } from "node:child_process"
 import { parseAllowedHostsFlagFromArgv } from "./allowed-hosts.ts"
+import { experimentalEnvironment } from "./experimental.ts"
 import { parseHostFlagFromArgv, resolveListenHost } from "./listen-host.ts"
 
 /** Resolve bind host for dev (CLI flag wins over HOST env). */
@@ -42,9 +43,13 @@ const bunArgs = (script: string) => [
 
 const main = () => {
   applyDevListenHostEnv(process.env, process.argv)
-  const allowedHosts = parseAllowedHostsFlagFromArgv(process.argv.slice(2))
+  const args = process.argv.slice(2)
+  const allowedHosts = parseAllowedHostsFlagFromArgv(args)
   if (allowedHosts !== undefined) {
     process.env.ALLOWED_HOSTS = allowedHosts
+  }
+  if (args.includes("--experimental")) {
+    Object.assign(process.env, experimentalEnvironment(true))
   }
 
   const preflight = spawnSync(
