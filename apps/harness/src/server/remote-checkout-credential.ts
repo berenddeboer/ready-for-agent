@@ -45,8 +45,14 @@ export async function sendCheckoutCredential({
         command: `printf '%s' "$${secret}" | curl -q --config ${quote(file)} --proto '=https' --silent --max-time 12 --output /dev/null --write-out '%{http_code}' --data-binary @- 2>/dev/null`,
       }),
       { signal },
-    ).catch(() => {
+    ).catch((error: unknown) => {
       signal?.throwIfAborted()
+      // The command itself stops after 15 seconds and still returns a result,
+      // so a timeout means Keymaxxer never got to it.
+      if (error instanceof Error && /timed out/i.test(error.message))
+        throw new Error(
+          "Keymaxxer was busy with another operation or waiting for approval, so the GitHub credential was not sent in time. Answer any open Keymaxxer prompt, then use Retry.",
+        )
       throw new Error(
         "Could not send the configured GitHub credential through Keymaxxer.",
       )

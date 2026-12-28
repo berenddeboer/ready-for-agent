@@ -41,9 +41,9 @@ result; transport, protocol, and execution failures use `KeymaxxerError`.
   an already-forwarded operation is not replayed and does not clear shared vault
   approvals. Operator logs distinguish dialog-lane queue wait, execution failure,
   and timeout without logging secret names, values, command output, or capability
-  URLs. Dialog-capable ops still share one serialized dialog lane (concurrent
-  already-approved runs are not implemented yet; many GitHub helper calls queue
-  on that lane).
+  URLs. Dialog-capable ops share one serialized dialog lane. A `keymaxxer_run`
+  leaves it as soon as its command starts, which a line added in front of the
+  command reports, so started commands run concurrently (ADR 0004).
 - `runKeymaxxerSidecarProcess()` — sidecar process body (listen, bootstrap URL,
   signals). Uses zod only for MCP SDK tool `inputSchema` registration; Effect
   client payloads use Schema.

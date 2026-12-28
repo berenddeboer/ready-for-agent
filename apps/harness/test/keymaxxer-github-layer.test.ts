@@ -1727,7 +1727,8 @@ describe("Keymaxxer-backed GitHub layer", () => {
                         },
                       ],
                     }
-                  const command = String(args.command)
+                  // The sidecar puts its start notice on the first line.
+                  const command = String(args.command).replace(/^.*\n/, "")
                   dispatched.push(command)
                   if (command === "holder") {
                     started.resolve()
