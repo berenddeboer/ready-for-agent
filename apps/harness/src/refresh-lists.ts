@@ -1,7 +1,5 @@
 import type { Query, QueryClient, QueryKey } from "@tanstack/react-query"
 
-export const kanbanStatusQueryKeyPrefix = ["kanban-status"] as const
-
 // TanStack stops retrying failed reads when the observer unmounts.
 export const liveReadOptions = {
   networkMode: "always",

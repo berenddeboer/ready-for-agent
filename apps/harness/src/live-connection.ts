@@ -9,7 +9,7 @@ type Activity = { readonly kind: "chunk" | "comment" | "next" }
 
 type Subscriber = {
   readonly kind: LiveChange["kind"]
-  readonly changes: ReadableStreamDefaultController<string>
+  readonly changes: ReadableStreamDefaultController<LiveChange>
   readonly onActivity: ((info: Activity) => void) | undefined
 }
 
@@ -23,12 +23,13 @@ type Connection = {
 
 /**
  * Follows one kind of change. `onChange` gets the Repository's id, or an empty
- * string when the change is to the Repositories as a whole.
+ * string when the change is to the Repositories as a whole. For the Pipeline it
+ * gets the new revision.
  */
-export type LiveChangeStream = (input: {
+export type LiveChangeStream<Change = string> = (input: {
   signal: AbortSignal
   onConnected: () => void | Promise<void>
-  onChange: (repositoryId: string) => void | Promise<void>
+  onChange: (change: Change) => void | Promise<void>
   onActivity?: (info: Activity) => void
 }) => Promise<RepositoryLiveStreamEnd>
 
@@ -63,11 +64,9 @@ export const createLiveConnection = ({
       fetch,
       staleAfterMs,
       onConnected: ready.resolve,
-      onChange: ({ kind, repositoryId }) => {
-        for (const subscriber of subscribers) {
-          if (subscriber.kind === kind) {
-            subscriber.changes.enqueue(repositoryId ?? "")
-          }
+      onChange: (change) => {
+        for (const { kind, changes } of subscribers) {
+          if (kind === change.kind) changes.enqueue(change)
         }
       },
       onActivity: (info) => {
@@ -95,7 +94,10 @@ export const createLiveConnection = ({
   }
 
   const follow =
-    (kind: LiveChange["kind"]): LiveChangeStream =>
+    <Change>(
+      kind: LiveChange["kind"],
+      read: (change: LiveChange) => Change,
+    ): LiveChangeStream<Change> =>
     async ({ signal, onConnected, onChange, onActivity }) => {
       signal.throwIfAborted()
       current ??= open()
@@ -104,7 +106,7 @@ export const createLiveConnection = ({
       const aborted = Promise.withResolvers<never>()
 
       let subscriber: Subscriber | undefined
-      const changes = new ReadableStream<string>({
+      const changes = new ReadableStream<LiveChange>({
         start: (controller) => {
           subscriber = { kind, changes: controller, onActivity }
           subscribers.add(subscriber)
@@ -129,7 +131,7 @@ export const createLiveConnection = ({
         while (!signal.aborted) {
           const { done, value } = await reader.read()
           if (done || signal.aborted) break
-          await onChange(value)
+          await onChange(read(value))
         }
         return connection.ended
       }
@@ -141,10 +143,15 @@ export const createLiveConnection = ({
       }
     }
 
+  const repository = ({ repositoryId }: LiveChange) => repositoryId ?? ""
   return {
-    streamRepositoryChanges: follow("REPOSITORIES"),
-    streamIssuesChanged: follow("ISSUES"),
-    streamWorkItemsChanged: follow("WORK_ITEMS"),
+    streamRepositoryChanges: follow("REPOSITORIES", repository),
+    streamIssuesChanged: follow("ISSUES", repository),
+    streamWorkItemsChanged: follow("WORK_ITEMS", repository),
+    streamPipelineChanges: follow(
+      "PIPELINE",
+      ({ pipelineRevision }) => pipelineRevision ?? undefined,
+    ),
   }
 }
 
@@ -153,4 +160,5 @@ export const {
   streamRepositoryChanges,
   streamIssuesChanged,
   streamWorkItemsChanged,
+  streamPipelineChanges,
 } = createLiveConnection()

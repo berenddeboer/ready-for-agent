@@ -20,9 +20,13 @@ describe("Live change stream", () => {
   test("parses GraphQL SSE events and Yoga heartbeat comments", () => {
     expect(
       parseSubscriptionEvent(
-        'event: next\ndata: {"data":{"liveChanges":{"kind":"REPOSITORIES","repositoryId":null}}}',
+        'event: next\ndata: {"data":{"liveChanges":{"kind":"REPOSITORIES","repositoryId":null,"pipelineRevision":null}}}',
       ),
-    ).toEqual({ kind: "REPOSITORIES", repositoryId: null })
+    ).toEqual({
+      kind: "REPOSITORIES",
+      repositoryId: null,
+      pipelineRevision: null,
+    })
     expect(parseSubscriptionEvent("event: complete")).toBe("complete")
     expect(parseSubscriptionEvent(": keep-alive")).toBe("comment")
     expect(parseSubscriptionEvent(":")).toBe("comment")

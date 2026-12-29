@@ -1996,6 +1996,13 @@ describe("Repository CI Gate observation", () => {
     await saveSelection(repository.id, ["161335", "269289"])
     expect((await fetchCiGate(repository.id)).status).toBe("CLOSED")
 
+    // Observing the same failures again changes nothing on the Pipeline.
+    const pipelineRevision = () =>
+      runtime.runPromise(Effect.flatMap(DbService, (db) => db.pipelineRevision))
+    const revision = await pipelineRevision()
+    await refresh(repository.id)
+    expect(await pipelineRevision()).toBe(revision)
+
     observe = () =>
       Effect.succeed({
         defaultBranch: "main",

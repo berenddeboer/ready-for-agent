@@ -53,6 +53,8 @@ export const stubDbService = (
   repositoryChanges: Stream.never,
   issueChanges: Stream.never,
   workItemChanges: Stream.never,
+  pipelineChanges: Stream.never,
+  pipelineRevision: Effect.succeed(0),
   notifyIssuesChanged: () => Effect.void,
   notifyWorkItemsChanged: () => Effect.void,
   notifyRepositoriesChanged: Effect.void,

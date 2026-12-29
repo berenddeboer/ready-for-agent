@@ -503,10 +503,22 @@ export interface DbServiceShape {
   readonly issueChanges: Stream.Stream<string>
   readonly workItemChanges: Stream.Stream<string>
   /**
-   * Publish that a repository's issue set changed. Issue mutations
+   * The new Pipeline revision, for each change that can affect a Pipeline card.
+   * Freshness times, unchanged Issues, credentials and PR counts are not such
+   * changes; they only reach the streams above.
+   */
+  readonly pipelineChanges: Stream.Stream<number>
+  /**
+   * Read this before reading the cards: they then include every change up to
+   * and including this revision.
+   */
+  readonly pipelineRevision: Effect.Effect<number>
+  /**
+   * Publish that a repository's issues were refreshed. Issue mutations
    * (`storeIssue`, `deleteIssue`, `markIssuesReconciled`) do **not** publish
    * automatically so batch reconciles can notify once; callers must invoke this
-   * after a successful mutation batch when subscribers should refresh.
+   * after a successful mutation batch when subscribers should refresh. The
+   * Pipeline is only told when an Issue was stored or deleted since last time.
    */
   readonly notifyIssuesChanged: (repositoryId: string) => Effect.Effect<void>
   readonly notifyWorkItemsChanged: (repositoryId: string) => Effect.Effect<void>
@@ -779,7 +791,20 @@ const workItemChangesKey = Symbol.for(
   "@ready-for-agent/db-service/work-item-changes",
 )
 
+const pipelineChangesKey = Symbol.for(
+  "@ready-for-agent/db-service/pipeline-changes",
+)
+
+type PipelineChanges = {
+  readonly revisions: PubSub.PubSub<number>
+  /** Starts at the clock so that a restarted Harness never counts backwards. */
+  revision: number
+  /** Repositories with Issue changes the Pipeline has not been told about. */
+  readonly unannouncedIssues: Set<string>
+}
+
 type InvalidationGlobal = typeof globalThis & {
+  [pipelineChangesKey]?: PipelineChanges
   [repositoryChangesKey]?: PubSub.PubSub<void>
   [issueChangesKey]?: PubSub.PubSub<string>
   [workItemChangesKey]?: PubSub.PubSub<string>
@@ -803,6 +828,28 @@ const getWorkItemChanges = (): PubSub.PubSub<string> => {
   return globalState[workItemChangesKey]
 }
 
+const getPipelineChanges = (): PipelineChanges => {
+  const globalState = globalThis as InvalidationGlobal
+  globalState[pipelineChangesKey] ??= {
+    revisions: Effect.runSync(PubSub.unbounded<number>()),
+    revision: Date.now(),
+    unannouncedIssues: new Set(),
+  }
+  return globalState[pipelineChangesKey]
+}
+
+const publishPipelineChanged = (): Effect.Effect<void> =>
+  Effect.suspend(() => {
+    const changes = getPipelineChanges()
+    changes.revision += 1
+    return PubSub.publish(changes.revisions, changes.revision)
+  }).pipe(Effect.asVoid)
+
+const recordIssuesChanged = (repositoryId: string): Effect.Effect<void> =>
+  Effect.sync(() => {
+    getPipelineChanges().unannouncedIssues.add(repositoryId)
+  })
+
 const publishRepositoryChanged = (): Effect.Effect<void> =>
   PubSub.publish(getRepositoryChanges(), undefined).pipe(Effect.asVoid)
 
@@ -810,10 +857,17 @@ const publishIssuesChanged = (repositoryId: string): Effect.Effect<void> =>
   Effect.gen(function* () {
     yield* PubSub.publish(getIssueChanges(), repositoryId)
     yield* PubSub.publish(getRepositoryChanges(), undefined)
+    // A failed reconciliation leaves its Issue changes for the next one to
+    // announce, even if that one finds nothing new.
+    if (getPipelineChanges().unannouncedIssues.delete(repositoryId)) {
+      yield* publishPipelineChanged()
+    }
   }).pipe(Effect.asVoid)
 
 const publishWorkItemsChanged = (repositoryId: string): Effect.Effect<void> =>
-  PubSub.publish(getWorkItemChanges(), repositoryId).pipe(Effect.asVoid)
+  PubSub.publish(getWorkItemChanges(), repositoryId).pipe(
+    Effect.andThen(publishPipelineChanged()),
+  )
 
 const repositoryChangesStream: Stream.Stream<void> = Stream.fromPubSub(
   getRepositoryChanges(),
@@ -826,6 +880,26 @@ const issueChangesStream: Stream.Stream<string> = Stream.fromPubSub(
 const workItemChangesStream: Stream.Stream<string> = Stream.fromPubSub(
   getWorkItemChanges(),
 )
+
+const pipelineChangesStream: Stream.Stream<number> = Stream.fromPubSub(
+  getPipelineChanges().revisions,
+)
+
+/** The parts of the CI Gate that Pipeline cards show or act on. */
+const pipelineCiGate = ({
+  observations,
+  activeIncident,
+}: CiGateSnapshotRecord): string =>
+  JSON.stringify([
+    observations
+      .filter(({ failureLatched }) => failureLatched)
+      .map(({ identity }) => identity),
+    activeIncident && [
+      activeIncident.id,
+      activeIncident.summary,
+      activeIncident.definitions.map(({ displayLabel }) => displayLabel),
+    ],
+  ])
 
 export const DbServiceLive = Layer.effect(
   DbService,
@@ -2008,6 +2082,8 @@ export const DbServiceLive = Layer.effect(
 
       const repository = toRepositoryRecord(row)
       yield* publishRepositoryChanged()
+      // Cards show the CI Gate selection and link to the forge project.
+      yield* publishPipelineChanged()
       return repository
     })
 
@@ -2368,8 +2444,11 @@ export const DbServiceLive = Layer.effect(
                          ORDER BY display_label COLLATE NOCASE, identity LIMIT 1)
                         IS ${expected.revision}
                 `.pipe(Effect.mapError(toDatabaseError))
-                if (current.length === 0) return false
+                if (current.length === 0) return null
               }
+              const before = pipelineCiGate(
+                yield* loadCiGateSnapshot(input.repositoryId),
+              )
               yield* sql
                 .unsafe(
                   `INSERT INTO ci_gate_state (
@@ -2442,7 +2521,10 @@ export const DbServiceLive = Layer.effect(
               for (const incident of input.incidentsToUpsert) {
                 yield* upsertIncident(incident, now)
               }
-              return true
+              const after = pipelineCiGate(
+                yield* loadCiGateSnapshot(input.repositoryId),
+              )
+              return { pipelineChanged: after !== before }
             }),
           )
           .pipe(
@@ -2463,12 +2545,13 @@ export const DbServiceLive = Layer.effect(
               return toDatabaseError(error as SqlError)
             }),
           )
-        if (!committed) {
+        if (committed === null) {
           return yield* new StaleCiGateSelectionError({
             repositoryId: input.repositoryId,
           })
         }
         yield* publishRepositoryChanged()
+        if (committed.pipelineChanged) yield* publishPipelineChanged()
       },
     )
 
@@ -2835,6 +2918,7 @@ export const DbServiceLive = Layer.effect(
               ? error
               : toDatabaseError(error),
           ),
+          Effect.tap(() => recordIssuesChanged(input.repositoryId)),
         )
     })
 
@@ -2960,6 +3044,7 @@ export const DbServiceLive = Layer.effect(
           [repositoryId, issueNumber],
         )
         .pipe(Effect.mapError(toDatabaseError))
+      yield* recordIssuesChanged(repositoryId)
     })
 
     const deleteIssueByNativeId = Effect.fn("DbService.deleteIssueByNativeId")(
@@ -2986,6 +3071,7 @@ export const DbServiceLive = Layer.effect(
             [repositoryId, issueTracker, nativeId],
           )
           .pipe(Effect.mapError(toDatabaseError))
+        yield* recordIssuesChanged(repositoryId)
       },
     )
 
@@ -3172,6 +3258,8 @@ export const DbServiceLive = Layer.effect(
       repositoryChanges: repositoryChangesStream,
       issueChanges: issueChangesStream,
       workItemChanges: workItemChangesStream,
+      pipelineChanges: pipelineChangesStream,
+      pipelineRevision: Effect.sync(() => getPipelineChanges().revision),
       notifyIssuesChanged,
       notifyWorkItemsChanged,
       notifyRepositoriesChanged: publishRepositoryChanged(),

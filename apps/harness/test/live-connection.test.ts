@@ -58,19 +58,47 @@ describe("Live connection", () => {
     const repositories = recorder()
     const issues = recorder()
     const workItems = recorder()
+    const pipeline = recorder()
     const done = Promise.all([
       live.streamRepositoryChanges(repositories.input),
       live.streamIssuesChanged(issues.input),
       live.streamWorkItemsChanged(workItems.input),
+      live.streamPipelineChanges({
+        ...pipeline.input,
+        onChange: (revision) => pipeline.input.onChange(String(revision)),
+      }),
     ])
     await settle()
     expect(connections).toHaveLength(1)
 
-    connections[0]?.send({ kind: "REPOSITORIES", repositoryId: null })
-    connections[0]?.send({ kind: "ISSUES", repositoryId: "a" })
-    connections[0]?.send({ kind: "WORK_ITEMS", repositoryId: "b" })
+    connections[0]?.send({
+      kind: "REPOSITORIES",
+      repositoryId: null,
+      pipelineRevision: null,
+    })
+    connections[0]?.send({
+      kind: "ISSUES",
+      repositoryId: "a",
+      pipelineRevision: null,
+    })
+    connections[0]?.send({
+      kind: "WORK_ITEMS",
+      repositoryId: "b",
+      pipelineRevision: null,
+    })
+    connections[0]?.send({
+      kind: "PIPELINE",
+      repositoryId: null,
+      pipelineRevision: 7,
+    })
     connections[0]?.end()
-    expect(await done).toEqual(["stream_ended", "stream_ended", "stream_ended"])
+    expect(await done).toEqual([
+      "stream_ended",
+      "stream_ended",
+      "stream_ended",
+      "stream_ended",
+    ])
+    expect(pipeline.log).toEqual(["connected", "7"])
     expect(repositories.log).toEqual(["connected", ""])
     expect(issues.log).toEqual(["connected", "a"])
     expect(workItems.log).toEqual(["connected", "b"])
@@ -87,7 +115,11 @@ describe("Live connection", () => {
     issues.abort()
     await expect(first).rejects.toThrow()
     expect(connections[0]?.signal?.aborted).toBe(false)
-    connections[0]?.send({ kind: "WORK_ITEMS", repositoryId: "b" })
+    connections[0]?.send({
+      kind: "WORK_ITEMS",
+      repositoryId: "b",
+      pipelineRevision: null,
+    })
     await settle()
     expect(workItems.log).toEqual(["connected", "b"])
 
@@ -120,7 +152,11 @@ describe("Live connection", () => {
 
     const rejoined = live.streamWorkItemsChanged(workItems.input)
     await settle()
-    connections[0]?.send({ kind: "WORK_ITEMS", repositoryId: "b" })
+    connections[0]?.send({
+      kind: "WORK_ITEMS",
+      repositoryId: "b",
+      pipelineRevision: null,
+    })
     await settle()
     expect(connections).toHaveLength(1)
     expect(workItems.log).toEqual(["connected", "b"])
@@ -141,8 +177,16 @@ describe("Live connection", () => {
       live.streamWorkItemsChanged(workItems.input),
     ])
     await settle()
-    connections[0]?.send({ kind: "ISSUES", repositoryId: "a" })
-    connections[0]?.send({ kind: "WORK_ITEMS", repositoryId: "b" })
+    connections[0]?.send({
+      kind: "ISSUES",
+      repositoryId: "a",
+      pipelineRevision: null,
+    })
+    connections[0]?.send({
+      kind: "WORK_ITEMS",
+      repositoryId: "b",
+      pipelineRevision: null,
+    })
     await settle()
     expect(issues.log).toEqual([])
     expect(workItems.log).toEqual(["connected", "b"])

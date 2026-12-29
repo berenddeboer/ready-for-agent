@@ -550,6 +550,10 @@ all configured Repositories; otherwise it is the filtered Repository.
 """
 type KanbanStatus {
   repository: Repository
+  """
+  Includes every PIPELINE live change up to and including this revision.
+  """
+  revision: Float!
   lanes: [KanbanLane!]!
 }
 
@@ -2246,15 +2250,18 @@ enum LiveChangeKind {
   REPOSITORIES
   ISSUES
   WORK_ITEMS
+  PIPELINE
 }
 
 """
 Something an open window shows has changed. repositoryId is null when the
-change is to the Repositories as a whole.
+change is not to one Repository. pipelineRevision is set for PIPELINE only: a
+KanbanStatus with the same or a later revision already includes the change.
 """
 type LiveChange {
   kind: LiveChangeKind!
   repositoryId: ID
+  pipelineRevision: Float
 }
 
 type Subscription {

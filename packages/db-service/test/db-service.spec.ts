@@ -2486,6 +2486,125 @@ describe("DbService", () => {
       ))
   })
 
+  describe("Pipeline revision", () => {
+    /** Whether the Pipeline is told of a change made by `action`. */
+    const advances = <A, E, R>(action: Effect.Effect<A, E, R>) =>
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const before = yield* db.pipelineRevision
+        yield* action
+        return (yield* db.pipelineRevision) > before
+      })
+
+    const ciGateObservation = (
+      failureLatched: boolean,
+      observedAt: number,
+    ) => ({
+      identity: "ci",
+      lastObservedAt: new Date(observedAt),
+      lastRunIdentity: String(observedAt),
+      lastRunHtmlUrl: null,
+      lastHeadSha: null,
+      lastHeadRef: null,
+      lastEvent: null,
+      lastRawStatus: "completed",
+      lastRawConclusion: failureLatched ? "failure" : "success",
+      lastRunCreatedAt: null,
+      lastRunUpdatedAt: null,
+      failureLatched,
+      latchedRunIdentity: null,
+      latchedRunHtmlUrl: null,
+      observationError: null,
+      observationErrorKind: null,
+    })
+
+    it("ignores freshness, credentials, PR counts and unchanged Issues", () =>
+      runTest(
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const repo = yield* db.addRepository(sampleInput)
+          const refreshed = yield* db.issueChanges.pipe(
+            Stream.take(2),
+            Stream.runCollect,
+            Effect.forkChild,
+          )
+          yield* Effect.yieldNow
+          expect(
+            yield* advances(
+              Effect.gen(function* () {
+                yield* db.markIssuesReconciled(repo.id, new Date())
+                yield* db.notifyIssuesChanged(repo.id)
+                yield* db.notifyIssuesChanged(repo.id)
+                yield* db.saveRepositoryCredential(repo, true)
+                yield* db.recordGitHubAuthentication("failed")
+                yield* db.notifyRepositoriesChanged
+                const attempt = yield* db.beginPullRequestCount(repo)
+                if (attempt === null) throw new Error("no attempt")
+                yield* db.savePullRequestCount(attempt, 3)
+              }),
+            ),
+          ).toBe(false)
+          // Repos still hears about every refresh.
+          expect(yield* Fiber.join(refreshed)).toEqual([repo.id, repo.id])
+        }),
+      ))
+
+    it("announces Issue changes once, with the next notification", () =>
+      runTest(
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const repo = yield* db.addRepository(sampleInput)
+          const notify = db.notifyIssuesChanged(repo.id)
+          const store = db.storeIssue({
+            repositoryId: repo.id,
+            issueNumber: 42,
+            title: "Changed",
+            ...sampleIssueFields,
+            githubCreatedAt: new Date(0),
+          })
+          // A reconciliation that fails after this never notifies.
+          expect(yield* advances(store)).toBe(false)
+          expect(yield* advances(notify)).toBe(true)
+          expect(yield* advances(notify)).toBe(false)
+
+          yield* db.deleteIssue(repo.id, 42)
+          expect(yield* advances(notify)).toBe(true)
+          yield* store
+          yield* db.deleteIssueByNativeId(repo.id, "github", "42")
+          expect(yield* advances(notify)).toBe(true)
+        }),
+      ))
+
+    it("follows Work Items, settings and what cards show of the CI Gate", () =>
+      runTest(
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const repo = yield* db.addRepository(sampleInput)
+          const observe = (failureLatched: boolean, observedAt: number) =>
+            advances(
+              db.commitCiGateSnapshot({
+                repositoryId: repo.id,
+                defaultBranch: "main",
+                lastObservedAt: new Date(observedAt),
+                observations: [ciGateObservation(failureLatched, observedAt)],
+                incidentsToUpsert: [],
+              }),
+            )
+          expect(yield* advances(db.notifyWorkItemsChanged(repo.id))).toBe(true)
+          expect(
+            yield* advances(
+              db.updateRepositorySettings(settingsInput(repo.id)),
+            ),
+          ).toBe(true)
+          expect(yield* observe(false, 1)).toBe(false)
+          expect(yield* observe(false, 2)).toBe(false)
+          expect(yield* observe(true, 3)).toBe(true)
+          expect(yield* observe(true, 4)).toBe(false)
+          expect(yield* observe(false, 5)).toBe(true)
+        }),
+      ))
+  })
+
   describe("saved PR counts", () => {
     it("rejects the earlier count after a project round trip in one clock tick", () =>
       runTest(
