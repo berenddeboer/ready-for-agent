@@ -12,7 +12,14 @@ import {
   writeFile,
 } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { delimiter, isAbsolute, join, resolve } from "node:path"
+import {
+  basename,
+  delimiter,
+  dirname,
+  isAbsolute,
+  join,
+  resolve,
+} from "node:path"
 import { Duration, Effect, Exit, Redacted } from "effect"
 import { PlatformError, systemError } from "effect/PlatformError"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
@@ -24,8 +31,14 @@ import {
 import { type DirectCommand, directCommand } from "./windows-command.js"
 
 const CONTROL_TIMEOUT_MS = 3_000
-const INVOCATION_UNIT = /^rfa-inv-[a-f0-9]{24}-(\d+)-(\d+)-[a-f0-9-]+\.service$/
-const active = new Set<string>()
+const DEFAULT_GRACE_MS = 2_000
+/** A cgroup in the owner's service that holds the processes of one launch. */
+const INVOCATION_GROUP =
+  /^rfa-owner-\d+-\d+-[a-f0-9-]+\.service\/rfa-inv-[a-f0-9]{24}-[a-f0-9-]+$/
+const OWNER_UNIT = /^rfa-owner-(\d+)-(\d+)-[a-f0-9-]+\.service$/
+// Earlier versions gave every launch its own service. Those can still be running
+// or be recorded in the database after an upgrade.
+const LEGACY_UNIT = /^rfa-inv-[a-f0-9]{24}-(\d+)-(\d+)-[a-f0-9-]+\.service$/
 const failed = new Map<string, Map<string, () => Promise<void>>>()
 
 const control = (
@@ -55,11 +68,14 @@ const control = (
     )
   })
 
+const errorCode = (error: unknown) =>
+  typeof error === "object" && error !== null && "code" in error
+    ? error.code
+    : undefined
+
+// The kernel reports ENODEV when a cgroup disappears while its file is open.
 const missing = (error: unknown) =>
-  typeof error === "object" &&
-  error !== null &&
-  "code" in error &&
-  error.code === "ENOENT"
+  errorCode(error) === "ENOENT" || errorCode(error) === "ENODEV"
 
 const ownerIdentity = async (pid: number) => {
   try {
@@ -123,6 +139,85 @@ const removeEmptyGroup = async (
   }
 }
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+/** Send SIGTERM once to every process in the group, like systemd does. */
+const terminateGroup = async (path: string, deadline: number) => {
+  const signalled = new Set<number>()
+  const sweep = async (group: string): Promise<boolean> => {
+    let found = false
+    try {
+      const members = await readFile(join(group, "cgroup.procs"), "utf8")
+      for (const pid of members.split("\n").map(Number)) {
+        // The kernel lists processes outside our pid namespace as 0.
+        if (pid <= 1 || signalled.has(pid)) continue
+        signalled.add(pid)
+        found = true
+        try {
+          process.kill(pid, "SIGTERM")
+          // A stopped process only handles SIGTERM once it continues.
+          process.kill(pid, "SIGCONT")
+        } catch {
+          // Already gone, or not ours to signal. The forced kill covers it.
+        }
+      }
+      for (const entry of await readdir(group, { withFileTypes: true }))
+        if (entry.isDirectory() && (await sweep(join(group, entry.name))))
+          found = true
+    } catch (error) {
+      if (!missing(error)) throw error
+    }
+    return found
+  }
+  // Repeat for processes that were forked during the sweep. A command that
+  // ignores SIGTERM can keep forking, so leave it to the forced kill in time.
+  while ((await sweep(path)) && Date.now() < deadline);
+}
+
+// Kernel cgroup.kill is recursive and atomic with respect to concurrent forks.
+const forceKillGroup = async (path: string) => {
+  try {
+    await writeFile(join(path, "cgroup.kill"), "1")
+  } catch (error) {
+    if (!missing(error)) throw error
+  }
+}
+
+/** Kill what remains and remove the group, or fail if that cannot be verified. */
+const revokeGroup = async (path: string) => {
+  const deadline = Date.now() + 1_000
+  for (;;) {
+    if (!(await populated(path))) {
+      try {
+        return await removeEmptyGroup(path, deadline)
+      } catch (error) {
+        // A delayed launcher joined first. Kill it too.
+        if (errorCode(error) !== "EBUSY" || Date.now() >= deadline) throw error
+      }
+    } else if (Date.now() >= deadline)
+      throw new Error(
+        `Owned processes remain in ${path}; inspect ${join(path, "cgroup.procs")}`,
+      )
+    await forceKillGroup(path)
+    await sleep(10)
+  }
+}
+
+const stopGroup = async (path: string, graceMs: number) => {
+  try {
+    if (await populated(path)) {
+      const deadline = Date.now() + graceMs
+      await terminateGroup(path, deadline)
+      while ((await populated(path)) && Date.now() < deadline) await sleep(10)
+    }
+  } catch (error) {
+    // End the processes even when we cannot verify that they ended.
+    await forceKillGroup(path)
+    throw error
+  }
+  await revokeGroup(path)
+}
+
 const stopUnit = async (unit: string, graceMs: number, knownPath?: string) => {
   const path = knownPath ?? (await groupPath(unit))
   if (!path) return
@@ -137,22 +232,7 @@ const stopUnit = async (unit: string, graceMs: number, knownPath?: string) => {
   } catch {
     /* Verify and force-kill through the kernel even if the manager fails. */
   }
-  if (await populated(path)) {
-    // Kernel cgroup.kill is recursive and atomic with respect to concurrent forks.
-    try {
-      await writeFile(join(path, "cgroup.kill"), "1")
-    } catch (error) {
-      if (!missing(error)) throw error
-    }
-    const deadline = Date.now() + 1_000
-    while ((await populated(path)) && Date.now() < deadline)
-      await new Promise((r) => setTimeout(r, 20))
-    if (await populated(path))
-      throw new Error(
-        `Owned processes remain in ${path}; inspect systemctl --user status ${unit}`,
-      )
-  }
-  await removeEmptyGroup(path, Date.now() + 1_000)
+  await revokeGroup(path)
 }
 
 const ownershipError = (method: string, cwd: string, cause: unknown) =>
@@ -191,14 +271,17 @@ const checkRecordedInvocation = (receipt: InvocationReceipt, revoke: boolean) =>
       }
       const { unit, cgroupPath } = receipt
       if (
-        !INVOCATION_UNIT.test(unit) ||
+        !(INVOCATION_GROUP.test(unit) || LEGACY_UNIT.test(unit)) ||
         !cgroupPath.startsWith("/sys/fs/cgroup/") ||
         resolve(cgroupPath) !== cgroupPath ||
         !cgroupPath.endsWith(`/${unit}`)
       ) {
         throw new Error("Invalid recorded invocation boundary")
       }
-      if (revoke) return stopUnit(unit, 2_000, cgroupPath)
+      if (revoke)
+        return LEGACY_UNIT.test(unit)
+          ? stopUnit(unit, DEFAULT_GRACE_MS, cgroupPath)
+          : stopGroup(cgroupPath, DEFAULT_GRACE_MS)
       // Retry is read-only. Even an empty launch gate could admit a delayed
       // child, so require the original boundary to have disappeared.
       await access("/sys/fs/cgroup/cgroup.controllers")
@@ -221,7 +304,7 @@ export const verifyRecordedInvocationStopped = (receipt: InvocationReceipt) =>
   checkRecordedInvocation(receipt, false)
 
 // The anchor is independent of the Harness. Even SIGKILL of the Harness causes
-// systemd to stop this invocation after the identity-checked owner disappears.
+// systemd to stop its invocations after the identity-checked owner disappears.
 const anchorScript = `while IFS= read -r stat < "/proc/$1/stat"; do
   fields=\${stat##*) }
   set -- "$1" "$2" $fields
@@ -258,7 +341,6 @@ const makeStop = (
     stopping = end()
       .then(() => {
         stopped = true
-        active.delete(unit)
         failed.get(canonical)?.delete(unit)
       })
       .catch((error: unknown) => {
@@ -293,6 +375,8 @@ const probeCgroups = async (): Promise<string | undefined> => {
     }
     return undefined
   } catch (error) {
+    // Direct launch has no use for the service that this check started.
+    await stopOwnerService().catch(() => {})
     return `this host cannot use Linux cgroups (${error instanceof Error ? error.message : String(error)})`
   }
 }
@@ -347,37 +431,15 @@ const acquireBoundary = async (
     : acquireDirect(canonical, graceMs)
 }
 
-const acquireCgroup = async (
-  canonical: string,
-  graceMs: number,
-): Promise<InvocationBoundary> => {
+/**
+ * Start the one service that holds every invocation of this process, and
+ * return its cgroup path.
+ */
+const startOwnerService = async (): Promise<string> => {
   await access("/sys/fs/cgroup/cgroup.controllers")
-  const prefix = `rfa-inv-${createHash("sha256").update(canonical).digest("hex").slice(0, 24)}-`
   const identity = await ownerIdentity(process.pid)
   if (!identity) throw new Error("Cannot establish Harness process identity")
-  const units = await control("systemctl", [
-    "--user",
-    "list-units",
-    "--all",
-    "--plain",
-    "--no-legend",
-    `${prefix}*.service`,
-  ])
-  for (const line of units.split("\n")) {
-    const unit = line.trim().split(/\s+/)[0]
-    if (!unit || active.has(unit)) continue
-    const match = INVOCATION_UNIT.exec(unit)
-    if (
-      match &&
-      ((match[1] === String(process.pid) && match[2] === identity) ||
-        (await ownerIdentity(Number(match[1]))) !== match[2])
-    )
-      await stopUnit(unit, graceMs)
-  }
-  const unit = `${prefix}${process.pid}-${identity}-${randomUUID()}.service`
-  active.add(unit)
-  let path: string | undefined
-  const stop = makeStop(canonical, unit, () => stopUnit(unit, graceMs, path))
+  const unit = `rfa-owner-${process.pid}-${identity}-${randomUUID()}.service`
   try {
     await control("systemd-run", [
       "--user",
@@ -389,8 +451,12 @@ const acquireCgroup = async (
       "--property=Delegate=yes",
       "--property=KillMode=control-group",
       "--property=SendSIGKILL=yes",
-      `--property=TimeoutStopSec=${graceMs}ms`,
+      `--property=TimeoutStopSec=${DEFAULT_GRACE_MS}ms`,
       "--property=Restart=no",
+      // Invocations share this service, so do not make them share one service's
+      // task limit or end together when one runs out of memory.
+      "--property=TasksMax=infinity",
+      "--property=OOMPolicy=continue",
       "/bin/sh",
       "-c",
       `owner=$1; expected=$2; ${anchorScript}`,
@@ -398,25 +464,12 @@ const acquireCgroup = async (
       String(process.pid),
       identity,
     ])
-    path = await groupPath(unit)
+    const path = await groupPath(unit)
     if (!path) throw new Error(`No cgroup was created for ${unit}`)
-    await access(join(path, "cgroup.kill"), constants.W_OK)
-    // A dedicated leaf keeps payloads out of the delegated anchor's cgroup.
-    const payload = join(path, "payload")
-    await mkdir(payload)
-    await access(join(payload, "cgroup.procs"), constants.W_OK)
-    const receipt = { unit, cgroupPath: path }
-    return {
-      unit,
-      cwd: canonical,
-      membership: join(payload, "cgroup.procs"),
-      receipt: () => receipt,
-      attach: async () => {},
-      stop,
-    }
+    return path
   } catch (error) {
     try {
-      await stop()
+      await stopUnit(unit, DEFAULT_GRACE_MS)
     } catch (cleanupError) {
       throw new AggregateError(
         [error, cleanupError],
@@ -424,6 +477,109 @@ const acquireCgroup = async (
       )
     }
     throw error
+  }
+}
+
+let ownerService: Promise<string> | undefined
+
+const sharedOwnerService = (): Promise<string> => {
+  if (ownerService) return ownerService
+  const starting = startOwnerService()
+  ownerService = starting
+  // Let the next launch try again.
+  starting.catch(() => forgetOwnerService(starting))
+  return starting
+}
+
+const forgetOwnerService = (service: Promise<string>) => {
+  if (ownerService === service) ownerService = undefined
+}
+
+const stopOwnerService = async () => {
+  if (!ownerService) return
+  const path = await ownerService
+  ownerService = undefined
+  await stopUnit(basename(path), DEFAULT_GRACE_MS, path)
+}
+
+/**
+ * Create a group in the shared service. If something else stopped the service,
+ * for example a restarted user manager, start a new one and try once more.
+ */
+const createGroup = async (name: string, retry = true): Promise<string> => {
+  const service = sharedOwnerService()
+  const path = await service
+  const group = join(path, name)
+  try {
+    await mkdir(group)
+    // Without its watchdog, the service would not clean up after our crash.
+    // Check after mkdir, so that a later stop of the service includes the group.
+    if ((await readFile(join(path, "cgroup.procs"), "utf8")).trim())
+      return group
+    await removeEmptyGroup(group, Date.now() + 1_000)
+  } catch (error) {
+    if (!missing(error)) throw error
+  }
+  forgetOwnerService(service)
+  if (retry) return createGroup(name, false)
+  throw new Error(`The service that owns local commands stopped: ${path}`)
+}
+
+/**
+ * End what a dead owner left in this worktree. Its watchdog does the same, but
+ * a launch must not start before that has finished.
+ */
+const reapOrphans = async (
+  ownerPath: string,
+  prefix: string,
+  graceMs: number,
+) => {
+  const slice = dirname(ownerPath)
+  const isOrphaned = async ([, pid, startedAt]: RegExpExecArray) =>
+    (await ownerIdentity(Number(pid))) !== startedAt
+  for (const unit of await readdir(slice)) {
+    const owner = OWNER_UNIT.exec(unit)
+    if (owner && (await isOrphaned(owner))) {
+      const groups = await readdir(join(slice, unit)).catch(
+        (error: unknown) => {
+          if (missing(error)) return []
+          throw error
+        },
+      )
+      for (const group of groups)
+        if (group.startsWith(prefix))
+          await stopGroup(join(slice, unit, group), graceMs)
+    }
+    const legacy = unit.startsWith(prefix) ? LEGACY_UNIT.exec(unit) : null
+    if (legacy && (await isOrphaned(legacy)))
+      await stopUnit(unit, graceMs, join(slice, unit))
+  }
+}
+
+const acquireCgroup = async (
+  canonical: string,
+  graceMs: number,
+): Promise<InvocationBoundary> => {
+  const prefix = `rfa-inv-${createHash("sha256").update(canonical).digest("hex").slice(0, 24)}-`
+  await reapOrphans(await sharedOwnerService(), prefix, graceMs)
+  const path = await createGroup(`${prefix}${randomUUID()}`)
+  const unit = path.slice(dirname(dirname(path)).length + 1)
+  const stop = makeStop(canonical, unit, () => stopGroup(path, graceMs))
+  try {
+    await access(join(path, "cgroup.kill"), constants.W_OK)
+    await access(join(path, "cgroup.procs"), constants.W_OK)
+  } catch (error) {
+    await stop()
+    throw error
+  }
+  const receipt = { unit, cgroupPath: path }
+  return {
+    unit,
+    cwd: canonical,
+    membership: join(path, "cgroup.procs"),
+    receipt: () => receipt,
+    attach: async () => {},
+    stop,
   }
 }
 
@@ -438,7 +594,10 @@ export const acquireInvocation = (input: {
       try: () =>
         acquireBoundary(
           input.cwd,
-          Math.max(1, Duration.toMillis(input.forceKillAfter ?? "2 seconds")),
+          Math.max(
+            1,
+            Duration.toMillis(input.forceKillAfter ?? DEFAULT_GRACE_MS),
+          ),
         ),
       catch: (cause) => ownershipError("launch", input.cwd, cause),
     }),
