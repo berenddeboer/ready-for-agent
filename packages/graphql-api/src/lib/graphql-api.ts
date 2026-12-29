@@ -747,9 +747,10 @@ const toNativeResponse = (response: unknown): Response => {
 }
 
 const liveChange = (
-  kind: "REPOSITORIES" | "ISSUES" | "WORK_ITEMS",
+  kind: "REPOSITORIES" | "ISSUES" | "WORK_ITEMS" | "PIPELINE",
   repositoryId: string | null,
-) => ({ kind, repositoryId })
+  pipelineRevision: number | null = null,
+) => ({ kind, repositoryId, pipelineRevision })
 
 export const createGraphqlApi = <R>(
   runtime: ManagedRuntime.ManagedRuntime<GraphqlServices | R, unknown>,
@@ -1616,6 +1617,7 @@ export const createGraphqlApi = <R>(
               Effect.gen(function* () {
                 const db = yield* DbService
                 const lifecycle = yield* WorkItemLifecycle
+                const revision = yield* db.pipelineRevision
                 const repositories = yield* db.listRepositories
                 const filterRepositoryId = args.repositoryId ?? null
                 const filteredRepository =
@@ -1681,6 +1683,7 @@ export const createGraphqlApi = <R>(
                 }))
                 return {
                   repository: filteredRepository,
+                  revision,
                   lanes,
                 }
               }).pipe(Effect.withSpan("graphql-api.kanbanStatus")),
@@ -2080,6 +2083,13 @@ export const createGraphqlApi = <R>(
                       Stream.merge(
                         db.workItemChanges.pipe(
                           Stream.map((id) => liveChange("WORK_ITEMS", id)),
+                        ),
+                      ),
+                      Stream.merge(
+                        db.pipelineChanges.pipe(
+                          Stream.map((revision) =>
+                            liveChange("PIPELINE", null, revision),
+                          ),
                         ),
                       ),
                     ),

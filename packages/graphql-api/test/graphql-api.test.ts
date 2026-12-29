@@ -11917,6 +11917,7 @@ describe("GraphQL API", () => {
       repositoryChanges: Stream.make(undefined),
       issueChanges: Stream.make(repository.id),
       workItemChanges: Stream.make(repository.id),
+      pipelineChanges: Stream.make(7),
     })
 
     const response = await createGraphqlApi(runtime).fetch(
@@ -11927,7 +11928,8 @@ describe("GraphQL API", () => {
           "content-type": "application/json",
         },
         body: JSON.stringify({
-          query: "subscription { liveChanges { kind repositoryId } }",
+          query:
+            "subscription { liveChanges { kind repositoryId pipelineRevision } }",
         }),
       }),
     )
@@ -11935,9 +11937,14 @@ describe("GraphQL API", () => {
     expect(response.status).toBe(200)
     const body = await response.text()
     for (const change of [
-      { kind: "REPOSITORIES", repositoryId: null },
-      { kind: "ISSUES", repositoryId: repository.id },
-      { kind: "WORK_ITEMS", repositoryId: repository.id },
+      { kind: "REPOSITORIES", repositoryId: null, pipelineRevision: null },
+      { kind: "ISSUES", repositoryId: repository.id, pipelineRevision: null },
+      {
+        kind: "WORK_ITEMS",
+        repositoryId: repository.id,
+        pipelineRevision: null,
+      },
+      { kind: "PIPELINE", repositoryId: null, pipelineRevision: 7 },
     ]) {
       expect(body).toContain(
         `"data":${JSON.stringify({ liveChanges: change })}`,
@@ -13251,6 +13258,7 @@ describe("GraphQL API", () => {
       {
         listRepositories: Effect.succeed([repository]),
         listIssues: () => Effect.succeed([]),
+        pipelineRevision: Effect.succeed(7),
       },
       {},
       {
@@ -13263,6 +13271,7 @@ describe("GraphQL API", () => {
         query: `query {
           kanbanStatus {
             repository { id }
+            revision
             lanes { id label count workItems { workItem { id } } }
           }
         }`,
@@ -13273,6 +13282,7 @@ describe("GraphQL API", () => {
       data: {
         kanbanStatus: {
           repository: null,
+          revision: 7,
           lanes: [
             { id: "QUEUE", label: "Queue", count: 0, workItems: [] },
             { id: "BUILD", label: "Build", count: 0, workItems: [] },

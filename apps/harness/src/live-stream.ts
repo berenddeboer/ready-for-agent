@@ -1,13 +1,15 @@
 import { generateSubscriptionOp } from "@ready-for-agent/graphql-client"
 
 const operation = generateSubscriptionOp({
-  liveChanges: { kind: true, repositoryId: true },
+  liveChanges: { kind: true, repositoryId: true, pipelineRevision: true },
 })
 
 /** One change reported by the Harness. */
 export type LiveChange = {
-  readonly kind: "REPOSITORIES" | "ISSUES" | "WORK_ITEMS"
+  readonly kind: "REPOSITORIES" | "ISSUES" | "WORK_ITEMS" | "PIPELINE"
   readonly repositoryId: string | null
+  /** Set for PIPELINE only. */
+  readonly pipelineRevision: number | null
 }
 
 /**

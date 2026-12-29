@@ -9,6 +9,7 @@ import {
 import { Banner } from "./banner.js"
 import { githubConnectionQuery } from "./github-connection-query.js"
 import { followRepositoryIssuesLive } from "./refresh-issues-live.js"
+import { followPipelineLive } from "./refresh-pipeline-live.js"
 import {
   followRepositoryMembershipLive,
   liveUpdatesWarningPresentation,
@@ -66,6 +67,7 @@ export function RepositoryLiveUpdates({
       },
     })
     void followRepositoryWorkItemsLive(options)
+    void followPipelineLive(options)
     return () => controller.abort()
   }, [enabled, queryClient])
 

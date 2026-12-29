@@ -45,7 +45,8 @@ declare global {
   }
 }
 
-export type LiveChangeKind = "REPOSITORIES" | "ISSUES" | "WORK_ITEMS"
+export type LiveChangeKind =
+  "REPOSITORIES" | "ISSUES" | "WORK_ITEMS" | "PIPELINE"
 
 /** Runs in the page, so it must not use anything from this module. */
 const installProbe = (historyTitle: string) => {
@@ -120,7 +121,7 @@ const installProbe = (historyTitle: string) => {
     if (response.body === null) return response
     const stream = {
       open: true,
-      events: { REPOSITORIES: 0, ISSUES: 0, WORK_ITEMS: 0 },
+      events: { REPOSITORIES: 0, ISSUES: 0, WORK_ITEMS: 0, PIPELINE: 0 },
     }
     probe.streams.push(stream)
     const reader = response.body.getReader()
@@ -136,7 +137,7 @@ const installProbe = (historyTitle: string) => {
           }
           const text = decoder.decode(value, { stream: true })
           for (const [, kind] of text.matchAll(
-            /"kind":"(REPOSITORIES|ISSUES|WORK_ITEMS)"/g,
+            /"kind":"(REPOSITORIES|ISSUES|WORK_ITEMS|PIPELINE)"/g,
           )) {
             stream.events[kind as LiveChangeKind] += 1
           }

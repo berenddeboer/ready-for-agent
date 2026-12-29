@@ -4,7 +4,7 @@ import {
   type LiveChangeStream,
   streamWorkItemsChanged,
 } from "./live-connection.js"
-import { kanbanStatusQueryKeyPrefix, refreshLists } from "./refresh-lists.js"
+import { refreshLists } from "./refresh-lists.js"
 
 export const committedPullRequestsCountQueryKeyPrefix = [
   "committed-pull-requests-count",
@@ -14,8 +14,6 @@ export const committedPullRequestsCountQueryKeyPrefix = [
 export const completedWorkItemsHistoryQueryKeyPrefix = [
   "completed-work-items",
 ] as const
-
-export { kanbanStatusQueryKeyPrefix }
 
 const repositoriesQueryKey = ["repositories"] as const
 
@@ -165,7 +163,6 @@ export const followRepositoryWorkItemsLive = async ({
 
   const refresh = async (id: string) => {
     if (signal.aborted) return
-    void refreshLists(queryClient, kanbanStatusQueryKeyPrefix)
     // Do not await counts here: notifications can arrive in bursts, so
     // awaiting aggregates would serialize one full count refresh per event and
     // defeat coalescing under bursty lifecycle notifications.
@@ -184,7 +181,6 @@ export const followRepositoryWorkItemsLive = async ({
 
   const refreshAll = async () => {
     if (signal.aborted) return
-    void refreshLists(queryClient, kanbanStatusQueryKeyPrefix)
     await Promise.all([
       refreshLists(queryClient, ["work-items"]),
       // Connect/visibility still await active history so the open archive is current.

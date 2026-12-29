@@ -29,7 +29,10 @@ import type {
   WorkItem as GraphqlWorkItem,
 } from "@ready-for-agent/graphql-client"
 import { formatIssueDisplayId } from "@ready-for-agent/lifecycle-model"
-import { COMPLETED_WORK_ITEMS_DEFAULT_PAGE_SIZE as completedWorkItemsDefaultPageSize } from "@ready-for-agent/work-item-lifecycle/jobs-completed-window"
+import {
+  JOBS_COMPLETED_WINDOW_MS,
+  COMPLETED_WORK_ITEMS_DEFAULT_PAGE_SIZE as completedWorkItemsDefaultPageSize,
+} from "@ready-for-agent/work-item-lifecycle/jobs-completed-window"
 import { formatAgentBackendStatusLabel } from "./agent-backend-status-label.js"
 import { AgentBackendWarnings } from "./agent-backend-warnings.js"
 import { AgentModelSelect } from "./agent-model-select.js"
@@ -99,9 +102,10 @@ import {
 } from "./provider-recovery-status.js"
 import { liveReadOptions, refreshLists } from "./refresh-lists.js"
 import {
-  completedWorkItemsHistoryQueryKeyPrefix,
   kanbanStatusQueryKeyPrefix,
-} from "./refresh-work-items-live.js"
+  refreshPipeline,
+} from "./refresh-pipeline-live.js"
+import { completedWorkItemsHistoryQueryKeyPrefix } from "./refresh-work-items-live.js"
 import {
   emptyRelevantIssuesGuidance,
   refreshIssuesUnauthenticatedTitle,
@@ -426,6 +430,8 @@ export const repositoryIssueCardsQuery = (repositoryId: string) => ({
 /** Server `kanbanStatus` projection used by the visual board. */
 export type KanbanStatusProjection = {
   readonly repositoryId: string | null
+  /** Includes every live Pipeline change up to and including this one. */
+  readonly revision: number
   readonly lanes: readonly {
     readonly id: PipelineLaneId
     readonly label: string
@@ -434,15 +440,45 @@ export type KanbanStatusProjection = {
   }[]
 }
 
+const EXPIRED_CARD_RETRY_MS = 30_000
+
+/**
+ * Time until the oldest finished card leaves the server's rolling window, which
+ * happens without a live change. If this clock runs ahead of the server's, the
+ * card is still there after that: ask again only now and then.
+ */
+const untilNextCardExpires = (
+  board: KanbanStatusProjection | undefined,
+): number | false => {
+  const finishedAt = (board?.lanes ?? [])
+    .flatMap(({ workItems }) => workItems)
+    .filter(({ state }) => state === "COMPLETE" || state === "ABANDONED")
+    .map(({ stateReadyAt }) => Date.parse(stateReadyAt))
+  if (finishedAt.length === 0) return false
+  // The window still includes a card that is exactly as old as the window.
+  const remaining =
+    Math.min(...finishedAt) + JOBS_COMPLETED_WINDOW_MS + 1 - Date.now()
+  return remaining > 0 ? remaining : EXPIRED_CARD_RETRY_MS
+}
+
 // The server applies global source windows before filtering. Keep that
 // single projection in the cache and select a view for each observer.
 export const kanbanStatusQuery = (repositoryId: string | null) => ({
   ...liveReadOptions,
   queryKey: kanbanStatusQueryKeyPrefix,
+  // followPipelineLive catches up when the tab becomes visible.
+  refetchOnWindowFocus: false,
+  // Timers do not read while the tab is hidden.
+  refetchInterval: (query: {
+    state: { status: string; data?: KanbanStatusProjection }
+  }) =>
+    liveReadOptions.refetchInterval(query) ||
+    untilNextCardExpires(query.state.data),
   select: (board: KanbanStatusProjection): KanbanStatusProjection => {
     if (repositoryId === null) return board
     return {
       repositoryId,
+      revision: board.revision,
       lanes: board.lanes.map((lane) => {
         const workItems = lane.workItems.filter(
           (item) => item.repositoryId === repositoryId,
@@ -455,6 +491,7 @@ export const kanbanStatusQuery = (repositoryId: string | null) => ({
     const result = await reads.query({
       kanbanStatus: {
         repository: { id: true },
+        revision: true,
         lanes: {
           id: true,
           label: true,
@@ -481,6 +518,7 @@ export const kanbanStatusQuery = (repositoryId: string | null) => ({
     }
     return {
       repositoryId: status.repository?.id ?? null,
+      revision: status.revision,
       lanes,
     }
   },
@@ -529,7 +567,7 @@ export const completedWorkItemsHistoryQuery = (page: number) => ({
 })
 
 function refreshBoardAndIssues(client: QueryClient, repositoryId: string) {
-  void refreshLists(client, kanbanStatusQueryKeyPrefix)
+  void refreshPipeline(client)
   void refreshLists(client, ["issues", repositoryId])
 }
 

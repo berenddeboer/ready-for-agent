@@ -634,7 +634,11 @@ describe("IssueActionsMenu interaction", () => {
         try {
           const [repository] = await repositoriesQuery.queryFn()
           if (!repository) throw new Error("Missing test repository")
-          client.setQueryData(board.queryKey, { repositoryId: null, lanes: [] })
+          client.setQueryData(board.queryKey, {
+            repositoryId: null,
+            revision: 1,
+            lanes: [],
+          })
           const initialData = { issues: [issue], workItems: [] }
           const list = Promise.withResolvers<typeof initialData>()
           const reading = Promise.withResolvers<void>()

@@ -6,7 +6,7 @@ import {
   type RepositoryLiveStreamEnd,
   RepositorySubscriptionStaleError,
 } from "./live-stream.js"
-import { kanbanStatusQueryKeyPrefix, refreshLists } from "./refresh-lists.js"
+import { refreshLists } from "./refresh-lists.js"
 
 /**
  * Grace period before the live-updates warning is shown while the Repository
@@ -234,7 +234,6 @@ export const followRepositoryMembershipLive = async ({
   const scheduleCatchUp = (forGeneration: number) => {
     if (signal.aborted) return
     if (forGeneration !== generation) return
-    void refreshLists(queryClient, kanbanStatusQueryKeyPrefix)
     void refreshLists(queryClient, githubConnectionQueryKey)
     catchUpPending = true
     catchUpGeneration = forGeneration

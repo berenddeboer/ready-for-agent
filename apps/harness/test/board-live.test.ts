@@ -14,6 +14,7 @@ import {
   repositoryIssueCardsQuery,
 } from "../src/home-page-content.js"
 import { followRepositoryIssuesLive } from "../src/refresh-issues-live.js"
+import { followPipelineLive } from "../src/refresh-pipeline-live.js"
 import { followRepositoryWorkItemsLive } from "../src/refresh-work-items-live.js"
 import { repositoriesQuery } from "../src/repositories-query.js"
 import { expect, spyOn, test } from "bun:test"
@@ -49,11 +50,11 @@ test("live reads pass a 10-second deadline to fetch", async () => {
   }
 })
 
-function controlledStream() {
+function controlledStream<Change = string>() {
   type Handlers = {
     signal: AbortSignal
     onConnected: () => void | Promise<void>
-    onChange: (repositoryId: string) => void | Promise<void>
+    onChange: (change: Change) => void | Promise<void>
   }
   const ready = Promise.withResolvers<Handlers>()
   const disconnect = Promise.withResolvers<void>()
@@ -86,7 +87,7 @@ const createClient = () =>
     defaultOptions: { queries: { staleTime: 30_000, retry: false } },
   })
 
-test("Issue and Work Item bursts share a follow-up for the board and active lists", async () => {
+test("Issue and Work Item bursts share a follow-up for the active lists", async () => {
   const queryClient = createClient()
   const controller = new AbortController()
   const options = { queryClient, signal: controller.signal, retryDelayMs: 1 }
@@ -98,7 +99,6 @@ test("Issue and Work Item bursts share a follow-up for the board and active list
   ]
   const slow = Promise.withResolvers<string>()
   const observers = [
-    kanbanStatusQuery(null).queryKey,
     repositoryIssueCardsQuery("a").queryKey,
     ["issues", "a"],
     ["repositories"],
@@ -167,6 +167,7 @@ test("a filtered lane reflects the server's global failure window and count", as
           data: {
             kanbanStatus: {
               repository: null,
+              revision: size,
               lanes: [
                 {
                   id: "ATTENTION",
@@ -197,8 +198,8 @@ test("a stuck board request times out, retains data and retries while visible", 
   const queryClient = createClient()
   const board = kanbanStatusQuery(null)
   const controller = new AbortController()
-  const stream = controlledStream()
-  const live = followRepositoryIssuesLive({
+  const stream = controlledStream<number>()
+  const live = followPipelineLive({
     queryClient,
     signal: controller.signal,
     stream: stream.stream,
@@ -222,12 +223,12 @@ test("a stuck board request times out, retains data and retries while visible", 
     )
     .mockResolvedValueOnce(
       Response.json({
-        data: { kanbanStatus: { repository: null, lanes: [] } },
+        data: { kanbanStatus: { repository: null, revision: 2, lanes: [] } },
       }),
     )
   const observer = new QueryObserver(queryClient, {
     ...board,
-    initialData: { repositoryId: null, lanes: [] },
+    initialData: { repositoryId: null, revision: 1, lanes: [] },
   })
   const wasServer = environmentManager.isServer()
   environmentManager.setIsServer(() => false)
@@ -243,7 +244,7 @@ test("a stuck board request times out, retains data and retries while visible", 
       recovered.resolve()
   })
   try {
-    await (await stream.ready).onChange("a")
+    await (await stream.ready).onChange(2)
     await failed.promise
     expect(observer.getCurrentResult().data?.lanes).toEqual([])
     await recovered.promise

@@ -544,11 +544,14 @@ const observeRepositoryCiGateBody = Effect.fn("observeRepositoryCiGate.body")(
     const replaceObservation = (
       updated: CiGateDefinitionObservationRecord,
     ): CiGateDefinitionObservationRecord[] => {
-      const current = selectedObservations()
-      const without = current.filter(
+      const without = selectedObservations().filter(
         (observation) => observation.identity !== updated.identity,
       )
-      return [...without, updated]
+      // The incident summary lists failures in this order. Keep it the same
+      // whichever definition was observed last.
+      return [...without, updated].sort((left, right) =>
+        left.identity < right.identity ? -1 : 1,
+      )
     }
 
     for (const definition of definitions) {
