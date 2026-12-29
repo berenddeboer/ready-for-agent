@@ -43,9 +43,10 @@ export function RemoteExecutionSettings({
       {value && (
         <>
           <p className={ui.dialogFieldHint}>
-            Use only trusted repositories. Repository code can access the GitHub
-            token copied to the MicroVM. The token can remain valid after the VM
-            expires. The VM has outbound internet access.
+            Use only trusted repositories. The MicroVM receives your GitHub CLI
+            token with all of its permissions in every repository it can reach.
+            Repository code can read it and has internet access. The token stays
+            valid after the VM is gone.
           </p>
           {!options ? (
             <p role="status">

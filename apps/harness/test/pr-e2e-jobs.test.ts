@@ -149,24 +149,24 @@ describe("PR live e2e jobs (issue #999)", () => {
     ).toBe(true)
   })
 
-  test("the UI-history job does not require the fixture vault or a clone", async () => {
+  test("the UI-history job does not require a Forge token or a clone", async () => {
     const workflow = await loadPrWorkflow()
     const steps = workflow.jobs?.["harness-e2e-ui-history"]?.steps
     expect(steps).toBeDefined()
 
-    const mentionsVault = steps?.some(
+    const needsFixture = steps?.some(
       (step) =>
-        stepMentions(step, "E2E_KEYMAXXER_MASTER_KEY") ||
-        stepMentions(step, "KEYMAXXER_MASTER_KEY") ||
+        stepMentions(step, "E2E_GITHUB_TOKEN") ||
+        stepMentions(step, "E2E_GITLAB_TOKEN") ||
         stepMentions(step, "clone"),
     )
-    expect(mentionsVault).toBe(false)
+    expect(needsFixture).toBe(false)
     expect(
       steps?.some((step) => step.run?.includes("harness:e2e-live-forge")),
     ).toBe(false)
   })
 
-  test("the vault-free @no-backend suite still runs on a fork-safe job", async () => {
+  test("the @no-backend suite still runs on a fork-safe job", async () => {
     const workflow = await loadPrWorkflow()
     const uiHistory = workflow.jobs?.["harness-e2e-ui-history"]
     expect(
@@ -177,31 +177,20 @@ describe("PR live e2e jobs (issue #999)", () => {
     expect(uiHistory?.needs ?? []).not.toContain("harness-e2e-live-forge")
   })
 
-  test("the uninitialized-Keymaxxer suite still runs on a fork-safe job", async () => {
-    const workflow = await loadPrWorkflow()
-    const uiHistory = workflow.jobs?.["harness-e2e-ui-history"]
-    expect(
-      uiHistory?.steps?.some((step) =>
-        step.run?.includes("harness:e2e-no-vault"),
-      ),
-    ).toBe(true)
-  })
-
-  test("same-repo PRs fail closed when the live-Forge vault secret is missing", async () => {
+  test("same-repo PRs fail closed when the live-Forge GitHub token is missing", async () => {
     const workflow = await loadPrWorkflow()
     const steps = workflow.jobs?.["harness-e2e-live-forge"]?.steps
     expect(steps).toBeDefined()
 
-    const vaultCheck = steps?.find(
+    const tokenCheck = steps?.find(
       (step) =>
-        step.env?.E2E_KEYMAXXER_MASTER_KEY?.includes(
-          "secrets.E2E_KEYMAXXER_MASTER_KEY",
-        ) === true || step.run?.includes("E2E_KEYMAXXER_MASTER_KEY") === true,
+        step.env?.E2E_GITHUB_TOKEN?.includes("secrets.E2E_GITHUB_TOKEN") ===
+        true,
     )
-    expect(vaultCheck?.run).toBeDefined()
-    expect(vaultCheck?.run).toContain("github.repository")
-    expect(vaultCheck?.run).toMatch(/exit 1/)
-    expect(vaultCheck?.run).toContain("head.repo.full_name")
+    expect(tokenCheck?.run).toBeDefined()
+    expect(tokenCheck?.run).toContain("github.repository")
+    expect(tokenCheck?.run).toMatch(/exit 1/)
+    expect(tokenCheck?.run).toContain("head.repo.full_name")
   })
 
   test("required-check rollup still reflects both e2e jobs", async () => {

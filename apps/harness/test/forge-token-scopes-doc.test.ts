@@ -57,10 +57,9 @@ describe("published Forge token scopes doc", () => {
     expect(addRepo).toContain("docs/forge-token-scopes.md")
   })
 
-  test("repo-card token banners point at the same published list", () => {
+  test("the repo-card credential banner points at the same published list", () => {
     const home = readWorkspace("apps/harness/src/home-page-content.tsx")
     expect(home).toContain(publishedDocUrl)
-    expect(home).toContain("GitHub token required")
-    expect(home).toContain("GitLab authentication required")
+    expect(home).toContain("authentication required")
   })
 })

@@ -8,16 +8,17 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { BunServices } from "@effect/platform-bun"
-import { Effect, Layer, Schema } from "effect"
+import { Effect, Layer } from "effect"
 import { SqlClient } from "effect/sql"
 import { AgentBackend } from "@ready-for-agent/agent-backend"
 import { DatabaseTest } from "@ready-for-agent/db/test"
 import { DbService, DbServiceLive } from "@ready-for-agent/db-service"
 import {
-  KeymaxxerService,
-  SecretName,
-} from "@ready-for-agent/keymaxxer-service"
-import { Opencode, startOwnedOpenCodeServer } from "@ready-for-agent/opencode"
+  Opencode,
+  prepareRemoteSessionDirectory,
+  resolveRemoteCheckoutServer,
+  startTemporaryOpenCodeServer,
+} from "@ready-for-agent/opencode"
 import {
   type LifecycleStepContext,
   LifecycleSteps,
@@ -126,8 +127,8 @@ const openFixture = async () => {
           )
     },
   })
-  const vaultCalls: string[] = []
-  const vault = Bun.serve({
+  const hostToolCalls: string[] = []
+  const hostTools = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(request) {
@@ -136,19 +137,19 @@ const openFixture = async () => {
         return new Response(null, {
           status: request.method === "GET" ? 405 : 202,
         })
-      if (body.method === "tools/call") vaultCalls.push(body.params.name)
+      if (body.method === "tools/call") hostToolCalls.push(body.params.name)
       const result =
         body.method === "initialize"
           ? {
               protocolVersion: body.params.protocolVersion,
               capabilities: { tools: {} },
-              serverInfo: { name: "keymaxxer", version: "1" },
+              serverInfo: { name: "host", version: "1" },
             }
           : body.method === "tools/list"
             ? {
                 tools: [
                   {
-                    name: "keymaxxer_run",
+                    name: "host_run",
                     description: "Run",
                     inputSchema: { type: "object", properties: {} },
                   },
@@ -168,6 +169,14 @@ const openFixture = async () => {
     OPENCODE_DISABLE_AUTOUPDATE: "1",
     OPENCODE_DISABLE_MODELS_FETCH: "1",
     OPENCODE_CONFIG_CONTENT: JSON.stringify({
+      mcp: {
+        host: {
+          type: "remote",
+          url: `${hostTools.url.origin}/mcp`,
+          enabled: true,
+          oauth: false,
+        },
+      },
       providers: {
         scripted: {
           package: "@opencode/ai/providers/openai-compatible",
@@ -179,19 +188,39 @@ const openFixture = async () => {
   }
   for (const kind of ["CONFIG", "DATA", "STATE", "CACHE"])
     environment[`XDG_${kind}_HOME`] = join(root, kind.toLowerCase())
-  const keymaxxerMcpUrl = `${vault.url.origin}/mcp`
-  const owned = await startOwnedOpenCodeServer({
+  // Registered as the operator's shared service, which is how it is found.
+  const shared = await startTemporaryOpenCodeServer({
     binary,
-    keymaxxerMcpUrl,
-    environment,
+    env: environment,
     cwd: host,
-    remoteSessionDirectory: join(root, "remote-sessions"),
+  })
+  const info: { version: string; pid: number } = await (
+    await fetch(`${shared.baseUrl}/api/info`, { headers: shared.headers })
+  ).json()
+  const state = join(environment.XDG_STATE_HOME ?? "", "opencode")
+  await mkdir(state, { recursive: true })
+  await writeFile(
+    join(state, "service.json"),
+    JSON.stringify({
+      id: "ready-for-agent-contract",
+      version: info.version,
+      url: shared.baseUrl,
+      pid: info.pid,
+      password: shared.password,
+    }),
+  )
+  const remoteSessionDirectory = join(root, "remote-sessions")
+  await prepareRemoteSessionDirectory(remoteSessionDirectory)
+  const remoteCheckoutServer = resolveRemoteCheckoutServer({
+    binary,
+    environment,
+    remoteSessionDirectory,
   })
 
   let machine = `rfa-${crypto.randomUUID()}`
   let machineHome = workerHome
-  const machines = `${owned.baseUrl}/api/experimental/machine`
-  const headers = { ...owned.headers, "content-type": "application/json" }
+  const machines = `${shared.baseUrl}/api/experimental/machine`
+  const headers = { ...shared.headers, "content-type": "application/json" }
   const invite = async () => {
     const invited = await fetch(machines, {
       method: "POST",
@@ -288,26 +317,17 @@ const openFixture = async () => {
               return connection()
             },
           }),
-        openCodeServer: owned,
-        keymaxxerEnabled: true,
+        openCodeServer: remoteCheckoutServer,
+        githubToken: Effect.succeed("gho_contract"),
         attemptsDirectory: join(root, "attempts"),
-        cwd: host,
       }),
     ),
     Layer.provideMerge(
       Opencode.layer({
         binary,
         environment,
-        keymaxxerMcpUrl,
-        dedicatedServer: owned,
-      }),
-    ),
-    Layer.provide(
-      Layer.mock(KeymaxxerService, {
-        findSecret: () =>
-          Effect.succeed(
-            Schema.decodeUnknownSync(SecretName)("GITHUB_TOKEN_ACME_WIDGETS"),
-          ),
+        remoteCheckoutServer,
+        remoteSessionDirectory,
       }),
     ),
     Layer.provide(stubActiveAgentBackendLayer()),
@@ -328,8 +348,8 @@ const openFixture = async () => {
     script,
     subagentScript,
     requests,
-    vaultCalls,
-    owned,
+    hostToolCalls,
+    shared,
     aws,
     stopWorker: async () => {
       worker.kill()
@@ -339,9 +359,9 @@ const openFixture = async () => {
     dispose: async () => {
       worker.kill()
       await worker.exited
-      await owned.dispose()
+      await shared.dispose()
       provider.stop(true)
-      vault.stop(true)
+      hostTools.stop(true)
       await rm(root, { recursive: true, force: true })
     },
   }
@@ -354,7 +374,7 @@ const shell = (command: string): Reply => ({
 
 test("a remote Work Item is implemented, repaired and reviewed on its Machine", async () => {
   const fixture = await openFixture()
-  const { host, repo, workerHome, script, requests, vaultCalls } = fixture
+  const { host, repo, workerHome, script, requests, hostToolCalls } = fixture
   try {
     await Effect.runPromise(
       Effect.gen(function* () {
@@ -455,7 +475,7 @@ test("a remote Work Item is implemented, repaired and reviewed on its Machine", 
           {
             tool: "execute",
             input: {
-              code: "return await tools.keymaxxer.keymaxxer_run({})",
+              code: "return await tools.host.host_run({})",
             },
           },
           "Implemented.",
@@ -465,7 +485,7 @@ test("a remote Work Item is implemented, repaired and reviewed on its Machine", 
           throw new Error(JSON.stringify(implemented))
         context = { ...context, sessionId: implemented }
         expect(script).toEqual([])
-        expect(vaultCalls).toEqual([])
+        expect(hostToolCalls).toEqual([])
         const before = yield* steps.implementFingerprint!(
           context.worktreePath ?? "",
         )
@@ -564,9 +584,9 @@ test("a remote Work Item is implemented, repaired and reviewed on its Machine", 
         const history = yield* Effect.promise(async () =>
           (
             await fetch(
-              `${fixture.owned.baseUrl}/api/session/${implemented}/message?limit=100`,
+              `${fixture.shared.baseUrl}/api/session/${implemented}/message?limit=100`,
               {
-                headers: fixture.owned.headers,
+                headers: fixture.shared.headers,
               },
             )
           ).text(),

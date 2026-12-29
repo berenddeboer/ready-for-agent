@@ -351,7 +351,7 @@ test("collapsed repositories skip card reads until expansion and keep settings a
 })
 
 test.each([
-  ["github", "GitHub", "GitHub token required"],
+  ["github", "GitHub", "GitHub authentication required"],
   ["gitlab", "GitLab", "GitLab authentication required"],
   ["azure-devops", "Azure DevOps", "Azure DevOps authentication required"],
 ])(
@@ -367,8 +367,8 @@ test.each([
             forge,
             credential: {
               configured,
-              githubTokenSecretName: "TOKEN",
-              githubTokenCreationUrl: "https://example.com/token",
+              setupInstructions: "Sign in.",
+              tokenCreationUrl: "https://example.com/token",
             },
           },
         ],

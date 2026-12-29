@@ -400,14 +400,11 @@ try {
     PATH: restrictedBin,
     PORT: String(18_500 + Math.floor(Math.random() * 500)),
     SQLITE_DATABASE_PATH: databasePath,
-    KEYMAXXER_ENABLED: "false",
     NO_BROWSER: "1",
-    // Ensure Keymaxxer cannot be found via ambient PATH or entrypoint.
-    KEYMAXXER_ENTRYPOINT: "",
   }
 
-  // Assert product PATH cannot resolve bun/nx/keymaxxer/usage.
-  for (const forbidden of ["bun", "nx", "keymaxxer", "usage"] as const) {
+  // Assert product PATH cannot resolve bun/nx/usage.
+  for (const forbidden of ["bun", "nx", "usage"] as const) {
     const which = spawnSync(
       "bash",
       ["-lc", `command -v ${forbidden} || true`],

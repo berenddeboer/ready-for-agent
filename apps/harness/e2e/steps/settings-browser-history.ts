@@ -350,7 +350,7 @@ When(
     await expect(lifetime).toHaveValue("28800")
     await expect(dialog.getByText(/burst to 8 vCPU/)).toBeVisible()
     await expect(
-      dialog.getByText(/GitHub token.*after the VM expires.*outbound internet/),
+      dialog.getByText(/all of its permissions.*internet access/),
     ).toBeVisible()
     await expect(
       dialog.getByRole("option", { name: "remote-test" }),

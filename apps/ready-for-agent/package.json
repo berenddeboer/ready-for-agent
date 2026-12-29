@@ -33,12 +33,8 @@
   "dependencies": {
     "@effect/platform-bun": "4.2.1",
     "@ready-for-agent/agent-backend": "workspace:*",
-    "@ready-for-agent/azure-devops-service": "workspace:*",
     "@ready-for-agent/github-service": "workspace:*",
-    "@ready-for-agent/gitlab-service": "workspace:*",
     "@ready-for-agent/graphql-client": "workspace:*",
-    "@ready-for-agent/keymaxxer-service": "workspace:*",
-    "@ready-for-agent/linear-service": "workspace:*",
     "@ready-for-agent/lifecycle-model": "workspace:*",
     "@ready-for-agent/local-git": "workspace:*",
     "effect": "4.2.1"

@@ -22,13 +22,10 @@ import {
   type AutomatedReviewFeedback,
   type AutomatedReviewFeedbackEntry,
   type AutomatedReviewFeedbackRequest,
+  GitHubCliToken,
   GitHubRequestError,
   INCOMPLETE_AUTOMATED_REVIEW_SIGNATURE,
 } from "@ready-for-agent/github-service"
-import {
-  KeymaxxerService,
-  SecretName,
-} from "@ready-for-agent/keymaxxer-service"
 import { SqliteQueueServiceLive } from "@ready-for-agent/sqlite-queue-service"
 import {
   LOCAL_WORK,
@@ -307,15 +304,14 @@ const makeLayer = (world: World, baseUrl: string) => {
             }
           },
         },
-        openCodeServer: {
+        openCodeServer: Effect.succeed({
           baseUrl,
           headers: {},
           assertAvailable: () => undefined,
           remoteSessionDirectory: world.host,
-        },
-        keymaxxerEnabled: true,
+        }),
+        githubToken: Effect.succeed("ghp_operator"),
         attemptsDirectory: world.attempts,
-        cwd: world.host,
         awsBinary: world.aws.binary,
         reconnect: (microvm) =>
           reconnectRemoteCheckout({
@@ -324,14 +320,9 @@ const makeLayer = (world: World, baseUrl: string) => {
           }),
       }),
     ),
+    // A push must never take the token from the Harness host.
     Layer.provide(
-      // A push must never take the token from the Harness host.
-      Layer.mock(KeymaxxerService, {
-        findSecret: () =>
-          Effect.succeed(
-            Schema.decodeUnknownSync(SecretName)("GITHUB_TOKEN_ACME_WIDGETS"),
-          ),
-      }),
+      Layer.succeed(GitHubCliToken, () => Effect.die("must not be used")),
     ),
     Layer.provide(Layer.mock(AgentBackend, {})),
     Layer.provide(BunServices.layer),
@@ -703,6 +694,8 @@ test("repairs commit and push hooks in the MicroVM and opens one pull request", 
           prompt.includes("attempted to push"),
         )
         expect(push?.prompt).toContain("pre-push-refused")
+        expect(push?.prompt).toContain("Do not push or open a pull request.")
+        expect(push?.prompt).not.toContain("unavailable")
         for (const { prompt, cwd } of world.prompts) {
           expect(cwd).toBe(`${machine}:~/repo`)
           expect(prompt).not.toContain("GITHUB_TOKEN_ACME_WIDGETS")
@@ -734,7 +727,7 @@ test("reports a pull request GitHub did not open, and opens one on Retry", () =>
     )
   }))
 
-test("stops when GitHub rejects the MicroVM's token", () =>
+test("stops when GitHub rejects the login on the MicroVM", () =>
   withWorld(async (world) => {
     const implement = world.agent.pop()?.[1]
     world.agent.push([
@@ -784,9 +777,11 @@ test("assesses the merge risk of what a person pushed to the pull request", () =
     world.agent.unshift([
       "low enough risk",
       () => {
-        const ref = /origin\/rfa\/[^\s,]+/.exec(
-          world.prompts.at(-1)?.prompt ?? "",
-        )?.[0]
+        const prompt = world.prompts.at(-1)?.prompt ?? ""
+        expect(prompt).toContain("its checks with the gh CLI")
+        expect(prompt).toContain("Do not merge the pull request.")
+        expect(prompt).not.toContain("unavailable")
+        const ref = /origin\/rfa\/[^\s,]+/.exec(prompt)?.[0]
         assessed = git(world.repo, "rev-parse", ref ?? "missing")
         return reply("CLANKER_MERGE")
       },
@@ -1107,7 +1102,7 @@ for (const problem of ["check", "conflict"] as const) {
       )
     }))
 
-  test(`stops repairing a ${problem} when GitHub rejects the MicroVM's token`, () =>
+  test(`stops repairing a ${problem} when GitHub rejects the login on the MicroVM`, () =>
     withWorld((world) => {
       start(world)
       world.agent.unshift([
@@ -1125,7 +1120,7 @@ for (const problem of ["check", "conflict"] as const) {
           expect(failed.stepRuns.at(-1)).toMatchObject({
             status: "failed",
             reasonMessage: expect.stringContaining(
-              "GitHub rejected the MicroVM's token",
+              "GitHub rejected your GitHub CLI login on the MicroVM",
             ),
           })
           expect(world.prompts.at(-1)?.prompt).toContain(act)

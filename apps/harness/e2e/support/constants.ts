@@ -16,8 +16,6 @@ export const E2E_GRAPHQL_URL = playwrightSlot.graphqlUrl
 export const FIXTURE_GITHUB_OWNER = "berenddeboer"
 export const FIXTURE_GITHUB_REPO = "test-ready-for-agent"
 export const FIXTURE_GITHUB_REPOSITORY = `${FIXTURE_GITHUB_OWNER}/${FIXTURE_GITHUB_REPO}`
-export const FIXTURE_GITHUB_SECRET_NAME =
-  "GITHUB_TOKEN_BERENDDEBOER_TEST_READY_FOR_AGENT"
 
 export const GITHUB_SENTINEL_ISSUE_NUMBER = 22
 export const GITHUB_SENTINEL_ISSUE_TITLE =
@@ -32,13 +30,6 @@ export const FIXTURE_GITLAB_FORGE_HOST =
 export const FIXTURE_GITLAB_PROJECT_PATH =
   process.env.E2E_GITLAB_PROJECT_PATH?.trim() ||
   "sandbox/berend-test-ready-for-agent"
-/**
- * Keymaxxer account is `<forge-host>/<project-path>` with provider=gitlab.
- * Canonical secret name follows the GitHub fixture naming convention.
- */
-export const FIXTURE_GITLAB_VAULT_ACCOUNT = `${FIXTURE_GITLAB_FORGE_HOST}/${FIXTURE_GITLAB_PROJECT_PATH}`
-export const FIXTURE_GITLAB_SECRET_NAME =
-  "GITLAB_TOKEN_GIT_DRUPALCODE_ORG_SANDBOX_BEREND_TEST_READY_FOR_AGENT"
 
 const parsePositiveIssueNumber = (
   raw: string | undefined,

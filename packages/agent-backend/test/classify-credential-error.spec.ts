@@ -75,7 +75,7 @@ describe("scrubProviderCredentialSecrets", () => {
     expect(clean).toContain("[redacted]")
   })
 
-  it("redacts Keymaxxer capability URLs and OpenCode server passwords", () => {
+  it("redacts capability URLs and OpenCode server passwords", () => {
     const capability = "http://127.0.0.1:6057/cap-secret/mcp"
     const dirty = `mcp ${capability} OPENCODE_PASSWORD=server-secret OPENCODE_SERVER_PASSWORD=other-secret`
     const clean = scrubProviderCredentialSecrets(dirty)

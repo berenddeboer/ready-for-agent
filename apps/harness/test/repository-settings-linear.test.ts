@@ -22,19 +22,16 @@ describe("Repository settings Linear discovery", () => {
     expect(source).not.toContain("without per-Issue")
   })
 
-  test("configures a personal Linear API key through Keymaxxer independently of GitHub", () => {
+  test("explains how to give the Harness a Linear API key", () => {
     const source = indexSource()
     expect(source).toContain('queryKey: ["linearCredential"]')
-    expect(source).toContain("addLinearApiKey")
     expect(source).toContain("Create Linear API key")
-    expect(source).toContain("Store in Keymaxxer")
+    expect(source).toContain("linearCredential.data.setupInstructions")
     expect(source).toContain("Linear API key required")
-    expect(source).toContain("It is independent of this Repository's GitHub")
     expect(source).toContain("linearProjects.isError")
     expect(source).toContain(
       "Linear request failed. Check the API key and try again.",
     )
-    expect(source).toContain("setLinearTokenCreated(false)")
   })
 
   test("shows mapped-project children whose parent is not in the local list", () => {

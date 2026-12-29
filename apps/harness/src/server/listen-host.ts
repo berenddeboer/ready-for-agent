@@ -2,8 +2,7 @@
  * Vite-style listen host resolution for the Harness application server.
  *
  * Default remains loopback (`127.0.0.1`). Operators opt into non-loopback bind
- * with `--host` / `--host <addr>` or `HOST` (flag wins over env). The Keymaxxer
- * Sidecar is unaffected and stays loopback-only (ADR 0004).
+ * with `--host` / `--host <addr>` or `HOST` (flag wins over env).
  */
 
 export const DEFAULT_LISTEN_HOST = "127.0.0.1"

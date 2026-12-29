@@ -173,10 +173,6 @@ export const remoteCheckoutAccess = (
 
   const execution: CheckoutExecutionShape = {
     worktreePath: (_, plannedPath) => plannedPath,
-    runWithSecrets: () =>
-      Effect.die(
-        new Error("Credentialed commands cannot run in a remote checkout."),
-      ),
     spawn: (_, { command, args, options }) =>
       Effect.gen(function* () {
         if (options.cwd !== directory)

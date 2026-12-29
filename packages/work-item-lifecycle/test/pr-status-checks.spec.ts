@@ -26,10 +26,6 @@ import {
   type GitLabServiceShape,
 } from "@ready-for-agent/gitlab-service"
 import {
-  KeymaxxerService,
-  type KeymaxxerServiceShape,
-} from "@ready-for-agent/keymaxxer-service"
-import {
   AUTOMATED_REVIEW_INCOMPLETE_RERUN_LIMIT,
   AUTOMATED_REVIEW_RERUN_LIMIT,
   type LifecycleStepContext,
@@ -41,8 +37,6 @@ import {
   makeWorkItemId,
   parseInvestigationResult,
   resolvePrMergeConflict,
-  stubActiveAgentBackendLayer,
-  stubGrokActiveAgentBackendLayer,
   watchPrStatusChecks,
 } from "../src/index.js"
 import { withOpenCodeHandoffReplay } from "./open-code-handoff-replay.js"
@@ -105,35 +99,6 @@ const azureDevOpsRepository = makeRepositoryRecord({
 const azureDevOpsDb = stubDbServiceLayer({
   listRepositories: Effect.succeed([azureDevOpsRepository]),
 })
-
-const keymaxxerService = Layer.succeed(KeymaxxerService, {
-  initialize: Effect.void,
-  hasSecret: () => Effect.succeed(true),
-  findSecret: () => Effect.succeed("GITHUB_TOKEN_ACME_WIDGETS"),
-  findSecrets: () => Effect.succeed([]),
-  addSecret: () => Effect.succeed(true),
-  runWithSecrets: () => Effect.succeed({ exitCode: 0, stdout: "", stderr: "" }),
-} satisfies KeymaxxerServiceShape)
-
-/** Vault-enabled Keymaxxer plus capable (OpenCode) Active Agent Backend. */
-const keymaxxer = Layer.mergeAll(
-  keymaxxerService,
-  stubActiveAgentBackendLayer(),
-)
-
-const keymaxxerDisabled = Layer.mergeAll(
-  Layer.succeed(KeymaxxerService, {
-    enabled: false,
-    initialize: Effect.void,
-    hasSecret: () => Effect.succeed(false),
-    findSecret: () => Effect.die("must not inspect the vault"),
-    findSecrets: () => Effect.succeed([]),
-    addSecret: () => Effect.succeed(false),
-    runWithSecrets: () =>
-      Effect.succeed({ exitCode: 0, stdout: "", stderr: "" }),
-  } satisfies KeymaxxerServiceShape),
-  stubActiveAgentBackendLayer(),
-)
 
 const seedWorkItem = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
@@ -334,7 +299,6 @@ const replayOpenCodeHandoff = async (input: {
             Layer.mergeAll(
               db,
               githubWith({ _tag: "failed", ...mergeable, terminalChecks: [] }),
-              keymaxxer,
               replay.layer,
               DatabaseTest,
             ),
@@ -431,7 +395,6 @@ describe("PR status check steps", () => {
               Effect.provide(
                 Layer.mergeAll(
                   db,
-                  keymaxxer,
                   replay.layer,
                   DatabaseTest,
                   githubWith(
@@ -955,7 +918,6 @@ describe("PR status check steps", () => {
           Layer.mergeAll(
             db,
             github,
-            keymaxxer,
             opencodeWith(["READY_FOR_AGENT_RESULT: PROCESSED"]),
             DatabaseTest,
           ),
@@ -1375,7 +1337,6 @@ describe("PR status check steps", () => {
                   }),
               },
             ),
-            keymaxxer,
             opencodeWith(
               ["fixed and pushed\nREADY_FOR_AGENT_RESULT: CHECKS_TRIGGERED"],
               (prompt, sessionId) => {
@@ -1412,9 +1373,7 @@ describe("PR status check steps", () => {
     expect(prompts[0]).toContain(
       "/tmp/worktree/.ready-for-agent/status-check-logs/actions-job-88026385443.log",
     )
-    expect(prompts[0]).toContain(
-      "Use Keymaxxer secret GITHUB_TOKEN_ACME_WIDGETS via keymaxxer_run",
-    )
+    expect(prompts[0]).toContain("Use the gh CLI with its existing login")
     expect(prompts[0]).toContain(
       "Inspect the latest relevant automated-review run and comment",
     )
@@ -1428,66 +1387,13 @@ describe("PR status check steps", () => {
     )
     expect(prompts[0]).toContain("replacement check executions")
     const credentialIndex = prompts[0].indexOf(
-      "Use Keymaxxer secret GITHUB_TOKEN_ACME_WIDGETS via keymaxxer_run",
+      "Use the gh CLI with its existing login",
     )
     const outcomeContractIndex = prompts[0].indexOf(
       "End your final response with exactly one machine-readable result line:",
     )
     expect(credentialIndex).toBeGreaterThan(-1)
     expect(outcomeContractIndex).toBeGreaterThan(credentialIndex)
-  })
-
-  it("uses ambient gh guidance for investigate when the backend lacks KeymaxxerMcp", async () => {
-    const prompts: string[] = []
-    let findSecretCalled = false
-    const vaultOnWithoutLookup = Layer.mergeAll(
-      Layer.succeed(KeymaxxerService, {
-        initialize: Effect.void,
-        hasSecret: () => Effect.succeed(true),
-        findSecret: () => {
-          findSecretCalled = true
-          return Effect.succeed("GITHUB_TOKEN_ACME_WIDGETS")
-        },
-        findSecrets: () => Effect.succeed([]),
-        addSecret: () => Effect.succeed(true),
-        runWithSecrets: () =>
-          Effect.succeed({ exitCode: 0, stdout: "", stderr: "" }),
-      } satisfies KeymaxxerServiceShape),
-      stubGrokActiveAgentBackendLayer,
-    )
-    const result = await Effect.runPromise(
-      Effect.gen(function* () {
-        yield* seedWorkItem
-        yield* watchPrStatusChecks(context)
-        return yield* investigatePrStatusChecks(context)
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            db,
-            githubWith({
-              _tag: "failed",
-              ...mergeable,
-              terminalChecks: [
-                { externalId: "checkrun:1", name: "lint", outcome: "red" },
-              ],
-            }),
-            vaultOnWithoutLookup,
-            opencodeWith(
-              ["fixed and pushed\nREADY_FOR_AGENT_RESULT: CHECKS_TRIGGERED"],
-              (prompt) => prompts.push(prompt),
-            ),
-            DatabaseTest,
-          ),
-        ),
-      ),
-    )
-
-    expect(result._tag).toBe("checks_triggered")
-    expect(findSecretCalled).toBe(false)
-    expect(prompts[0]?.toLowerCase()).not.toContain("keymaxxer")
-    expect(prompts[0]).toContain(
-      "Use the gh CLI with the existing ambient authentication",
-    )
   })
 
   it("uses GitLab glab credential guidance for investigate and never mentions curl or gh", async () => {
@@ -1553,7 +1459,6 @@ describe("PR status check steps", () => {
                   ]),
               },
             ),
-            keymaxxerDisabled,
             opencodeWith(
               ["fixed and pushed\nREADY_FOR_AGENT_RESULT: CHECKS_TRIGGERED"],
               (prompt) => prompts.push(prompt),
@@ -1803,7 +1708,6 @@ describe("PR status check steps", () => {
                   ]),
               },
             ),
-            keymaxxerDisabled,
             opencodeWith(
               ["fixed and pushed\nREADY_FOR_AGENT_RESULT: CHECKS_TRIGGERED"],
               (prompt) => prompts.push(prompt),
@@ -1865,7 +1769,6 @@ describe("PR status check steps", () => {
                 },
               ],
             }),
-            keymaxxerDisabled,
             opencodeWith([], () => {
               continueCalled = true
             }),
@@ -1900,7 +1803,6 @@ describe("PR status check steps", () => {
                 { externalId: "checkrun:1", name: "lint", outcome: "red" },
               ],
             }),
-            keymaxxer,
             opencodeWith(
               [
                 "No code changes, commit, push, or PR comment were made.\nREADY_FOR_AGENT_RESULT: FAILED: ActionLint failed on GitHub 503",
@@ -1958,7 +1860,6 @@ describe("PR status check steps", () => {
                 { externalId: "checkrun:1", name: "lint", outcome: "red" },
               ],
             }),
-            keymaxxer,
             opencodeWith([
               "No safe action was available.\nREADY_FOR_AGENT_RESULT: FAILED: ActionLint failed on GitHub 503",
               "I checked the current PR and cannot safely restart or change it.\nREADY_FOR_AGENT_RESULT: FAILED: No autonomous recovery action remains",
@@ -2002,7 +1903,6 @@ describe("PR status check steps", () => {
                 { externalId: "checkrun:1", name: "lint", outcome: "red" },
               ],
             }),
-            keymaxxer,
             Layer.succeed(
               AgentBackend,
               AgentBackend.of({
@@ -2070,7 +1970,6 @@ describe("PR status check steps", () => {
                   ),
               },
             ),
-            keymaxxer,
             opencodeWith(["should not run"]),
             DatabaseTest,
           ),
@@ -2105,7 +2004,6 @@ describe("PR status check steps", () => {
                 { externalId: "checkrun:2", name: "lint", outcome: "red" },
               ],
             }),
-            keymaxxer,
             opencodeWith(
               ["done\nREADY_FOR_AGENT_RESULT: PROCESSED"],
               (prompt) => {
@@ -2216,7 +2114,6 @@ describe("PR status check steps", () => {
                 { externalId: "checkrun:1", name: "review", outcome: "green" },
               ],
             }),
-            keymaxxer,
             opencodeWith(
               [
                 "Declined the shared-constant suggestion and posted the reason on the PR.\nREADY_FOR_AGENT_RESULT: PROCESSED",
@@ -2280,7 +2177,6 @@ describe("PR status check steps", () => {
                 { externalId: "checkrun:1", name: "review", outcome: "green" },
               ],
             }),
-            keymaxxer,
             opencodeWith(
               [
                 "Successful terminal review with no relevant comment; no feedback.\nREADY_FOR_AGENT_RESULT: PROCESSED",
@@ -2324,7 +2220,6 @@ describe("PR status check steps", () => {
                 { externalId: "checkrun:1", name: "review", outcome: "green" },
               ],
             }),
-            keymaxxer,
             opencodeWith(
               [
                 "No review feedback needed changes.\nREADY_FOR_AGENT_RESULT: PROCESSED",
@@ -2436,7 +2331,6 @@ describe("PR status check steps", () => {
                   }),
               },
             ),
-            keymaxxer,
             opencodeWith(["should not run"], () => {
               agentCalls += 1
             }),
@@ -2491,7 +2385,6 @@ describe("PR status check steps", () => {
                   }),
               },
             ),
-            keymaxxer,
             opencodeWith(["should not run"], () => {
               agentCalls += 1
             }),
@@ -2544,7 +2437,6 @@ describe("PR status check steps", () => {
                   }),
               },
             ),
-            keymaxxer,
             opencodeWith(["should not run"], () => {
               agentCalls += 1
             }),
@@ -2594,7 +2486,6 @@ describe("PR status check steps", () => {
                   }),
               },
             ),
-            keymaxxer,
             opencodeWith(
               [
                 "No comment means no feedback.\nREADY_FOR_AGENT_RESULT: PROCESSED",
@@ -2648,7 +2539,6 @@ describe("PR status check steps", () => {
                   }),
               },
             ),
-            keymaxxer,
             opencodeWith(
               ["Addressed review feedback.\nREADY_FOR_AGENT_RESULT: PROCESSED"],
               () => {
@@ -2696,7 +2586,6 @@ describe("PR status check steps", () => {
                   }),
               },
             ),
-            keymaxxer,
             opencodeWith(
               ["Inspected; ordinary CI.\nREADY_FOR_AGENT_RESULT: PROCESSED"],
               () => {
@@ -2752,7 +2641,6 @@ describe("PR status check steps", () => {
                 },
               },
             ),
-            keymaxxer,
             opencodeWith(
               ["Fixed lint.\nREADY_FOR_AGENT_RESULT: CHECKS_TRIGGERED"],
               () => {
@@ -2791,7 +2679,6 @@ describe("PR status check steps", () => {
                 { externalId: "checkrun:1", name: "review", outcome: "green" },
               ],
             }),
-            keymaxxer,
             opencodeWith([
               "Terminal successful review with no relevant comment; no feedback.\nREADY_FOR_AGENT_RESULT: PROCESSED",
             ]),
@@ -2841,7 +2728,6 @@ describe("PR status check steps", () => {
                 { externalId: "checkrun:1", name: "deploy", outcome: "red" },
               ],
             }),
-            keymaxxer,
             opencodeWith([
               "investigated\nREADY_FOR_AGENT_RESULT: NEEDS_HUMAN: A maintainer must approve deployment",
             ]),
@@ -2865,7 +2751,6 @@ describe("PR status check steps", () => {
         Effect.provide(
           Layer.mergeAll(
             db,
-            keymaxxer,
             opencodeWith(
               [
                 "rebased, verified, and pushed\nREADY_FOR_AGENT_RESULT: PROCESSED",
@@ -2887,9 +2772,7 @@ describe("PR status check steps", () => {
     expect(prompts[0]).toContain("every current remote commit")
     expect(prompts[0]).toContain("--force-with-lease")
     expect(prompts[0]).toContain("exactly once")
-    expect(prompts[0]).toContain(
-      "Use Keymaxxer secret GITHUB_TOKEN_ACME_WIDGETS via keymaxxer_run",
-    )
+    expect(prompts[0]).toContain("Use the gh CLI with its existing login")
     expect(prompts[0]).toContain("READY_FOR_AGENT_RESULT: PROCESSED")
     expect(prompts[0]).toContain("READY_FOR_AGENT_RESULT: NEEDS_HUMAN:")
   })
@@ -2904,7 +2787,6 @@ describe("PR status check steps", () => {
         Effect.provide(
           Layer.mergeAll(
             azureDevOpsDb,
-            keymaxxerDisabled,
             opencodeWith(
               [
                 "rebased, verified, and pushed\nREADY_FOR_AGENT_RESULT: PROCESSED",
@@ -2924,40 +2806,12 @@ describe("PR status check steps", () => {
     expect(prompts[0]).not.toContain("glab")
   })
 
-  it("uses ambient gh guidance for merge-conflict when Keymaxxer is disabled", async () => {
-    const prompts: string[] = []
-    const result = await Effect.runPromise(
-      resolvePrMergeConflict(context).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            db,
-            keymaxxerDisabled,
-            opencodeWith(
-              [
-                "rebased, verified, and pushed\nREADY_FOR_AGENT_RESULT: PROCESSED",
-              ],
-              (prompt) => prompts.push(prompt),
-            ),
-          ),
-        ),
-      ),
-    )
-
-    expect(result).toEqual({ _tag: "processed" })
-    expect(prompts).toHaveLength(1)
-    expect(prompts[0]?.toLowerCase()).not.toContain("keymaxxer")
-    expect(prompts[0]).toContain(
-      "Use the gh CLI with the existing ambient authentication",
-    )
-  })
-
   it("returns the merge-conflict resolver's human intervention reason", async () => {
     const result = await Effect.runPromise(
       resolvePrMergeConflict(context).pipe(
         Effect.provide(
           Layer.mergeAll(
             db,
-            keymaxxer,
             opencodeWith([
               "the second lease-protected push was rejected\nREADY_FOR_AGENT_RESULT: NEEDS_HUMAN: The PR branch changed during both push attempts",
             ]),
@@ -2990,7 +2844,6 @@ describe("PR status check steps", () => {
                 { externalId: "checkrun:1", name: "lint", outcome: "red" },
               ],
             }),
-            keymaxxer,
             opencodeWith(
               [
                 "fixed and pushed; replacement checks should run",
@@ -3039,7 +2892,6 @@ describe("PR status check steps", () => {
                 { externalId: "checkrun:1", name: "lint", outcome: "red" },
               ],
             }),
-            keymaxxer,
             opencodeWith(
               [
                 "READY_FOR_AGENT_RESULT: FAILED: ActionLint failed on GitHub 503",
@@ -3073,7 +2925,6 @@ describe("PR status check steps", () => {
         Effect.provide(
           Layer.mergeAll(
             db,
-            keymaxxer,
             opencodeWith(
               [
                 "rebased, verified, and pushed with lease",
@@ -3101,7 +2952,6 @@ describe("PR status check steps", () => {
           Effect.provide(
             Layer.mergeAll(
               db,
-              keymaxxer,
               opencodeWith(
                 ["READY_FOR_AGENT_RESULT: NOT_A_REAL_OUTCOME"],
                 (prompt) => prompts.push(prompt),
@@ -3124,7 +2974,6 @@ describe("PR status check steps", () => {
           Effect.provide(
             Layer.mergeAll(
               db,
-              keymaxxer,
               opencodeWith(
                 [
                   "READY_FOR_AGENT_RESULT: PROCESSED\nmore prose after the marker",
@@ -3149,7 +2998,6 @@ describe("PR status check steps", () => {
           Effect.provide(
             Layer.mergeAll(
               db,
-              keymaxxer,
               opencodeWith(
                 [
                   [
@@ -3195,7 +3043,6 @@ describe("PR status check steps", () => {
                 { externalId: "checkrun:1", name: "lint", outcome: "red" },
               ],
             }),
-            keymaxxer,
             opencodeWith(["fixed", "I forgot the marker"], (prompt) =>
               prompts.push(prompt),
             ),
@@ -3236,7 +3083,6 @@ describe("PR status check steps", () => {
                 { externalId: "checkrun:1", name: "lint", outcome: "red" },
               ],
             }),
-            keymaxxer,
             opencodeWith(
               ["READY_FOR_AGENT_RESULT: NOT_A_REAL_OUTCOME"],
               (prompt) => prompts.push(prompt),
@@ -3278,7 +3124,6 @@ describe("PR status check steps", () => {
                 { externalId: "checkrun:1", name: "lint", outcome: "red" },
               ],
             }),
-            keymaxxer,
             opencodeWith(
               [
                 "READY_FOR_AGENT_RESULT: PROCESSED\nmore prose after the marker",
@@ -3322,7 +3167,6 @@ describe("PR status check steps", () => {
                 { externalId: "checkrun:1", name: "lint", outcome: "red" },
               ],
             }),
-            keymaxxer,
             opencodeWith(
               [
                 [
@@ -3422,7 +3266,6 @@ describe("PR status check steps", () => {
                 },
               },
             ),
-            keymaxxer,
             opencodeWith(
               [
                 "Claude review skipped; PR Review is ordinary CI; no review evidence.\nREADY_FOR_AGENT_RESULT: PROCESSED",
@@ -3589,7 +3432,6 @@ describe("PR status check steps", () => {
                 return Effect.void
               },
             }),
-            keymaxxer,
             opencodeWith(["should not run for harness-classified incomplete"]),
             DatabaseTest,
           ),
@@ -3741,7 +3583,6 @@ describe("PR status check steps", () => {
                     )
               },
             }),
-            keymaxxer,
             opencodeWith(["should not run for harness-classified incomplete"]),
             DatabaseTest,
           ),
@@ -3826,7 +3667,6 @@ describe("PR status check steps", () => {
                 },
               },
             ),
-            keymaxxer,
             opencodeWith(["should not run for spent incomplete recovery"]),
             DatabaseTest,
           ),
@@ -3880,7 +3720,6 @@ describe("PR status check steps", () => {
                 },
               },
             ),
-            keymaxxer,
             opencodeWith(["should not run"]),
             DatabaseTest,
           ),
@@ -3960,7 +3799,6 @@ describe("PR status check steps", () => {
                 },
               },
             ),
-            keymaxxer,
             opencodeWith(["should not run"]),
             DatabaseTest,
           ),
@@ -4036,7 +3874,6 @@ describe("PR status check steps", () => {
                 },
               },
             ),
-            keymaxxer,
             opencodeWith(["should not run"]),
             DatabaseTest,
           ),
@@ -4108,7 +3945,6 @@ describe("PR status check steps", () => {
                 },
               },
             ),
-            keymaxxer,
             opencodeWith([
               `still incomplete\nREADY_FOR_AGENT_RESULT: RERUN_REVIEW: ${workflowRunId} Claude Code Review`,
             ]),
@@ -4239,7 +4075,6 @@ describe("PR status check steps", () => {
                 return Effect.void
               },
             }),
-            keymaxxer,
             opencodeWith(opencodeOutputs),
             DatabaseTest,
           ),
@@ -4308,7 +4143,6 @@ describe("PR status check steps", () => {
                   : Effect.void
               },
             }),
-            keymaxxer,
             opencodeWith(
               Array.from(
                 { length: AUTOMATED_REVIEW_RERUN_LIMIT + 1 },
@@ -4389,7 +4223,6 @@ describe("PR status check steps", () => {
                       }),
                     ),
             }),
-            keymaxxer,
             opencodeWith([rerunVerdict, rerunVerdict]),
             DatabaseTest,
           ),
@@ -4439,7 +4272,6 @@ describe("PR status check steps", () => {
                   ),
               },
             ),
-            keymaxxer,
             opencodeWith([
               "need rerun\nREADY_FOR_AGENT_RESULT: RERUN_REVIEW: 99 Review Bot",
             ]),
@@ -4522,7 +4354,6 @@ describe("PR status check steps", () => {
                 },
               },
             ),
-            keymaxxer,
             opencodeWith([
               "need rerun\nREADY_FOR_AGENT_RESULT: RERUN_REVIEW: 99 Review Bot",
             ]),
@@ -4599,7 +4430,6 @@ describe("PR status check steps", () => {
                 },
               },
             ),
-            keymaxxer,
             opencodeWith([
               `incomplete on new head\nREADY_FOR_AGENT_RESULT: RERUN_REVIEW: ${workflowRunId}`,
             ]),
@@ -4654,7 +4484,6 @@ describe("PR status check steps", () => {
                 },
               ],
             }),
-            keymaxxer,
             opencodeWith([
               "Human completed the review; nothing left to address.\nREADY_FOR_AGENT_RESULT: PROCESSED",
             ]),
@@ -4689,7 +4518,6 @@ describe("PR status check steps", () => {
                 { externalId: "actions-job:1", name: "lint", outcome: "green" },
               ],
             }),
-            keymaxxer,
             opencodeWith([
               "green-only no-op\nREADY_FOR_AGENT_RESULT: PROCESSED",
             ]),
@@ -4737,7 +4565,6 @@ describe("PR status check steps", () => {
               headSha: "sha-exhausted",
               terminalChecks: [],
             }),
-            keymaxxer,
             opencodeWith([
               "Human finished the review; feedback addressed.\nREADY_FOR_AGENT_RESULT: PROCESSED",
             ]),

@@ -4,7 +4,6 @@ import { DatabaseTest } from "@ready-for-agent/db/test"
 import { DbService, DbServiceLive } from "@ready-for-agent/db-service"
 import { createGraphqlApi } from "@ready-for-agent/graphql-api"
 import { IssueReconcilerLive } from "@ready-for-agent/issue-reconciler"
-import { disabledKeymaxxerLayer } from "@ready-for-agent/keymaxxer-service"
 import { DirectoryPicker, LocalGit } from "@ready-for-agent/local-git"
 import { SqliteQueueServiceLive } from "@ready-for-agent/sqlite-queue-service"
 import {
@@ -59,7 +58,6 @@ export const issueCardFixture = async ({ experimental = false } = {}) => {
       Layer.provideMerge(stubGitLabServiceLayer()),
       Layer.provideMerge(stubAzureDevOpsServiceLayer()),
       Layer.provideMerge(stubLinearServiceLayer()),
-      Layer.provideMerge(disabledKeymaxxerLayer),
       Layer.provideMerge(Layer.mock(LocalGit, {})),
       Layer.provideMerge(Layer.mock(DirectoryPicker, {})),
       Layer.provideMerge(DbServiceLive),

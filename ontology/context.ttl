@@ -622,7 +622,7 @@ rfa:IssueAuthor
 rfa:OperatorForgeUser
   a owl:Class, skos:Concept, rfa:ContextTerm ;
   skos:prefLabel "Operator Forge User"@en ;
-  skos:definition "The authenticated principal for a Repository’s Issue Tracker credential path (Keymaxxer-injected token or ambient CLI/env auth). For Forge-hosted trackers this is the Forge username; for Linear it is the Linear user id. Resolved via the tracker’s viewer endpoint during reconciliation when Include all Issue Authors is off; not a separate harness user account."@en ;
+  skos:definition "The authenticated principal for a Repository’s Issue Tracker credential path (the ambient CLI or environment authentication of the Harness host). For Forge-hosted trackers this is the Forge username; for Linear it is the Linear user id. Resolved via the tracker’s viewer endpoint during reconciliation when Include all Issue Authors is off; not a separate harness user account."@en ;
   skos:hiddenLabel "Harness user"@en, "local operator account"@en .
 
 [
@@ -916,88 +916,6 @@ rfa:PollingAutoHealJob
   owl:annotatedProperty skos:hiddenLabel ;
   owl:annotatedTarget "startup migration"@en ;
   rfa:avoidanceRationale "runs on every startup and may depend on external credentials"@en ;
-] .
-
-rfa:KeymaxxerService
-  a owl:Class, skos:Concept, rfa:ContextTerm ;
-  skos:prefLabel "Keymaxxer Service"@en ;
-  skos:definition "The backend boundary for vault operations. It can determine whether a named secret exists, request that a secret be added, and run a command with named secrets injected without exposing raw secret values to the Harness."@en ;
-  skos:hiddenLabel "Secret store"@en, "credential cache"@en .
-
-[
-  a owl:Axiom ;
-  owl:annotatedSource rfa:KeymaxxerService ;
-  owl:annotatedProperty skos:hiddenLabel ;
-  owl:annotatedTarget "Secret store"@en ;
-  rfa:avoidanceRationale "GLOSSARY.md prefers Keymaxxer Service for this concept."@en ;
-] .
-
-[
-  a owl:Axiom ;
-  owl:annotatedSource rfa:KeymaxxerService ;
-  owl:annotatedProperty skos:hiddenLabel ;
-  owl:annotatedTarget "credential cache"@en ;
-  rfa:avoidanceRationale "GLOSSARY.md prefers Keymaxxer Service for this concept."@en ;
-] .
-
-rfa:KeymaxxerSidecar
-  a owl:Class, skos:Concept, rfa:ContextTerm ;
-  skos:prefLabel "Keymaxxer Sidecar"@en ;
-  skos:definition "The long-lived loopback companion process that owns one Keymaxxer stdio keyholder and exposes the Keymaxxer MCP tools over Streamable HTTP so the Harness and Keymaxxer-capable Agent Backends can share one vault session and Allow-session set without ambient secret values."@en ;
-  skos:hiddenLabel "Credential daemon"@en, "token cache"@en, "development-only sidecar"@en .
-
-[
-  a owl:Axiom ;
-  owl:annotatedSource rfa:KeymaxxerSidecar ;
-  owl:annotatedProperty skos:hiddenLabel ;
-  owl:annotatedTarget "Credential daemon"@en ;
-  rfa:avoidanceRationale "GLOSSARY.md prefers Keymaxxer Sidecar for this concept."@en ;
-] .
-
-[
-  a owl:Axiom ;
-  owl:annotatedSource rfa:KeymaxxerSidecar ;
-  owl:annotatedProperty skos:hiddenLabel ;
-  owl:annotatedTarget "token cache"@en ;
-  rfa:avoidanceRationale "GLOSSARY.md prefers Keymaxxer Sidecar for this concept."@en ;
-] .
-
-[
-  a owl:Axiom ;
-  owl:annotatedSource rfa:KeymaxxerSidecar ;
-  owl:annotatedProperty skos:hiddenLabel ;
-  owl:annotatedTarget "development-only sidecar"@en ;
-  rfa:avoidanceRationale "GLOSSARY.md prefers Keymaxxer Sidecar for this concept."@en ;
-] .
-
-rfa:HarnessOwnedOpenCodeServer
-  a owl:Class, skos:Concept, rfa:ContextTerm ;
-  skos:prefLabel "Harness-owned OpenCode server"@en ;
-  skos:definition "The private OpenCode 2 server the Harness starts only while Keymaxxer is enabled, so Agent Turns receive the Sidecar capability URL. It is not the operator's shared OpenCode service, and the Harness does not start, stop, or reconfigure that service. When Keymaxxer is disabled, the Harness does not start this server."@en ;
-  skos:hiddenLabel "OpenCode service"@en, "shared OpenCode server"@en, "standalone OpenCode"@en .
-
-[
-  a owl:Axiom ;
-  owl:annotatedSource rfa:HarnessOwnedOpenCodeServer ;
-  owl:annotatedProperty skos:hiddenLabel ;
-  owl:annotatedTarget "OpenCode service"@en ;
-  rfa:avoidanceRationale "GLOSSARY.md prefers Harness-owned OpenCode server for this concept."@en ;
-] .
-
-[
-  a owl:Axiom ;
-  owl:annotatedSource rfa:HarnessOwnedOpenCodeServer ;
-  owl:annotatedProperty skos:hiddenLabel ;
-  owl:annotatedTarget "shared OpenCode server"@en ;
-  rfa:avoidanceRationale "GLOSSARY.md prefers Harness-owned OpenCode server for this concept."@en ;
-] .
-
-[
-  a owl:Axiom ;
-  owl:annotatedSource rfa:HarnessOwnedOpenCodeServer ;
-  owl:annotatedProperty skos:hiddenLabel ;
-  owl:annotatedTarget "standalone OpenCode"@en ;
-  rfa:avoidanceRationale "GLOSSARY.md prefers Harness-owned OpenCode server for this concept."@en ;
 ] .
 
 rfa:AgentBackend
@@ -1587,16 +1505,8 @@ rfa:AgentCommand
 rfa:AgentForgeAccess
   a owl:Class, skos:Concept, rfa:ContextTerm ;
   skos:prefLabel "Agent Forge Access"@en ;
-  skos:definition "Authentication available to Forge commands invoked during Agent Turns. A backend may integrate the Keymaxxer named-secret tools, but need not; otherwise it uses authenticated, host-scoped ambient Forge access (the `gh` CLI on GitHub; the `glab` CLI on GitLab; the ambient `AZURE_DEVOPS_EXT_PAT` on Azure DevOps), and the Harness never copies raw Forge tokens into the Agent Turn environment. On GitLab, a per-Repository vault secret (`provider: gitlab`, `account: <forge-host>/<project-path>`) is strictly more specific than ambient sources when Keymaxxer is enabled; Agent Turns prefer `keymaxxer_run` with that secret to invoke `glab`, mapping the named secret to `GITLAB_TOKEN` only inside the Keymaxxer child process, and fall back to host-authenticated ambient `glab` when none exists. On Azure DevOps, a per-Repository vault secret (`provider: azure-devops`, `account: <project-path>`) is strictly more specific than ambient `AZURE_DEVOPS_EXT_PAT` when Keymaxxer is enabled; Agent Turns prefer `keymaxxer_run` with that secret against the Azure DevOps REST API, mapping the named secret to `AZURE_DEVOPS_EXT_PAT` only inside the Keymaxxer child process, and fall back to the ambient PAT when none exists."@en ;
-  skos:hiddenLabel "Required Keymaxxer support"@en, "injected Forge token"@en .
-
-[
-  a owl:Axiom ;
-  owl:annotatedSource rfa:AgentForgeAccess ;
-  owl:annotatedProperty skos:hiddenLabel ;
-  owl:annotatedTarget "Required Keymaxxer support"@en ;
-  rfa:avoidanceRationale "GLOSSARY.md prefers Agent Forge Access for this concept."@en ;
-] .
+  skos:definition "Authentication available to Forge commands invoked during Agent Turns. It is the operator's own, host-scoped login: the `gh` CLI on GitHub, the `glab` CLI on GitLab, and `AZURE_DEVOPS_EXT_PAT` on Azure DevOps. For a remote checkout the Harness sends the operator's GitHub CLI token to the Work Item's MicroVM, where Git and `gh` use it."@en ;
+  skos:hiddenLabel "injected Forge token"@en .
 
 [
   a owl:Axiom ;

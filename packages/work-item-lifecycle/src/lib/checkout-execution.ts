@@ -2,24 +2,19 @@ import { Context, Effect, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { spawnOwned } from "@ready-for-agent/agent-backend"
 import type { LifecycleStepContext } from "./lifecycle-steps.js"
-import {
-  repositoryProcessOptions,
-  runOwnedWithSecrets,
-} from "./repository-process-environment.js"
+import { repositoryProcessOptions } from "./repository-process-environment.js"
 
 /**
  * Select a dedicated worktree at creation. Its real path is persisted for
  * subsequent steps (including file reads and Agent Turns). Cleanup also needs
  * the same deterministic selection if creation failed before persistence.
- * Route both ordinary commands (spawn) and credentialed pushes (runWithSecrets)
- * to that checkout. The latter use the secret provider's execution boundary.
+ * Route every command to that checkout through `spawn`.
  */
 export interface CheckoutExecutionShape {
   readonly worktreePath: (
     context: LifecycleStepContext,
     plannedPath: string,
   ) => string
-  readonly runWithSecrets: typeof runOwnedWithSecrets
   readonly spawn: typeof spawnOwned
   /** Revoke any interactive writer before Reset or local cleanup removes the checkout. */
   readonly beforeRemove?: (cwd: string) => Effect.Effect<void, Error>
@@ -27,7 +22,6 @@ export interface CheckoutExecutionShape {
 
 export const localCheckoutExecution: CheckoutExecutionShape = {
   worktreePath: (_, plannedPath) => plannedPath,
-  runWithSecrets: runOwnedWithSecrets,
   spawn: spawnOwned,
 }
 
@@ -41,6 +35,7 @@ export const spawnCheckoutCommand = (
   command: string,
   args: readonly string[],
   output: "capture" | "stderr" | "ignore",
+  env?: Readonly<Record<string, string>>,
 ) =>
   Effect.gen(function* () {
     const execution = yield* CheckoutExecution
@@ -49,7 +44,7 @@ export const spawnCheckoutCommand = (
       spawner,
       ChildProcess.make(command, args, {
         cwd,
-        ...repositoryProcessOptions(),
+        ...repositoryProcessOptions(env),
         stdin: "ignore",
         stdout: output === "capture" ? "pipe" : "ignore",
         stderr: output === "ignore" ? "ignore" : "pipe",
@@ -57,10 +52,20 @@ export const spawnCheckoutCommand = (
     )
   })
 
-export const runGitInWorktree = (cwd: string, args: readonly string[]) =>
+export const runGitInWorktree = (
+  cwd: string,
+  args: readonly string[],
+  env?: Readonly<Record<string, string>>,
+) =>
   Effect.scoped(
     Effect.gen(function* () {
-      const handle = yield* spawnCheckoutCommand(cwd, "git", args, "capture")
+      const handle = yield* spawnCheckoutCommand(
+        cwd,
+        "git",
+        args,
+        "capture",
+        env,
+      )
       const [exitCode, stdout, stderr] = yield* Effect.all(
         [
           handle.exitCode,

@@ -1,14 +1,6 @@
 import { Effect } from "effect"
-import { retryBuildProgram } from "../src/bin/retry-build.js"
-import {
-  AzureDevOpsService,
-  type AzureDevOpsServiceShape,
-  makeAzureDevOpsServiceFromToken,
-} from "../src/index.js"
+import { makeAzureDevOpsServiceFromToken } from "../src/index.js"
 import { describe, expect, test } from "bun:test"
-
-const encode = (value: string) =>
-  Buffer.from(value, "utf8").toString("base64url")
 
 const repository = {
   forge: "azure-devops" as const,
@@ -82,42 +74,5 @@ describe("Azure DevOps build retry", () => {
       ),
     ).rejects.toThrow(/Invalid Azure DevOps Project Path/)
     expect(called).toBe(false)
-  })
-
-  test("helper program retries the decoded build id", async () => {
-    const calls: number[] = []
-    await Effect.runPromise(
-      retryBuildProgram([
-        encode("azure-devops"),
-        encode("dev.azure.com"),
-        encode("acme/widgets"),
-        encode("42"),
-      ]).pipe(
-        Effect.provideService(AzureDevOpsService, {
-          retryBuild: (_repository, buildId) => {
-            calls.push(buildId)
-            return Effect.void
-          },
-        } as unknown as AzureDevOpsServiceShape),
-      ),
-    )
-    expect(calls).toEqual([42])
-  })
-
-  test("helper program rejects a non-positive build id", async () => {
-    await expect(
-      Effect.runPromise(
-        retryBuildProgram([
-          encode("azure-devops"),
-          encode("dev.azure.com"),
-          encode("acme/widgets"),
-          encode("0"),
-        ]).pipe(
-          Effect.provideService(AzureDevOpsService, {
-            retryBuild: () => Effect.die("must not retry"),
-          } as unknown as AzureDevOpsServiceShape),
-        ),
-      ),
-    ).rejects.toThrow(/Invalid build id/)
   })
 })

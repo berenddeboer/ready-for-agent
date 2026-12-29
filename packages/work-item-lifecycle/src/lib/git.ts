@@ -1,6 +1,10 @@
 import { Effect } from "effect"
 import { runGitInWorktree, spawnCheckoutCommand } from "./checkout-execution.js"
 import { GitCommandError } from "./create-worktree-errors.js"
+import {
+  type ForgeGitAccess,
+  githubRejectionRemedy,
+} from "./forge-git-access.js"
 
 export type GitRepository = {
   readonly localPath: string
@@ -15,12 +19,19 @@ const repositoryPrefix = (repository: GitRepository): readonly string[] => [
 export const runGit = (
   repository: GitRepository,
   args: ReadonlyArray<string>,
+  access?: ForgeGitAccess,
 ) =>
   Effect.gen(function* () {
     const fullArgs = [...repositoryPrefix(repository), ...args]
-    const result = yield* runGitInWorktree(repository.localPath, fullArgs)
+    const result = yield* runGitInWorktree(
+      repository.localPath,
+      [...(access?.args ?? []), ...fullArgs],
+      access?.env,
+    )
     if (result.exitCode !== 0) {
-      const diagnostic = result.stderr.trim()
+      const stderr = access?.redact(result.stderr) ?? result.stderr
+      const remedy = access === undefined ? null : githubRejectionRemedy(stderr)
+      const diagnostic = [stderr.trim(), remedy ?? ""].join("\n").trim()
       return yield* new GitCommandError({
         message:
           diagnostic === ""
@@ -30,7 +41,7 @@ export const runGit = (
         args: fullArgs,
         cwd: repository.localPath,
         exitCode: result.exitCode,
-        stderr: result.stderr.trim(),
+        stderr: diagnostic,
       })
     }
 

@@ -164,7 +164,7 @@ const setupFailures = new Map([
   ],
   [
     "github-authentication",
-    "GitHub rejected the repository token. Check its expiry and Contents access.",
+    "GitHub rejected your GitHub CLI login for this repository. Check with `gh auth status` that the active account can access it. Sign in again if the login expired, and run `gh auth refresh` if the organization requires single sign-on.",
   ],
   [
     "clone",
@@ -311,6 +311,12 @@ type Network = {
   fetch: (url: string, init: RequestInit) => Promise<Response>
   connect: typeof connect
 }
+/** Delivers the operator's GitHub login to one MicroVM's checkout service. */
+type SendCredential = (request: {
+  url: string
+  headers: Record<string, string>
+  signal?: AbortSignal
+}) => Promise<void>
 type OpenCodeApi = {
   baseUrl: string
   headers: Readonly<Record<string, string>>
@@ -325,12 +331,14 @@ const machineClient = (openCode: OpenCodeApi) => {
       redirect: "error",
       signal: AbortSignal.timeout(5_000),
     }).catch(() => {
-      throw new Error("Could not contact the Harness OpenCode Machine API.")
+      throw new Error("Could not contact the OpenCode Machine API.")
     })
   const listMachines = async () => {
     const response = await fetchLocal()
     if (!response.ok)
-      throw new Error("Enable Machine support on the Harness OpenCode server.")
+      throw new Error(
+        'OpenCode has no Machine support. Add "experimental": { "machines": true } to your OpenCode configuration.',
+      )
     const { data } = object(await response.json().catch(() => null))
     if (!Array.isArray(data))
       throw new Error("Unexpected OpenCode Machine API response.")
@@ -368,7 +376,7 @@ async function openIngress(
     "--microvm-identifier",
     id,
     "--expiration-in-minutes",
-    // Covers checkout readiness, Keymaxxer approval, bootstrap and pairing.
+    // Covers checkout readiness, bootstrap and pairing.
     "20",
     "--allowed-ports",
     `[{"port":${port}}]`,
@@ -447,7 +455,7 @@ function watchPeer(socket: WebSocket, lost: () => void) {
   return () => isAlive(5_000)
 }
 
-/** The bridge between a MicroVM's worker and the Harness OpenCode server. */
+/** The bridge between a MicroVM's worker and the OpenCode server. */
 export type MachineConnection = {
   /** Whether both ends still answer. */
   readonly isAlive: () => Promise<boolean>
@@ -521,12 +529,18 @@ async function connectMachine({
   }
 }
 
-/** Connect to the prepared checkout of a running MicroVM. */
+/**
+ * Connect to the prepared checkout of a running MicroVM, which first gets the
+ * operator's current GitHub login: the one it was launched with may have been
+ * replaced since.
+ */
 export async function connectRecordedCheckout({
   attempt: { id: name, vmId: id, settings },
   vm,
   call,
   openCode,
+  project,
+  sendCredential,
   network = { fetch, connect },
   signal,
 }: {
@@ -534,6 +548,8 @@ export async function connectRecordedCheckout({
   vm: Fields
   call: (action: string, ...args: string[]) => Promise<Fields>
   openCode: OpenCodeApi
+  project: string
+  sendCredential: SendCredential
   network?: Network
   signal?: AbortSignal
 }) {
@@ -545,6 +561,11 @@ export async function connectRecordedCheckout({
     if (value !== "ready")
       throw new Error("The MicroVM has no prepared checkout.")
     return true
+  })
+  await sendCredential({
+    url: ingress.checkoutUrl,
+    headers: { ...ingress.headers, "X-RFA-Project": project },
+    signal,
   })
   return connectMachine({
     name,
@@ -562,10 +583,14 @@ export async function connectRecordedCheckout({
 export async function reconnectRemoteCheckout({
   connectCheckout = connectRecordedCheckout,
   openCode,
+  project,
+  sendCredential,
   signal,
   ...microvm
 }: RecordedMicrovm & {
   openCode: OpenCodeApi
+  project: string
+  sendCredential: SendCredential
   signal?: AbortSignal
   connectCheckout?: typeof connectRecordedCheckout
 }) {
@@ -589,6 +614,8 @@ export async function reconnectRemoteCheckout({
     vm: running,
     call,
     openCode,
+    project,
+    sendCredential,
     signal,
   })
   await recorder.record({ id, event: "checkout-reconnected" })
@@ -616,11 +643,7 @@ export async function launchRemoteCheckout({
   openCode: OpenCodeApi
   attemptsDirectory: string
   saveAttempt?: SaveAttempt
-  sendCredential: (request: {
-    url: string
-    headers: Record<string, string>
-    signal?: AbortSignal
-  }) => Promise<void>
+  sendCredential: SendCredential
 }) {
   if (
     !/^[a-z0-9][a-z0-9-]*\/[a-z0-9_.-]+$/i.test(project) ||

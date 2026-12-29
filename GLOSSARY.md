@@ -93,7 +93,7 @@ The Issue Tracker's identifier of the user who opened an Issue, when the tracker
 _Avoid_: Assignee, reporter (unless matching the tracker’s author field)
 
 **Operator Forge User**:
-The authenticated principal for a Repository’s Issue Tracker credential path (Keymaxxer-injected token or ambient CLI/env auth). For Forge-hosted trackers this is the Forge username; for Linear it is the Linear user id. Resolved via the tracker’s viewer endpoint during reconciliation when Include all Issue Authors is off; not a separate harness user account.
+The authenticated principal for a Repository’s Issue Tracker credential path (the ambient CLI or environment authentication of the Harness host). For Forge-hosted trackers this is the Forge username; for Linear it is the Linear user id. Resolved via the tracker’s viewer endpoint during reconciliation when Include all Issue Authors is off; not a separate harness user account.
 _Avoid_: Harness user, local operator account
 
 **Harness GitHub Operation**:
@@ -146,18 +146,6 @@ _Avoid_: Issue synchronization (suggests bidirectional updates), refresh interva
 **Polling Auto-heal Job**:
 A durable high-priority startup request that makes the active Issue Polling set exactly match the Harness's credentialed Repositories, adding missing polling schedules and removing schedules for deleted or uncredentialed Repositories. Startup resets all exhausted polling-lane jobs before accepting new claims. The Auto-heal Job retries with backoff until reconciliation succeeds without delaying Harness startup.
 _Avoid_: Issue reconciliation (changes the Issue store), startup migration (runs on every startup and may depend on external credentials)
-
-**Keymaxxer Service**:
-The backend boundary for vault operations. It can determine whether a named secret exists, request that a secret be added, and run a command with named secrets injected without exposing raw secret values to the Harness.
-_Avoid_: Secret store, credential cache
-
-**Keymaxxer Sidecar**:
-The long-lived loopback companion process that owns one Keymaxxer stdio keyholder and exposes the Keymaxxer MCP tools over Streamable HTTP so the Harness and Keymaxxer-capable Agent Backends can share one vault session and Allow-session set without ambient secret values.
-_Avoid_: Credential daemon, token cache, development-only sidecar
-
-**Harness-owned OpenCode server**:
-The private OpenCode 2 server the Harness starts only while Keymaxxer is enabled, so Agent Turns receive the Sidecar capability URL. It is not the operator's shared OpenCode service, and the Harness does not start, stop, or reconfigure that service. When Keymaxxer is disabled, the Harness does not start this server.
-_Avoid_: OpenCode service, shared OpenCode server, standalone OpenCode
 
 **Agent Backend**:
 A supported coding-agent integration shipped with Ready for Agent that can execute Agent Turns for the Harness. Harness Config, Repository settings, and an Explicit Work Item Execution Profile may select among built-in backends; arbitrary external backend plugins are not part of this boundary.
@@ -240,8 +228,8 @@ A slash command invoked verbatim by a Lifecycle Step and expected to have common
 _Avoid_: Backend-specific prompt template, readiness capability
 
 **Agent Forge Access**:
-Authentication available to Forge commands invoked during Agent Turns. A backend may integrate the Keymaxxer named-secret tools, but need not; otherwise it uses authenticated, host-scoped ambient Forge access (the `gh` CLI on GitHub; the `glab` CLI on GitLab; the ambient `AZURE_DEVOPS_EXT_PAT` on Azure DevOps), and the Harness never copies raw Forge tokens into the Agent Turn environment. On GitLab, a per-Repository vault secret (`provider: gitlab`, `account: <forge-host>/<project-path>`) is strictly more specific than ambient sources when Keymaxxer is enabled; Agent Turns prefer `keymaxxer_run` with that secret to invoke `glab`, mapping the named secret to `GITLAB_TOKEN` only inside the Keymaxxer child process, and fall back to host-authenticated ambient `glab` when none exists. On Azure DevOps, a per-Repository vault secret (`provider: azure-devops`, `account: <project-path>`) is strictly more specific than ambient `AZURE_DEVOPS_EXT_PAT` when Keymaxxer is enabled; Agent Turns prefer `keymaxxer_run` with that secret against the Azure DevOps REST API, mapping the named secret to `AZURE_DEVOPS_EXT_PAT` only inside the Keymaxxer child process, and fall back to the ambient PAT when none exists.
-_Avoid_: Required Keymaxxer support, injected Forge token
+Authentication available to Forge commands invoked during Agent Turns. It is the operator's own, host-scoped login: the `gh` CLI on GitHub, the `glab` CLI on GitLab, and `AZURE_DEVOPS_EXT_PAT` on Azure DevOps. For a remote checkout the Harness sends the operator's GitHub CLI token to the Work Item's MicroVM, where Git and `gh` use it.
+_Avoid_: injected Forge token
 
 **Ready-labeled Issue**:
 An Issue carrying the `ready-for-agent` Forge label, regardless of whether the Issue is open or closed. A fetched Ready-labeled Issue includes its number, title, body, web URL, creation time, Forge state, and Issue Author (username when the Forge provides one) so consumers can decide whether it is actionable.

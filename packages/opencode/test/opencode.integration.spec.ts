@@ -7,10 +7,9 @@ import { AgentBackend } from "@ready-for-agent/agent-backend"
 import { Opencode } from "../src/index.js"
 import { describe, expect, it } from "bun:test"
 
-const TestLayer = Opencode.layerForTests(
-  process.env.KEYMAXXER_SIDECAR_URL ??
-    "http://127.0.0.1:6057/integration-test/mcp",
-).pipe(Layer.provide(BunServices.layer))
+const TestLayer = Opencode.layerForTests().pipe(
+  Layer.provide(BunServices.layer),
+)
 
 const runIntegration = process.env.OPENCODE_INTEGRATION === "1"
 

@@ -37,15 +37,6 @@ export class ImplementIssueContextMissingError extends Schema.TaggedError<Implem
   },
 ) {}
 
-export class ImplementForgeCredentialError extends Schema.TaggedError<ImplementForgeCredentialError>()(
-  "ImplementForgeCredentialError",
-  {
-    repositoryId: Schema.String,
-    message: Schema.String,
-    cause: Schema.optional(Schema.Defect()),
-  },
-) {}
-
 export class ImplementOpenCodeError extends Schema.TaggedError<ImplementOpenCodeError>()(
   "ImplementOpenCodeError",
   {
@@ -61,7 +52,6 @@ export type ImplementError =
   | ImplementInvalidWorktreeContextError
   | ImplementRepositoryNotFoundError
   | ImplementIssueContextMissingError
-  | ImplementForgeCredentialError
   | ImplementOpenCodeError
   | LinearRequestError
   | LinearNotConfiguredError

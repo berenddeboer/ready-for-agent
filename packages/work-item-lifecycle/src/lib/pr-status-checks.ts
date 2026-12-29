@@ -24,11 +24,8 @@ import {
 } from "@ready-for-agent/github-service"
 import type { Forge } from "@ready-for-agent/lifecycle-model"
 import {
-  AgentTurnForgeCredentialMissingError,
-  InvalidCapturedAgentBackendError,
   agentTurnForgeCredentialGuidance,
   forgeDisplayName,
-  resolveAgentTurnForgeAuth,
 } from "./agent-turn-forge-auth.js"
 import { asAgentDecision } from "./capacity-gate.js"
 import { forgeObservation } from "./forge-observation.js"
@@ -1227,22 +1224,6 @@ export const investigatePrStatusChecks = (context: LifecycleStepContext) =>
         }
       }
     }
-    // A remote agent has no Forge access: the Harness observes and pushes.
-    const auth = context.remote
-      ? null
-      : yield* resolveAgentTurnForgeAuth(repository).pipe(
-          Effect.mapError((cause) => {
-            if (
-              cause instanceof AgentTurnForgeCredentialMissingError ||
-              cause instanceof InvalidCapturedAgentBackendError
-            ) {
-              return new PrStatusChecksContextError({ message: cause.message })
-            }
-            return new PrStatusChecksContextError({
-              message: `Failed to resolve the repository ${forgeDisplayName(repository.forge)} credential`,
-            })
-          }),
-        )
     let diagnostics: readonly PrStatusCheckDiagnostic[] = []
     if (redChecks.length > 0) {
       const logDirectory = `${worktreePath}/.ready-for-agent/status-check-logs`
@@ -1379,7 +1360,8 @@ export const investigatePrStatusChecks = (context: LifecycleStepContext) =>
     const workPrompt = (history?: readonly string[]) =>
       review !== null
         ? buildRemotePrReviewPrompt(review, target, branch)
-        : auth === null
+        : // The Harness observes and pushes for a remote agent.
+          context.remote
           ? buildRemoteInvestigationPrompt(
               redChecks,
               diagnostics,
@@ -1391,7 +1373,7 @@ export const investigatePrStatusChecks = (context: LifecycleStepContext) =>
               unhandled,
               diagnostics,
               target,
-              agentTurnForgeCredentialGuidance(repository, auth, accessScope),
+              agentTurnForgeCredentialGuidance(repository, accessScope),
               history,
             )
     const investigate = Effect.gen(function* () {

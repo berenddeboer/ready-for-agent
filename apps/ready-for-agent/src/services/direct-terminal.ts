@@ -176,9 +176,7 @@ export class DirectTerminal extends Context.Service<
           ...(input.modelPinArguments === undefined
             ? {}
             : { modelPinArguments: input.modelPinArguments }),
-          env: sanitizeInheritedEnvironment(process.env, {
-            stripForgeTokens: false,
-          }),
+          env: sanitizeInheritedEnvironment(process.env),
           stdio: "inherit",
         }),
       )

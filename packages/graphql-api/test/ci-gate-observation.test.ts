@@ -26,7 +26,6 @@ import {
   type GitHubServiceShape,
 } from "@ready-for-agent/github-service"
 import { GitLabService } from "@ready-for-agent/gitlab-service"
-import { KeymaxxerService } from "@ready-for-agent/keymaxxer-service"
 import {
   LinearService,
   defaultLinearServiceShape,
@@ -298,14 +297,6 @@ describe("Repository CI Gate observation", () => {
       ensureIssueCompletedWithSummary: () => Effect.void,
       closeOpenPullRequestsForBranch: () => Effect.void,
       deleteBranch: () => Effect.void,
-    }),
-    Layer.succeed(KeymaxxerService, {
-      initialize: Effect.void,
-      findSecret: () => Effect.succeed(null),
-      findSecrets: (inputs) => Effect.succeed(inputs.map(() => null)),
-      hasSecret: () => Effect.succeed(false),
-      addSecret: () => Effect.succeed(true),
-      runWithSecrets: () => Effect.die("not used"),
     }),
     Layer.succeed(
       QueueService,

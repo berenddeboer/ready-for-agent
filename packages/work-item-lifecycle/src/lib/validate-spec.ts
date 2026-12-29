@@ -20,7 +20,10 @@ import {
 import { STEP_RUN_REASON } from "@ready-for-agent/lifecycle-model"
 import { LinearService } from "@ready-for-agent/linear-service"
 import { AGENT_WORK, asAgentDecision, withCapacity } from "./capacity-gate.js"
-import { refreshSpecValidationCheckout } from "./create-worktree.js"
+import {
+  refreshSpecValidationCheckout,
+  resolveRepository,
+} from "./create-worktree.js"
 import {
   SpecWaiverOption,
   readSpecWaiverOptions,
@@ -1172,9 +1175,10 @@ export const validateSpec = (
         const priorDecision = handoffs[0]?.reason_message ?? null
         // Descendants can land while the operator is deciding. Keep the same
         // session and checkout, but re-anchor delivery evidence to integration.
-        startingCommitOid = yield* refreshSpecValidationCheckout(
-          worktreePath,
-        ).pipe(
+        startingCommitOid = yield* resolveRepository(context.repositoryId).pipe(
+          Effect.flatMap((repository) =>
+            refreshSpecValidationCheckout(worktreePath, repository),
+          ),
           Effect.mapError((cause) =>
             failed("Could not refresh the Spec Validation checkout.", cause),
           ),

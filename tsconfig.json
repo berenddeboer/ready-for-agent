@@ -34,9 +34,6 @@
       "path": "./packages/layer-turso-local"
     },
     {
-      "path": "./packages/keymaxxer-service"
-    },
-    {
       "path": "./packages/agent-backend"
     },
     {
@@ -65,9 +62,6 @@
     },
     {
       "path": "./packages/local-git"
-    },
-    {
-      "path": "./apps/keymaxxer-sidecar"
     },
     {
       "path": "./packages/issue-reconciler"

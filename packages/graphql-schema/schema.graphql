@@ -20,20 +20,14 @@ type Query {
   directoryPickerAvailable: Boolean!
   repositories(repositoryId: ID): [Repository!]!
   """
-  Credential details last saved by background checks or token setup. Reading
-  this field never contacts Keymaxxer or the Forge.
+  Credential details last saved by background checks. Reading this field never
+  contacts the Forge.
   """
   repositoryCredentials: [RepositoryCredential!]!
   """
   GitHub connection warnings held by the Harness. Makes no outside call.
   """
   githubConnection: GitHubConnection!
-  """
-  What Keymaxxer is waiting for the operator to answer on the desktop, such as
-  unlocking the vault or approving a command. Null when nothing is waiting.
-  Never opens a prompt.
-  """
-  keymaxxerWaitingPrompt: String
   config: Config!
   remoteExecutionOptions: RemoteExecutionOptions!
   """
@@ -1197,7 +1191,7 @@ type Repository {
 
 type LinearCredential {
   configured: Boolean!
-  secretName: String!
+  setupInstructions: String!
   creationUrl: String!
 }
 
@@ -1269,8 +1263,14 @@ type RepositoryCredential {
   Null until the credential is first checked.
   """
   configured: Boolean
-  githubTokenSecretName: String!
-  githubTokenCreationUrl: String!
+  """
+  How to give the Harness this Forge's own credential.
+  """
+  setupInstructions: String!
+  """
+  Page to create a token on, or null when none is needed.
+  """
+  tokenCreationUrl: String
 }
 
 enum IssueState {
@@ -2062,22 +2062,6 @@ type Mutation {
   path, or null when the user cancels or no dialog tool is available.
   """
   pickLocalDirectory: String
-  addRepositoryGitHubToken(repositoryId: ID!): RepositoryCredential!
-  """
-  Add a per-Repository GitLab PAT to the Keymaxxer vault (provider gitlab,
-  account <forge-host>/<project-path>) and activate Issue Polling.
-  """
-  addRepositoryGitLabToken(repositoryId: ID!): RepositoryCredential!
-  """
-  Add a per-Repository Azure DevOps PAT to the Keymaxxer vault (provider
-  azure-devops, account <project-path>) and activate Issue Polling.
-  """
-  addRepositoryAzureDevOpsToken(repositoryId: ID!): RepositoryCredential!
-  """
-  Store a personal Linear API key in Keymaxxer, independently of GitHub
-  credentials, and activate Issue Polling for Linear-tracked Repositories.
-  """
-  addLinearApiKey: LinearCredential!
   removeRepository(repositoryId: ID!): ID!
   refreshRepository(repositoryId: ID!): RefreshJob!
   implementNow(repositoryId: ID!, nativeId: String!): WorkItem!

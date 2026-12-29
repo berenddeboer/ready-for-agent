@@ -16,17 +16,14 @@ export type MakeClaudeEnvironmentOptions = {
  * for a hand-run `claude` (issue #803 / epic #799).
  *
  * Force DISABLE_AUTOUPDATER so Harness operation cannot replace the CLI under
- * active work (ADR 0047). No Keymaxxer integration for Anthropic or AWS
- * secrets in v1.
+ * active work (ADR 0047).
  */
 export const makeClaudeEnvironment = (
   options: MakeClaudeEnvironmentOptions = {},
 ): Record<string, string> => {
   const environment =
     options.environment ?? (process.env as Record<string, string | undefined>)
-  const child = sanitizeInheritedEnvironment(environment, {
-    stripForgeTokens: false,
-  })
+  const child = sanitizeInheritedEnvironment(environment)
   // A harness started inside Claude must never publish the parent session
   // or reuse a different invocation's callback credentials.
   delete child.CLAUDE_CODE_BRIDGE_SESSION_ID

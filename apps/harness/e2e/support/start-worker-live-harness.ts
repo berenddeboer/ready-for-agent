@@ -3,7 +3,7 @@
  *
  * Used when UI-history runs multiple workers, so Playwright's single
  * `webServer` cannot own the Harness. Each worker gets an isolated database,
- * port, control plane, and Keymaxxer home / Sidecar.
+ * port and control plane.
  */
 
 import { type ChildProcess, spawn } from "node:child_process"

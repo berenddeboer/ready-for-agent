@@ -13,7 +13,6 @@ import {
 } from "@ready-for-agent/agent-backend"
 import { DatabaseTest } from "@ready-for-agent/db/test"
 import { DbService, DbServiceLive } from "@ready-for-agent/db-service"
-import { disabledKeymaxxerLayer } from "@ready-for-agent/keymaxxer-service"
 import { SqliteQueueServiceLive } from "@ready-for-agent/sqlite-queue-service"
 import {
   AGENT_WORK,
@@ -165,7 +164,6 @@ const makeLayer = (script: Script) => {
       }),
     ),
     Layer.provide(Layer.mock(AgentBackend, {})),
-    Layer.provide(disabledKeymaxxerLayer),
     Layer.provide(BunServices.layer),
     Layer.provideMerge(SharedCapacityGateLive),
   )
@@ -720,11 +718,11 @@ describe("Implement Remotely eligibility checks", () => {
         const { nativeId } = yield* storeIssue(1)
         const other = yield* storeIssue(2)
         yield* start(repository.id, nativeId)
-        script.notReady = "Missing Keymaxxer secret."
+        script.notReady = "Sign in with the GitHub CLI."
         const error = yield* start(repository.id, other.nativeId).pipe(
           Effect.flip,
         )
-        expect(error.message).toBe("Missing Keymaxxer secret.")
+        expect(error.message).toBe("Sign in with the GitHub CLI.")
         script.notReady = null
         yield* start(repository.id, other.nativeId)
         expect(script.checks).toBe(1)

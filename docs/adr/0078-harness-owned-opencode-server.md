@@ -1,5 +1,8 @@
 # Harness-owned OpenCode server when Keymaxxer is enabled
 
+Status: superseded by [ADR 0089](0089-use-the-operators-github-cli-login.md). Only the
+private server for each model catalog inspection remains.
+
 OpenCode 2 applies `OPENCODE_CONFIG_CONTENT` when the server process starts. A CLI client's environment is not forwarded to an already-running shared background service, so injecting the Keymaxxer sidecar capability URL on `opencode run` or `opencode api` does not configure that service. Model discovery that used `--standalone` saw the override; agent turns and session API calls did not.
 
 While Keymaxxer is enabled, the harness runtime starts one private OpenCode 2 server and uses it for runs, session creation and continuation, configured commands, model switching, wait, interrupt, and export. Worktree routing stays on the command (`PWD` / process cwd for `run`, `x-opencode-directory` for API calls). The server is reused for concurrent turns. It is started with `opencode serve --hostname 127.0.0.1 --port <ephemeral>` and the existing sanitized environment, including the forced remote Keymaxxer MCP override. `--service` is not used, so the user's shared service is not started, stopped, restarted, or reconfigured.

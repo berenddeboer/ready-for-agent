@@ -1,6 +1,8 @@
 import { GraphQLError } from "graphql"
-import { isGitHubAuthenticationError } from "@ready-for-agent/github-service"
-import { githubCredentialLabel } from "@ready-for-agent/keymaxxer-service"
+import {
+  githubCliLoginRemedy,
+  isGitHubAuthenticationError,
+} from "@ready-for-agent/github-service"
 import { formatIssueDisplayId } from "@ready-for-agent/lifecycle-model"
 
 type TaggedError = {
@@ -25,7 +27,6 @@ type TaggedError = {
   readonly activeBackendId?: string
   readonly unfinishedWorkItemCount?: number
   readonly scope?: string
-  readonly credentialProjectPath?: string
   readonly authenticationSource?: string
   readonly retryAt?: number
   readonly sessionId?: string
@@ -33,15 +34,8 @@ type TaggedError = {
   readonly max?: number
 }
 
-export const githubAuthenticationRemediation = (
-  source: "ambient" | "keymaxxer",
-  paths: readonly string[] = [],
-): string =>
-  source === "keymaxxer"
-    ? paths.length > 0
-      ? `GitHub authentication failed — check ${paths.map(githubCredentialLabel).join(", ")} in Keymaxxer.`
-      : "GitHub authentication failed — rotate the GitHub secret in Keymaxxer."
-    : "GitHub authentication failed — run gh auth login."
+/** Operator-facing copy for a failing GitHub CLI login. */
+export const githubAuthenticationRemediation = `GitHub authentication failed. ${githubCliLoginRemedy()} If the organization requires single sign-on, authorize the login for it with \`gh auth refresh\`.`
 
 const isTaggedError = (error: unknown): error is TaggedError =>
   typeof error === "object" &&
@@ -311,11 +305,6 @@ export const toGraphQLError = (error: unknown): GraphQLError => {
           nativeId: error.nativeId,
         },
       )
-    case "RepositoryCredentialError":
-      return gql(
-        error.message ?? "Repository credential error",
-        "REPOSITORY_CREDENTIAL_ERROR",
-      )
     case "GitLabProjectUnavailableError":
       return gql(
         `GitLab project ${error.projectPath} was not found on ${error.forgeHost}. Check the Forge Host and Project Path, then try again.`,
@@ -364,12 +353,9 @@ export const toGraphQLError = (error: unknown): GraphQLError => {
     case "GitHubRequestError":
       if (isGitHubAuthenticationError(error)) {
         return gql(
-          githubAuthenticationRemediation(
-            error.authenticationSource === "keymaxxer"
-              ? "keymaxxer"
-              : "ambient",
-            error.credentialProjectPath ? [error.credentialProjectPath] : [],
-          ),
+          error.authenticationSource === "gh" && error.message !== undefined
+            ? error.message
+            : githubAuthenticationRemediation,
           "GITHUB_AUTH_FAILED",
         )
       }
@@ -392,11 +378,6 @@ export const toGraphQLError = (error: unknown): GraphQLError => {
           "Cannot change Repository Forge identity while Work Items exist",
         "REPOSITORY_IDENTITY_CHANGE_BLOCKED",
         { repositoryId: error.repositoryId },
-      )
-    case "KeymaxxerError":
-      return gql(
-        error.message ?? "Keymaxxer operation failed",
-        "KEYMAXXER_ERROR",
       )
     case "RepositoryAlreadyExistsError":
       return gql(

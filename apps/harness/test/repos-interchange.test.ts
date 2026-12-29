@@ -138,19 +138,11 @@ describe("Interchange phase 4: repos page + blank slate", () => {
       "function RepositoryIssues(",
     )
     expect(body).toContain('tag="Attention"')
-    expect(body).toContain("GitHub token required")
-    expect(body).toContain("GitLab authentication required")
+    expect(body).toContain("authentication required")
     expect(body).toContain("ui.platePrimary")
-    expect(body).toContain("Create GitHub token")
-    expect(body).toContain("Store in Keymaxxer")
-    expect(body).toContain("Actions: Read and write")
-    expect(body).toContain("Workflows: Read and write")
+    expect(body).toContain("repository.credential.setupInstructions")
     expect(body).toContain("href={FORGE_TOKEN_SCOPES_DOC_URL}")
     expect(body).toContain("required scopes")
-    expect(body).toContain(
-      "Already-created tokens are not upgraded automatically",
-    )
-    expect(body).toContain("ui.guidanceCode")
 
     const ui = uiSource()
     expect(ui).toContain("platePrimary:")
@@ -403,7 +395,7 @@ describe("Interchange phase 4: repos page + blank slate", () => {
         forge: "github",
         issueTracker: "github",
       }),
-    ).toBe("Add a GitHub token before refreshing issues")
+    ).toBe("Sign in with the GitHub CLI before refreshing issues")
     expect(
       refreshIssuesUnauthenticatedTitle({
         forge: "gitlab",

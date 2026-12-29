@@ -1,7 +1,7 @@
 import { createHarnessGraphqlClient } from "./harness-graphql.js"
 import { liveReadOptions } from "./refresh-lists.js"
 
-// Unbatched: must not wait for co-batched Keymaxxer credential reads.
+// Unbatched: must not wait for other co-batched reads.
 const graphql = createHarnessGraphqlClient({ batch: false, timeoutMs: 10_000 })
 
 export const githubConnectionQueryKey = ["github-connection"] as const

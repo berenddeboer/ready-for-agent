@@ -4,4 +4,4 @@ To add GitLab as a second forge (ADR 0043), Repository identity changes from an 
 
 **Considered Options.** A forge + host + owner/name pair keeps the two-segment shape and the smallest migration, but bakes in "GitLab projects are exactly two segments", which is false for nested GitLab groups generally. A full clone URL as identity was rejected: one project has too many spellings (SSH vs HTTPS, trailing `.git`, case), making identity comparison fuzzy string matching — Forge Host plus Project Path is its normalized form.
 
-**Consequences.** The `github_owner`/`github_repo` columns, GraphQL fields, Keymaxxer credential account strings, and every `owner/name`-shaped service argument migrate to the three-part identity. The Keymaxxer credential account for GitLab becomes `<forge-host>/<project-path>`. GitHub Enterprise hosts and additional GitLab instances become representable without another remodel.
+**Consequences.** The `github_owner`/`github_repo` columns, GraphQL fields and every `owner/name`-shaped service argument migrate to the three-part identity. GitHub Enterprise hosts and additional GitLab instances become representable without another remodel.

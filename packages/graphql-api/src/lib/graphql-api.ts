@@ -7,14 +7,12 @@ import {
 import {
   Cause,
   Clock,
-  Duration,
   Effect,
   Exit,
   Fiber,
   type ManagedRuntime,
   Result,
   Schema,
-  Semaphore,
   Stream,
 } from "effect"
 import { GraphQLError } from "graphql"
@@ -34,10 +32,7 @@ import {
   listSelectableAgentBackendInfos,
   toAgentBackendStatus,
 } from "@ready-for-agent/agent-backend"
-import {
-  AzureDevOpsService,
-  azureDevOpsVaultAccount,
-} from "@ready-for-agent/azure-devops-service"
+import { AzureDevOpsService } from "@ready-for-agent/azure-devops-service"
 import {
   DbService,
   type Forge,
@@ -53,26 +48,14 @@ import {
   type GitHubService,
   isGitHubAuthenticationError,
 } from "@ready-for-agent/github-service"
-import {
-  GitLabService,
-  gitlabVaultAccount,
-} from "@ready-for-agent/gitlab-service"
+import { GitLabService } from "@ready-for-agent/gitlab-service"
 import { typeDefs } from "@ready-for-agent/graphql-schema"
-import {
-  KeymaxxerService,
-  findGitHubToken,
-} from "@ready-for-agent/keymaxxer-service"
 import {
   classifyIntakeCandidates,
   isIssueTracker,
   persistedIssueIdentity,
 } from "@ready-for-agent/lifecycle-model"
-import {
-  LINEAR_API_KEY_SECRET_NAME,
-  LINEAR_VAULT_ACCOUNT,
-  LINEAR_VAULT_PROVIDER,
-  LinearService,
-} from "@ready-for-agent/linear-service"
+import { LinearService } from "@ready-for-agent/linear-service"
 import { DirectoryPicker, LocalGit } from "@ready-for-agent/local-git"
 import type { QueueService } from "@ready-for-agent/queue-service"
 import {
@@ -104,7 +87,6 @@ import {
   projectRepositoryCiGate,
 } from "./ci-gate-projection.js"
 import {
-  activateRepositoryPolling,
   enqueueRefreshRepositoryJob,
   suspendRepositoryPolling,
 } from "./issue-polling.js"
@@ -124,16 +106,10 @@ import {
   toProviderRecoverySnapshot,
 } from "./provider-recovery-projection.js"
 import {
-  RepositoryCredentialError,
   activatePollingIfCredentialed,
-  azureDevOpsTokenSecretName,
-  completeTokenSetup,
-  githubTokenSecretName,
-  gitlabTokenSecretName,
   hasLinearAmbientCredential,
   linearCredential,
   repositoryCredential,
-  withKeymaxxerMetadataTimeout,
 } from "./repository-credentials.js"
 import {
   issueSyncWorkItems,
@@ -187,10 +163,6 @@ type RefreshRepositoryArgs = {
 }
 
 type RemoveRepositoryArgs = {
-  repositoryId: string
-}
-
-type RepositoryCredentialArgs = {
   repositoryId: string
 }
 
@@ -639,7 +611,6 @@ export type GraphqlServices =
   | GitLabService
   | AzureDevOpsService
   | LinearService
-  | KeymaxxerService
   | ActiveAgentBackend
   | QueueService
   | WorkItemLifecycle
@@ -776,13 +747,6 @@ const toNativeResponse = (response: unknown): Response => {
   })
 }
 
-/**
- * Bound for GraphQL-facing Keymaxxer metadata (list / find secret).
- * Long enough for an operator unlock dialog; short enough that an abandoned
- * wait does not freeze the Harness UI forever.
- */
-export const DEFAULT_KEYMAXXER_METADATA_TIMEOUT = Duration.seconds(60)
-
 const liveChange = (
   kind: "REPOSITORIES" | "ISSUES" | "WORK_ITEMS",
   repositoryId: string | null,
@@ -795,11 +759,6 @@ export const createGraphqlApi = <R>(
     /** @deprecated Use agentBackendCwd */
     readonly opencodeCwd?: string
     readonly commandExists?: (command: string) => boolean
-    /**
-     * Bound for GraphQL Keymaxxer metadata waits (adding Repositories, etc.).
-     * Defaults to {@link DEFAULT_KEYMAXXER_METADATA_TIMEOUT}.
-     */
-    readonly keymaxxerMetadataTimeout?: Duration.Duration
     /**
      * Process environment for Claude Code Bedrock configuration mode (issue
      * #828). Defaults to `process.env`. Tests inject a map so mode metadata
@@ -844,8 +803,6 @@ export const createGraphqlApi = <R>(
   const agentBackendCwd =
     options.agentBackendCwd ?? options.opencodeCwd ?? process.cwd()
   const commandExists = options.commandExists ?? commandExistsOnPath
-  const keymaxxerMetadataTimeout =
-    options.keymaxxerMetadataTimeout ?? DEFAULT_KEYMAXXER_METADATA_TIMEOUT
   const environment =
     options.environment ?? (process.env as Record<string, string | undefined>)
   // Read local profile names only. Never resolve credentials or contact AWS.
@@ -898,7 +855,6 @@ export const createGraphqlApi = <R>(
       return null
     }
   }
-  const tokenProvisioning = Effect.runSync(Semaphore.make(1))
 
   /**
    * Run a resolver Effect with the HTTP request's AbortSignal so client
@@ -930,15 +886,13 @@ export const createGraphqlApi = <R>(
         return result.success
       })
 
-  // Belongs to the runtime, not the request: closing the page while Keymaxxer
-  // waits must not leave the Repository unchecked with no poll to check it.
+  // Belongs to the runtime, not the request: closing the page must
+  // not leave the Repository unchecked with no poll to check it.
   const checkCredentialAndPoll = (repository: RepositoryRecord) =>
     Effect.suspend(() =>
       Fiber.join(
         runtime.runFork(
-          activatePollingIfCredentialed(repository, {
-            metadataTimeout: keymaxxerMetadataTimeout,
-          }).pipe(
+          activatePollingIfCredentialed(repository).pipe(
             Effect.catchCause((cause) =>
               Effect.logWarning(
                 "Automatic Repository polling was not activated",
@@ -1041,34 +995,15 @@ export const createGraphqlApi = <R>(
             runGraphql(
               Effect.gen(function* () {
                 const db = yield* DbService
-                const keymaxxer = yield* KeymaxxerService
-                const source =
-                  keymaxxer.enabled === false ? "ambient" : "keymaxxer"
-                const failures =
-                  yield* db.listGitHubAuthenticationFailures(source)
+                const failures = yield* db.listGitHubAuthenticationFailures
                 return {
                   authenticationError:
                     failures.length > 0
-                      ? githubAuthenticationRemediation(
-                          source,
-                          failures.map(({ projectPath }) => projectPath),
-                        )
+                      ? githubAuthenticationRemediation
                       : null,
                   throttleRetryAtMs: options.githubThrottleRetryAt?.() ?? null,
                 }
               }).pipe(Effect.withSpan("graphql-api.githubConnection")),
-              context,
-            ),
-          keymaxxerWaitingPrompt: async (
-            _parent: unknown,
-            _args: unknown,
-            context: GraphqlRequestContext,
-          ) =>
-            runGraphql(
-              Effect.gen(function* () {
-                const keymaxxer = yield* KeymaxxerService
-                return yield* keymaxxer.waitingPrompt ?? Effect.succeed(null)
-              }).pipe(Effect.withSpan("graphql-api.keymaxxerWaitingPrompt")),
               context,
             ),
           repositoryCredentials: async (
@@ -1083,7 +1018,6 @@ export const createGraphqlApi = <R>(
                 return repositories.map((repository) =>
                   repositoryCredential(
                     repository,
-                    repository.credentialSecretName,
                     repository.credentialConfigured,
                   ),
                 )
@@ -1251,28 +1185,9 @@ export const createGraphqlApi = <R>(
             context: GraphqlRequestContext,
           ) =>
             runGraphql(
-              Effect.gen(function* () {
-                const keymaxxer = yield* KeymaxxerService
-                if (keymaxxer.enabled === false) {
-                  return linearCredential(
-                    null,
-                    hasLinearAmbientCredential(environment),
-                  )
-                }
-                const existingToken = yield* withKeymaxxerMetadataTimeout(
-                  keymaxxer.findSecret({
-                    provider: LINEAR_VAULT_PROVIDER,
-                    account: LINEAR_VAULT_ACCOUNT,
-                  }),
-                  keymaxxerMetadataTimeout,
-                  "findSecret",
-                )
-                return linearCredential(
-                  existingToken,
-                  existingToken !== null ||
-                    hasLinearAmbientCredential(environment),
-                )
-              }).pipe(Effect.withSpan("graphql-api.linearCredential")),
+              Effect.sync(() =>
+                linearCredential(hasLinearAmbientCredential(environment)),
+              ).pipe(Effect.withSpan("graphql-api.linearCredential")),
               context,
             ),
           linearProjects: async (
@@ -2842,353 +2757,6 @@ export const createGraphqlApi = <R>(
               }).pipe(Effect.withSpan("graphql-api.pickLocalDirectory")),
               context,
             ),
-          addRepositoryGitHubToken: async (
-            _parent: unknown,
-            args: RepositoryCredentialArgs,
-            context: GraphqlRequestContext,
-          ) =>
-            runGraphql(
-              tokenProvisioning
-                .withPermits(1)(
-                  Effect.gen(function* () {
-                    const db = yield* DbService
-                    const repositories = yield* db.listRepositories
-                    const repository = repositories.find(
-                      ({ id }) => id === args.repositoryId,
-                    )
-                    if (repository === undefined) {
-                      return yield* new RepositoryNotFoundError({
-                        repositoryId: args.repositoryId,
-                      })
-                    }
-                    if (repository.forge !== "github") {
-                      return yield* new RepositoryCredentialError({
-                        message:
-                          "addRepositoryGitHubToken is only valid for GitHub Repositories",
-                      })
-                    }
-
-                    const keymaxxer = yield* KeymaxxerService
-                    const account = repository.projectPath
-                    const existingToken = yield* withKeymaxxerMetadataTimeout(
-                      findGitHubToken(keymaxxer, account),
-                      keymaxxerMetadataTimeout,
-                      "findSecret",
-                    )
-                    let tokenName = existingToken
-                    if (tokenName === null) {
-                      tokenName = githubTokenSecretName(repository)
-                      if (
-                        yield* withKeymaxxerMetadataTimeout(
-                          keymaxxer.hasSecret(tokenName),
-                          keymaxxerMetadataTimeout,
-                          "hasSecret",
-                        )
-                      ) {
-                        return yield* new RepositoryCredentialError({
-                          message: `Keymaxxer secret ${tokenName} already exists for another account`,
-                        })
-                      }
-                      // Interactive secret entry/approval: intentionally not
-                      // wrapped in the short metadata timeout. Holds
-                      // tokenProvisioning until the operator finishes or cancels.
-                      const added = yield* keymaxxer.addSecret({
-                        name: tokenName,
-                        provider: "github",
-                        account,
-                        environment: "prod",
-                        access: "read-write",
-                        description: `Fine-grained GitHub token for Ready for Agent on ${account}`,
-                        tags: "ready-for-agent,harness,github",
-                      })
-                      if (!added) {
-                        return yield* new RepositoryCredentialError({
-                          message: "Keymaxxer GitHub token setup was cancelled",
-                        })
-                      }
-                      tokenName = yield* withKeymaxxerMetadataTimeout(
-                        findGitHubToken(keymaxxer, account),
-                        keymaxxerMetadataTimeout,
-                        "findSecret",
-                      )
-                      if (tokenName === null) {
-                        return yield* new RepositoryCredentialError({
-                          message:
-                            "The saved Keymaxxer secret does not match this GitHub repository",
-                        })
-                      }
-                    }
-                    return yield* completeTokenSetup(repository, tokenName)
-                  }),
-                )
-                .pipe(Effect.withSpan("graphql-api.addRepositoryGitHubToken")),
-              context,
-            ),
-          addRepositoryGitLabToken: async (
-            _parent: unknown,
-            args: RepositoryCredentialArgs,
-            context: GraphqlRequestContext,
-          ) =>
-            runGraphql(
-              tokenProvisioning
-                .withPermits(1)(
-                  Effect.gen(function* () {
-                    const db = yield* DbService
-                    const repositories = yield* db.listRepositories
-                    const repository = repositories.find(
-                      ({ id }) => id === args.repositoryId,
-                    )
-                    if (repository === undefined) {
-                      return yield* new RepositoryNotFoundError({
-                        repositoryId: args.repositoryId,
-                      })
-                    }
-                    if (repository.forge !== "gitlab") {
-                      return yield* new RepositoryCredentialError({
-                        message:
-                          "addRepositoryGitLabToken is only valid for GitLab Repositories",
-                      })
-                    }
-
-                    const keymaxxer = yield* KeymaxxerService
-                    const account = gitlabVaultAccount(repository)
-                    const existingToken = yield* withKeymaxxerMetadataTimeout(
-                      keymaxxer.findSecret({
-                        provider: "gitlab",
-                        account,
-                      }),
-                      keymaxxerMetadataTimeout,
-                      "findSecret",
-                    )
-                    let tokenName = existingToken
-                    if (tokenName === null) {
-                      tokenName = gitlabTokenSecretName(repository)
-                      if (
-                        yield* withKeymaxxerMetadataTimeout(
-                          keymaxxer.hasSecret(tokenName),
-                          keymaxxerMetadataTimeout,
-                          "hasSecret",
-                        )
-                      ) {
-                        return yield* new RepositoryCredentialError({
-                          message: `Keymaxxer secret ${tokenName} already exists for another account`,
-                        })
-                      }
-                      // Interactive secret entry/approval: intentionally not
-                      // wrapped in the short metadata timeout. Holds
-                      // tokenProvisioning until the operator finishes or cancels.
-                      const added = yield* keymaxxer.addSecret({
-                        name: tokenName,
-                        provider: "gitlab",
-                        account,
-                        environment: "prod",
-                        access: "read-write",
-                        description: `GitLab personal access token for Ready for Agent on ${account}`,
-                        tags: "ready-for-agent,harness,gitlab",
-                      })
-                      if (!added) {
-                        return yield* new RepositoryCredentialError({
-                          message: "Keymaxxer GitLab token setup was cancelled",
-                        })
-                      }
-                      tokenName = yield* withKeymaxxerMetadataTimeout(
-                        keymaxxer.findSecret({
-                          provider: "gitlab",
-                          account,
-                        }),
-                        keymaxxerMetadataTimeout,
-                        "findSecret",
-                      )
-                      if (tokenName === null) {
-                        return yield* new RepositoryCredentialError({
-                          message:
-                            "The saved Keymaxxer secret does not match this GitLab repository",
-                        })
-                      }
-                    }
-                    return yield* completeTokenSetup(repository, tokenName)
-                  }),
-                )
-                .pipe(Effect.withSpan("graphql-api.addRepositoryGitLabToken")),
-              context,
-            ),
-          addRepositoryAzureDevOpsToken: async (
-            _parent: unknown,
-            args: RepositoryCredentialArgs,
-            context: GraphqlRequestContext,
-          ) =>
-            runGraphql(
-              tokenProvisioning
-                .withPermits(1)(
-                  Effect.gen(function* () {
-                    const db = yield* DbService
-                    const repositories = yield* db.listRepositories
-                    const repository = repositories.find(
-                      ({ id }) => id === args.repositoryId,
-                    )
-                    if (repository === undefined) {
-                      return yield* new RepositoryNotFoundError({
-                        repositoryId: args.repositoryId,
-                      })
-                    }
-                    if (repository.forge !== "azure-devops") {
-                      return yield* new RepositoryCredentialError({
-                        message:
-                          "addRepositoryAzureDevOpsToken is only valid for Azure DevOps Repositories",
-                      })
-                    }
-
-                    const keymaxxer = yield* KeymaxxerService
-                    const account = azureDevOpsVaultAccount(repository)
-                    const existingToken = yield* withKeymaxxerMetadataTimeout(
-                      keymaxxer.findSecret({
-                        provider: "azure-devops",
-                        account,
-                      }),
-                      keymaxxerMetadataTimeout,
-                      "findSecret",
-                    )
-                    let tokenName = existingToken
-                    if (tokenName === null) {
-                      tokenName = azureDevOpsTokenSecretName(repository)
-                      if (
-                        yield* withKeymaxxerMetadataTimeout(
-                          keymaxxer.hasSecret(tokenName),
-                          keymaxxerMetadataTimeout,
-                          "hasSecret",
-                        )
-                      ) {
-                        return yield* new RepositoryCredentialError({
-                          message: `Keymaxxer secret ${tokenName} already exists for another account`,
-                        })
-                      }
-                      // Interactive secret entry/approval: intentionally not
-                      // wrapped in the short metadata timeout. Holds
-                      // tokenProvisioning until the operator finishes or cancels.
-                      const added = yield* keymaxxer.addSecret({
-                        name: tokenName,
-                        provider: "azure-devops",
-                        account,
-                        environment: "prod",
-                        access: "read-write",
-                        description: `Azure DevOps personal access token for Ready for Agent on ${account}`,
-                        tags: "ready-for-agent,harness,azure-devops",
-                      })
-                      if (!added) {
-                        return yield* new RepositoryCredentialError({
-                          message:
-                            "Keymaxxer Azure DevOps token setup was cancelled",
-                        })
-                      }
-                      tokenName = yield* withKeymaxxerMetadataTimeout(
-                        keymaxxer.findSecret({
-                          provider: "azure-devops",
-                          account,
-                        }),
-                        keymaxxerMetadataTimeout,
-                        "findSecret",
-                      )
-                      if (tokenName === null) {
-                        return yield* new RepositoryCredentialError({
-                          message:
-                            "The saved Keymaxxer secret does not match this Azure DevOps repository",
-                        })
-                      }
-                    }
-                    return yield* completeTokenSetup(repository, tokenName)
-                  }),
-                )
-                .pipe(
-                  Effect.withSpan("graphql-api.addRepositoryAzureDevOpsToken"),
-                ),
-              context,
-            ),
-          addLinearApiKey: async (
-            _parent: unknown,
-            _args: unknown,
-            context: GraphqlRequestContext,
-          ) =>
-            runGraphql(
-              tokenProvisioning
-                .withPermits(1)(
-                  Effect.gen(function* () {
-                    const keymaxxer = yield* KeymaxxerService
-                    const existingToken = yield* withKeymaxxerMetadataTimeout(
-                      keymaxxer.findSecret({
-                        provider: LINEAR_VAULT_PROVIDER,
-                        account: LINEAR_VAULT_ACCOUNT,
-                      }),
-                      keymaxxerMetadataTimeout,
-                      "findSecret",
-                    )
-                    let tokenName = existingToken
-                    if (tokenName === null) {
-                      tokenName = LINEAR_API_KEY_SECRET_NAME
-                      if (
-                        yield* withKeymaxxerMetadataTimeout(
-                          keymaxxer.hasSecret(tokenName),
-                          keymaxxerMetadataTimeout,
-                          "hasSecret",
-                        )
-                      ) {
-                        return yield* new RepositoryCredentialError({
-                          message: `Keymaxxer secret ${tokenName} already exists for another account`,
-                        })
-                      }
-                      const added = yield* keymaxxer.addSecret({
-                        name: tokenName,
-                        provider: LINEAR_VAULT_PROVIDER,
-                        account: LINEAR_VAULT_ACCOUNT,
-                        environment: "prod",
-                        access: "read-write",
-                        description:
-                          "Linear personal API key for Ready for Agent",
-                        tags: "ready-for-agent,harness,linear",
-                      })
-                      if (!added) {
-                        return yield* new RepositoryCredentialError({
-                          message:
-                            "Keymaxxer Linear API key setup was cancelled",
-                        })
-                      }
-                      tokenName = yield* withKeymaxxerMetadataTimeout(
-                        keymaxxer.findSecret({
-                          provider: LINEAR_VAULT_PROVIDER,
-                          account: LINEAR_VAULT_ACCOUNT,
-                        }),
-                        keymaxxerMetadataTimeout,
-                        "findSecret",
-                      )
-                      if (tokenName === null) {
-                        return yield* new RepositoryCredentialError({
-                          message:
-                            "The saved Keymaxxer secret does not match the Linear API key account",
-                        })
-                      }
-                    }
-                    const db = yield* DbService
-                    const repositories = yield* db.listRepositories
-                    for (const repository of repositories) {
-                      if (repository.issueTracker === "linear") {
-                        yield* activateRepositoryPolling(repository.id).pipe(
-                          Effect.catch((error) =>
-                            Effect.logWarning(
-                              "Automatic Repository polling was not activated",
-                              {
-                                repositoryId: repository.id,
-                                error,
-                              },
-                            ),
-                          ),
-                        )
-                      }
-                    }
-                    return linearCredential(tokenName)
-                  }),
-                )
-                .pipe(Effect.withSpan("graphql-api.addLinearApiKey")),
-              context,
-            ),
           removeRepository: async (
             _parent: unknown,
             args: RemoveRepositoryArgs,
@@ -3245,11 +2813,7 @@ export const createGraphqlApi = <R>(
 
                 // Accept promptly after Repository validation. Credential
                 // availability and reconciliation outcomes belong to job
-                // execution — do not block GraphQL on Keymaxxer dialogs.
-                // Acceptance is intentionally non-blocking; the Refresh Job
-                // worker may still wait on vault unlock or secret-use approval
-                // while reconciling (failure/progress is job status, not this
-                // mutation).
+                // execution — do not block GraphQL.
                 const jobId = yield* enqueueRefreshRepositoryJob(repository.id)
                 return {
                   id: jobId,

@@ -1,9 +1,6 @@
-export { gitlabServiceBinScriptPath } from "./bin-script-path.js"
 export * from "./lib/errors.js"
-export * from "./lib/gitlab-helper-process.js"
 export * from "./lib/gitlab-service.js"
 export {
-  GitLabServiceLive,
   makeGitLabService,
   makeGitLabServiceFromToken,
   normalizeGitLabForgeHost,

@@ -18,7 +18,6 @@
         "@types/node": "^26.6.12",
         "@typescript/native": "npm:typescript@^7.1.2",
         "effect-solutions": "^0.5.3",
-        "keymaxxer": "0.2.2",
         "knip": "^6.57.0",
         "nx": "24.1.1",
         "tslib": "^2.9.1",
@@ -44,7 +43,6 @@
         "@ready-for-agent/graphql-client": "workspace:*",
         "@ready-for-agent/grok": "workspace:*",
         "@ready-for-agent/issue-reconciler": "workspace:*",
-        "@ready-for-agent/keymaxxer-service": "workspace:*",
         "@ready-for-agent/lifecycle-model": "workspace:*",
         "@ready-for-agent/linear-service": "workspace:*",
         "@ready-for-agent/local-git": "workspace:*",
@@ -80,16 +78,6 @@
         "vitest": "^5.1.2",
       },
     },
-    "apps/keymaxxer-sidecar": {
-      "name": "@ready-for-agent/keymaxxer-sidecar",
-      "version": "0.0.0",
-      "dependencies": {
-        "@ready-for-agent/keymaxxer-service": "workspace:*",
-      },
-      "devDependencies": {
-        "@types/bun": "^1.5.0",
-      },
-    },
     "apps/ready-for-agent": {
       "name": "ready-for-agent",
       "version": "0.0.0",
@@ -99,13 +87,9 @@
       "dependencies": {
         "@effect/platform-bun": "4.2.1",
         "@ready-for-agent/agent-backend": "workspace:*",
-        "@ready-for-agent/azure-devops-service": "workspace:*",
         "@ready-for-agent/github-service": "workspace:*",
-        "@ready-for-agent/gitlab-service": "workspace:*",
         "@ready-for-agent/graphql-client": "workspace:*",
-        "@ready-for-agent/keymaxxer-service": "workspace:*",
         "@ready-for-agent/lifecycle-model": "workspace:*",
-        "@ready-for-agent/linear-service": "workspace:*",
         "@ready-for-agent/local-git": "workspace:*",
         "effect": "4.2.1",
       },
@@ -155,7 +139,6 @@
       "name": "@ready-for-agent/azure-devops-service",
       "version": "0.0.1",
       "dependencies": {
-        "@effect/platform-bun": "4.2.1",
         "@ready-for-agent/forge-contract": "workspace:*",
         "effect": "4.2.1",
         "tslib": "^2.9.1",
@@ -264,7 +247,6 @@
       "name": "@ready-for-agent/gitlab-service",
       "version": "0.0.1",
       "dependencies": {
-        "@effect/platform-bun": "4.2.1",
         "@ready-for-agent/forge-contract": "workspace:*",
         "effect": "4.2.1",
         "tslib": "^2.9.1",
@@ -284,7 +266,6 @@
         "@ready-for-agent/github-service": "workspace:*",
         "@ready-for-agent/gitlab-service": "workspace:*",
         "@ready-for-agent/graphql-schema": "workspace:*",
-        "@ready-for-agent/keymaxxer-service": "workspace:*",
         "@ready-for-agent/lifecycle-model": "workspace:*",
         "@ready-for-agent/linear-service": "workspace:*",
         "@ready-for-agent/local-git": "workspace:*",
@@ -349,19 +330,6 @@
         "@types/bun": "^1.5.0",
       },
     },
-    "packages/keymaxxer-service": {
-      "name": "@ready-for-agent/keymaxxer-service",
-      "version": "0.0.1",
-      "dependencies": {
-        "@modelcontextprotocol/sdk": "^1.32.3",
-        "effect": "4.2.1",
-        "tslib": "^2.9.1",
-        "zod": "^4.6.7",
-      },
-      "devDependencies": {
-        "@types/bun": "^1.5.0",
-      },
-    },
     "packages/layer-turso-local": {
       "name": "@ready-for-agent/layer-turso-local",
       "version": "0.0.1",
@@ -391,7 +359,6 @@
       "name": "@ready-for-agent/linear-service",
       "version": "0.0.1",
       "dependencies": {
-        "@effect/platform-bun": "4.2.1",
         "@ready-for-agent/forge-contract": "workspace:*",
         "effect": "4.2.1",
         "tslib": "^2.9.1",
@@ -504,7 +471,6 @@
         "@ready-for-agent/forge-contract": "workspace:*",
         "@ready-for-agent/github-service": "workspace:*",
         "@ready-for-agent/gitlab-service": "workspace:*",
-        "@ready-for-agent/keymaxxer-service": "workspace:*",
         "@ready-for-agent/lifecycle-model": "workspace:*",
         "@ready-for-agent/linear-service": "workspace:*",
         "@ready-for-agent/queue-service": "workspace:*",
@@ -1373,10 +1339,6 @@
 
     "@ready-for-agent/issue-reconciler": ["@ready-for-agent/issue-reconciler@workspace:packages/issue-reconciler"],
 
-    "@ready-for-agent/keymaxxer-service": ["@ready-for-agent/keymaxxer-service@workspace:packages/keymaxxer-service"],
-
-    "@ready-for-agent/keymaxxer-sidecar": ["@ready-for-agent/keymaxxer-sidecar@workspace:apps/keymaxxer-sidecar"],
-
     "@ready-for-agent/layer-turso-local": ["@ready-for-agent/layer-turso-local@workspace:packages/layer-turso-local"],
 
     "@ready-for-agent/lifecycle-model": ["@ready-for-agent/lifecycle-model@workspace:packages/lifecycle-model"],
@@ -1611,7 +1573,7 @@
 
     "@tursodatabase/database": ["@tursodatabase/database@0.8.4", "", { "dependencies": { "@tursodatabase/database-common": "^0.8.4" }, "optionalDependencies": { "@tursodatabase/database-darwin-arm64": "0.8.4", "@tursodatabase/database-linux-arm64-gnu": "0.8.4", "@tursodatabase/database-linux-x64-gnu": "0.8.4", "@tursodatabase/database-win32-x64-msvc": "0.8.4" } }, "sha512-jPkAsBhJg0pT4t/t/GARCQ2J+8/+I0znOpyM3BmwLIBR+u1dPYSBNetJdoQW+6sVULQsuYpEkjEU9SGQBwyz5g=="],
 
-    "@tursodatabase/database-common": ["@tursodatabase/database-common@0.7.2", "", {}, "sha512-c4uWaA5m7nyDemUrjvX6lQQ89cBxv1jCv7nmwq5JoagyXgbMxDeBfLcY7N5kn0oEcnD0Y+cf09S0wKEXKFKbfg=="],
+    "@tursodatabase/database-common": ["@tursodatabase/database-common@0.8.4", "", {}, "sha512-7GguqHmnZjnEzflnstsyT9boWOEi3huyeFusBS/xHnQ6OV1kYyA6ONamL9Xqsz9qQlNO9WaMmtxMiYvMiLoqeA=="],
 
     "@tursodatabase/database-darwin-arm64": ["@tursodatabase/database-darwin-arm64@0.8.4", "", { "os": "darwin", "cpu": "arm64" }, "sha512-9gD8DH/pH/ZXcwoDC95K9aPPAWIdGJk+RLTIiXLNLsi8MLJey0xQemqUKqEYuhm8VNy4+g67z9vmVb5YZCHHwA=="],
 
@@ -2320,8 +2282,6 @@
     "jwa": ["jwa@2.0.1", "", { "dependencies": { "buffer-equal-constant-time": "^1.0.1", "ecdsa-sig-formatter": "1.0.11", "safe-buffer": "^5.0.1" } }, "sha512-hRF04fqJIP8Abbkq5NKGN0Bbr3JxlQ+qhZufXVr0DvujKy93ZCbXZMHDL4EOtodSbCWxOqR8MS1tXA5hwqCXDg=="],
 
     "jws": ["jws@4.0.1", "", { "dependencies": { "jwa": "^2.0.1", "safe-buffer": "^5.0.1" } }, "sha512-EKI/M/yqPncGUUh44xz0PxSidXFr/+r0pA70+gIYhjv+et7yxM+s29Y+VGDkovRofQem0fs7Uvf4+YmAdyRduA=="],
-
-    "keymaxxer": ["keymaxxer@0.2.2", "", { "dependencies": { "@modelcontextprotocol/sdk": "^1.29.0", "@tursodatabase/database": "^0.7.0", "zod": "^4.4.3" }, "bin": { "keymaxxer": "dist/cli.mjs" } }, "sha512-dh9/j7NE2PUgrbNVUbaVhWTrbvH0hisGQM/Xx2T9MY3uiDN8hD9vSMEXxtrjZ8OTT40OiKCuNDhPp27Gqu6NEA=="],
 
     "kind-of": ["kind-of@6.0.3", "", {}, "sha512-dcS1ul+9tmeD95T+x28/ehLgd9mENa3LsvDTtzm3vyBEO7RPptvAD+t44WVXaUjTBRcrpFeFlC8WCruUR456hw=="],
 
@@ -3173,8 +3133,6 @@
 
     "@tufjs/models/minimatch": ["minimatch@10.2.5", "", { "dependencies": { "brace-expansion": "^5.0.5" } }, "sha512-MULkVLfKGYDFYejP07QOurDLLQpcjk7Fw+7jXS2R2czRQzR56yHRveU5NDJEOviH+hETZKSkIk5c+T23GjFUMg=="],
 
-    "@tursodatabase/database/@tursodatabase/database-common": ["@tursodatabase/database-common@0.8.4", "", {}, "sha512-7GguqHmnZjnEzflnstsyT9boWOEi3huyeFusBS/xHnQ6OV1kYyA6ONamL9Xqsz9qQlNO9WaMmtxMiYvMiLoqeA=="],
-
     "@whatwg-node/node-fetch/@fastify/busboy": ["@fastify/busboy@3.2.6", "", {}, "sha512-UPXdyAMbz/gNvjS8HONpJR2TDaHM3wQKMtSRPFkoh2LTeRRtnm+ICVYKgBYkTwlPOVzDNynOd34EH8qapwfelQ=="],
 
     "babel-plugin-macros/cosmiconfig": ["cosmiconfig@7.1.0", "", { "dependencies": { "@types/parse-json": "^4.0.0", "import-fresh": "^3.2.1", "parse-json": "^5.0.0", "path-type": "^4.0.0", "yaml": "^1.10.0" } }, "sha512-AdmX6xUzdNASswsFtmwSt7Vj8po9IuqXm0UXz7QKPuEUmPB4XyjGfaAr2PSuELMwkRMVH1EpIkX5bTZGRB3eCA=="],
@@ -3222,8 +3180,6 @@
     "import-fresh/resolve-from": ["resolve-from@4.0.0", "", {}, "sha512-pb/MYmXstAkysRFx8piNI1tGFNQIFA3vkE3Gq4EuA1dF6gHp/+vgZqsCGJapvy8N3Q+4o7FwvquPJcnZ7RYy4g=="],
 
     "js-yaml/argparse": ["argparse@1.0.10", "", { "dependencies": { "sprintf-js": "~1.0.2" } }, "sha512-o5Roy6tNG4SL/FOkCAN6RzjiakZS25RLYFrcMttJqbdd8BWrnA+fGz57iN5Pb06pvBGvl5gQ0B48dJlslXvoTg=="],
-
-    "keymaxxer/@tursodatabase/database": ["@tursodatabase/database@0.7.2", "", { "dependencies": { "@tursodatabase/database-common": "^0.7.2" }, "optionalDependencies": { "@tursodatabase/database-darwin-arm64": "0.7.2", "@tursodatabase/database-linux-arm64-gnu": "0.7.2", "@tursodatabase/database-linux-x64-gnu": "0.7.2", "@tursodatabase/database-win32-x64-msvc": "0.7.2" } }, "sha512-B84QicyDYnKt97qxgb7861cQQC26kuv/LkUlCnpxGs4tuGT9zgS2z/Mt+BkG/wOo1fB4rsSycOgGCbi0xU0YOQ=="],
 
     "listr2/wrap-ansi": ["wrap-ansi@8.1.0", "", { "dependencies": { "ansi-styles": "^6.1.0", "string-width": "^5.0.1", "strip-ansi": "^7.0.1" } }, "sha512-si7QWI6zUMq56bESFvagtmzMdGOtoxfR+Sez11Mobfc7tm+VkUckk9bW2UeffTGVUbOksxmSw0AA2gs8g71NCQ=="],
 
@@ -3364,14 +3320,6 @@
     "cli-truncate/string-width/strip-ansi": ["strip-ansi@7.2.0", "", { "dependencies": { "ansi-regex": "^6.2.2" } }, "sha512-yDPMNjp4WyfYBkHnjIRLfca1i6KMyGCtsVgoKe/z1+6vukgaENdgGBZt+ZmKPc4gavvEZ5OgHfHdrazhgNyG7w=="],
 
     "glob/minimatch/brace-expansion": ["brace-expansion@1.1.22", "", { "dependencies": { "balanced-match": "^1.0.0", "concat-map": "0.0.1" } }, "sha512-CKLDTuSsN0+r1ThM0WkzzBI7dnPI6xEGfa/JnVYIK9JNBA1N1NyPwXVHor//NKD/y3sDxp764sZdLhFK7pH8XQ=="],
-
-    "keymaxxer/@tursodatabase/database/@tursodatabase/database-darwin-arm64": ["@tursodatabase/database-darwin-arm64@0.7.2", "", { "os": "darwin", "cpu": "arm64" }, "sha512-pDYbrPnmsqzWsf21bQXXGKmGhcLdfQQVjx+yrpC/IboCue5o/h9fDZ1QFzQEP6CHRXXoc+pwQCyF8KBntI8fdA=="],
-
-    "keymaxxer/@tursodatabase/database/@tursodatabase/database-linux-arm64-gnu": ["@tursodatabase/database-linux-arm64-gnu@0.7.2", "", { "os": "linux", "cpu": "arm64" }, "sha512-/Blz7cRssWh7dk8vGs7Cq3kupHOnI0GROAg+u9J4MD5U5ABAabJGN7iW5YQ16jZW35Bv2AkmJAyjvsCWdTyfTg=="],
-
-    "keymaxxer/@tursodatabase/database/@tursodatabase/database-linux-x64-gnu": ["@tursodatabase/database-linux-x64-gnu@0.7.2", "", { "os": "linux", "cpu": "x64" }, "sha512-rXxInfTxKRPG3XeOAZvzJuX4wF+m9t9BjLbFnKU83Ad8ob2z88r1x+EV7IBzEFhz2FbvrRgriH7PhIEZ7Lx5ug=="],
-
-    "keymaxxer/@tursodatabase/database/@tursodatabase/database-win32-x64-msvc": ["@tursodatabase/database-win32-x64-msvc@0.7.2", "", { "os": "win32", "cpu": "x64" }, "sha512-AUvN3KO1bZOpsXVofRIMM2+MJ6OghUhgK62t8/3Bsb0Zzt6PztaMvJrtaWI6u5Olx0WCfGdhaVKyegcjYPNAeA=="],
 
     "listr2/wrap-ansi/ansi-styles": ["ansi-styles@6.2.3", "", {}, "sha512-4Dj6M28JB+oAH8kFkTLUo+a2jwOFkuqb3yucU0CANcRRUbxS0cP0nZYCGjcc3BNXwRIsUVmDGgzawme7zvJHvg=="],
 

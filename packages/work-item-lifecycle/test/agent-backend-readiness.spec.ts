@@ -186,17 +186,11 @@ describe("Agent Backend readiness gates", () => {
             getRegistration: () =>
               Effect.succeed({
                 descriptor: { id: "opencode", label: "OpenCode" },
-                capabilities: [
-                  { _tag: "SessionTelemetry", supported: true },
-                  { _tag: "KeymaxxerMcp", supported: true },
-                ],
+                capabilities: [{ _tag: "SessionTelemetry", supported: true }],
               }),
             getActiveRegistration: Effect.succeed({
               descriptor: { id: "opencode", label: "OpenCode" },
-              capabilities: [
-                { _tag: "SessionTelemetry", supported: true },
-                { _tag: "KeymaxxerMcp", supported: true },
-              ],
+              capabilities: [{ _tag: "SessionTelemetry", supported: true }],
             }),
             startTurn: () => Effect.die("unused"),
             continueTurn: () => Effect.die("unused"),
@@ -336,10 +330,7 @@ const cachedReadyBackendLayer = (options: {
   let status = readyRuntime()
   const opencodeRegistration = {
     descriptor: OPENCODE_BACKEND,
-    capabilities: [
-      { _tag: "SessionTelemetry" as const, supported: true },
-      { _tag: "KeymaxxerMcp" as const, supported: true },
-    ],
+    capabilities: [{ _tag: "SessionTelemetry" as const, supported: true }],
   }
   return Layer.succeed(
     ActiveAgentBackend,

@@ -20,7 +20,6 @@ import {
   type GitLabServiceShape,
 } from "@ready-for-agent/gitlab-service"
 import { IssueReconciler } from "@ready-for-agent/issue-reconciler"
-import { disabledKeymaxxerLayer } from "@ready-for-agent/keymaxxer-service"
 import { SqliteQueueServiceLive } from "@ready-for-agent/sqlite-queue-service"
 import { WorkItemLifecycle } from "@ready-for-agent/work-item-lifecycle"
 import { JobWorkerLive } from "../src/server/job-worker.js"
@@ -98,11 +97,10 @@ describe("automatic repair worker context", () => {
           Layer.provideMerge(seed),
           Layer.provideMerge(reconciler),
           Layer.provideMerge(lifecycle),
-          Layer.provideMerge(disabledKeymaxxerLayer),
         )
         // Credential checks and CI observation name these services. This
-        // GitHub repository, with Keymaxxer disabled and no CI selection,
-        // never calls them. Empty shapes die if a method is reached.
+        // GitHub repository, with no CI selection, never calls them. Empty
+        // shapes die if a method is reached.
         const forges = Layer.mergeAll(
           Layer.succeed(GitHubService, {} as GitHubServiceShape),
           Layer.succeed(GitLabService, {} as GitLabServiceShape),

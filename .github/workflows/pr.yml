@@ -186,7 +186,7 @@ jobs:
           LOCAL_EXECUTION: ${{ needs.local-execution.result }}
 
   # Live-Forge e2e (issue #999): add/refresh, Intake, catalog-only fixture path.
-  # Parallel with UI-history. Same-repo PRs fail closed without the vault
+  # Parallel with UI-history. Same-repo PRs fail closed without the token
   # secret; fork PRs skip this suite (secrets are not exposed).
   harness-e2e-live-forge:
     runs-on: ubuntu-latest
@@ -221,25 +221,25 @@ jobs:
         with:
           allow-save: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' }}
 
-      - name: Check live-Forge vault key
-        id: e2e-vault
+      - name: Check live-Forge GitHub token
+        id: e2e-token
         env:
-          E2E_KEYMAXXER_MASTER_KEY: ${{ secrets.E2E_KEYMAXXER_MASTER_KEY }}
+          E2E_GITHUB_TOKEN: ${{ secrets.E2E_GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          if [ -n "${E2E_KEYMAXXER_MASTER_KEY}" ]; then
-            echo "has_key=true" >> "$GITHUB_OUTPUT"
+          if [ -n "${E2E_GITHUB_TOKEN}" ]; then
+            echo "has_token=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [ "${{ github.event.pull_request.head.repo.full_name }}" = "${{ github.repository }}" ]; then
-            echo "error: same-repo PR requires repository secret E2E_KEYMAXXER_MASTER_KEY for live-Forge e2e" >&2
+            echo "error: same-repo PR requires repository secret E2E_GITHUB_TOKEN for live-Forge e2e" >&2
             exit 1
           fi
-          echo "has_key=false" >> "$GITHUB_OUTPUT"
-          echo "Skipping live-Forge e2e: E2E_KEYMAXXER_MASTER_KEY is unavailable (expected for fork PRs)."
+          echo "has_token=false" >> "$GITHUB_OUTPUT"
+          echo "Skipping live-Forge e2e: E2E_GITHUB_TOKEN is unavailable (expected for fork PRs)."
 
       - name: Install OpenCode
-        if: steps.e2e-vault.outputs.has_key == 'true'
+        if: steps.e2e-token.outputs.has_token == 'true'
         run: |
           set -euo pipefail
           VERSION=$(curl -fsSL https://registry.npmjs.org/@opencode/cli/latest \
@@ -247,16 +247,15 @@ jobs:
           test -n "$VERSION"
           curl -fsSL https://opencode.ai/v2/install | bash -s -- --version "$VERSION" --no-modify-path
       - name: Add OpenCode to PATH
-        if: steps.e2e-vault.outputs.has_key == 'true'
+        if: steps.e2e-token.outputs.has_token == 'true'
         run: echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
 
       - name: Live-Forge Harness e2e
-        if: steps.e2e-vault.outputs.has_key == 'true'
+        if: steps.e2e-token.outputs.has_token == 'true'
         id: live-e2e-live-forge
         env:
-          E2E_KEYMAXXER_MASTER_KEY: ${{ secrets.E2E_KEYMAXXER_MASTER_KEY }}
-          KEYMAXXER_MASTER_KEY: ${{ secrets.E2E_KEYMAXXER_MASTER_KEY }}
-          KEYMAXXER_APPROVE: deny
+          E2E_GITHUB_TOKEN: ${{ secrets.E2E_GITHUB_TOKEN }}
+          E2E_GITLAB_TOKEN: ${{ secrets.E2E_GITLAB_TOKEN }}
         run: bash scripts/ci-owned-execution.sh bunx nx run harness:e2e-live-forge
 
       - name: Upload Playwright diagnostics (live-Forge)
@@ -271,7 +270,7 @@ jobs:
           retention-days: 14
 
   # UI-history e2e (issue #999): Settings / Repository settings / Session
-  # Telemetry history and Kanban that seed persistence. Vault-free. Also
+  # Telemetry history and Kanban that seed persistence. Credential-free. Also
   # owns fork-safe @no-backend (issue #958). May install OpenCode for
   # Settings catalog coverage.
   harness-e2e-ui-history:
@@ -308,13 +307,9 @@ jobs:
         with:
           allow-save: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' }}
 
-      # Dev-path smoke (Bun + Vite). Loads the page in Chromium; no vault.
+      # Dev-path smoke (Bun + Vite). Loads the page in Chromium; no credentials.
       - name: Harness dev smoke
         run: bash scripts/ci-owned-execution.sh bunx nx run harness:smoke
-
-      - name: Live Harness e2e (uninitialized Keymaxxer)
-        id: live-e2e-no-vault
-        run: bash scripts/ci-owned-execution.sh bunx nx run harness:e2e-no-vault
 
       - name: Live Harness e2e (no backend agents)
         id: live-e2e-no-backend

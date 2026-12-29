@@ -14,7 +14,6 @@ describe("smoke diagnostics", () => {
       const env = {
         HOME: runDir,
         PATH: "",
-        KEYMAXXER_ENABLED: "false",
         SQLITE_DATABASE_PATH: join(runDir, "harness.db"),
         HARNESS_STARTUP_DIAGNOSTICS: enabled ? "1" : "0",
       }

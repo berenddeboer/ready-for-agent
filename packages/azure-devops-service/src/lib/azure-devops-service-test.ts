@@ -25,7 +25,7 @@ import type {
  * `countOpenNonDraftPullRequests` remains) fails with
  * `AzureDevOpsNotImplementedError`, matching the live layer, so callers
  * exercising unimplemented methods against this fake see the same error they
- * would see against `AzureDevOpsServiceLive`.
+ * would see against the live service.
  */
 export interface AzureDevOpsServiceTestFixture {
   readonly repository: AzureDevOpsRepository

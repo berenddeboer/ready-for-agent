@@ -1,31 +1,29 @@
-import type { Duration } from "effect"
+import type { Duration, Effect } from "effect"
+import type { AgentBackendConfigError } from "@ready-for-agent/agent-backend"
 import type { OpencodeExplicitServer } from "./opencode-v2-client.js"
-import type { OwnedOpenCodeServer } from "./owned-server.js"
+import type { RemoteCheckoutServer } from "./remote-checkout.js"
 import type { OpencodeStartupProbe } from "./startup-activity.js"
 
 export interface OpencodeLayerOptions {
   readonly binary?: string
   readonly defaultTimeout?: Duration.Input
-  readonly keymaxxerMcpUrl?: string
   readonly environment?: Readonly<Record<string, string | undefined>>
   /**
    * Explicit OpenCode server. When set, agent turns and telemetry reads use
    * this URL. When omitted, both use local service discovery. Reads never
-   * start the service. Ignored for operation routing when `dedicatedServer`
-   * is set.
+   * start the service.
    */
   readonly server?: OpencodeExplicitServer
   /**
-   * Harness-owned OpenCode server started because Keymaxxer is enabled.
-   * Catalog inspections check availability, then use a fresh private server.
-   * Other operations use this server without fallback to the shared service.
+   * The same server, as remote checkouts reach it. Resolved for every turn,
+   * because the shared service can restart on another address.
    */
-  readonly dedicatedServer?: Omit<OwnedOpenCodeServer, "dispose">
-  /**
-   * Keymaxxer is enabled but the owned server is not usable. Operations fail
-   * with this message and do not contact the shared service.
-   */
-  readonly openCodeBlockedReason?: string
+  readonly remoteCheckoutServer?: Effect.Effect<
+    RemoteCheckoutServer,
+    AgentBackendConfigError
+  >
+  /** Host directory of remote sessions; see `prepareRemoteSessionDirectory`. */
+  readonly remoteSessionDirectory?: string
   /**
    * Optional OpenCode SQLite path used only by session-model reassertion.
    * Startup-activity detection does not read this path.

@@ -1,12 +1,6 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
-  "ignoreDependencies": [
-    "@swc/helpers",
-    "effect-solutions",
-    "keymaxxer",
-    "nx",
-    "tslib"
-  ],
+  "ignoreDependencies": ["@swc/helpers", "effect-solutions", "nx", "tslib"],
   "ignoreBinaries": ["skills", "pgrep", "ps", "usage", "opencode"],
   "ignoreFiles": [".opencode/plugin/**"],
   "workspaces": {
@@ -37,10 +31,6 @@
         "playwright.config.ts"
       ]
     },
-    "apps/keymaxxer-sidecar": {
-      "entry": ["test/**/*.test.ts"],
-      "project": ["src/**/*.ts", "test/**/*.ts"]
-    },
     "apps/ready-for-agent": {
       "ignoreUnresolved": ["src/main.ts", "scripts/update-usage-docs.ts"],
       "entry": [
@@ -54,20 +44,6 @@
         "scripts/overnight-published-install-smoke.ts"
       ],
       "project": ["src/**/*.ts", "bin/**/*.{js,ts}", "scripts/**/*.ts"]
-    },
-    "packages/github-service": {
-      "ignoreUnresolved": ["src/bin/get-open-pr-number.ts"],
-      "entry": [
-        "src/bin/get-open-pr-number.ts",
-        "src/bin/get-pr-check-status.ts",
-        "src/bin/get-pr-lifecycle-status.ts",
-        "src/bin/get-pr-status-check-diagnostics.ts",
-        "src/bin/list-ready-issues.ts",
-        "src/bin/mark-pr-ready-for-review.ts",
-        "src/bin/merge-pull-request.ts",
-        "test/**/*.{test,spec}.ts"
-      ],
-      "project": ["src/**/*.ts", "test/**/*.ts"]
     },
     "packages/db-schema": {
       "entry": [],

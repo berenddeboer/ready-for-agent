@@ -146,30 +146,4 @@ describe("source process Usage metadata emission", () => {
     expect(completions.stdout.length).toBeGreaterThan(0)
     expect(completions.stdout).not.toContain("--usage")
   })
-
-  test("internal helper dispatch is unchanged and does not emit the contract", () => {
-    const helper = runSourceCli(["--ready-for-agent-internal-github-helper"])
-    expect(helper.stdout).not.toBe(checkedInUsageContract)
-    expect(helper.stdout).not.toContain('min_usage_version "5.1.0"')
-    expect(helper.stderr).toContain("Unknown GitHub helper operation")
-    expect(helper.status).not.toBe(0)
-
-    const helperWithUsage = runSourceCli([
-      "--ready-for-agent-internal-github-helper",
-      "--usage",
-    ])
-    expect(helperWithUsage.stdout).not.toBe(checkedInUsageContract)
-    expect(helperWithUsage.stderr).toContain("Unknown GitHub helper operation")
-    expect(helperWithUsage.status).not.toBe(0)
-
-    const azureHelper = runSourceCli([
-      "--ready-for-agent-internal-azure-devops-helper",
-    ])
-    expect(azureHelper.stdout).not.toBe(checkedInUsageContract)
-    expect(azureHelper.stdout).not.toContain('min_usage_version "5.1.0"')
-    expect(azureHelper.stderr).toContain(
-      "Unknown Azure DevOps helper operation",
-    )
-    expect(azureHelper.status).not.toBe(0)
-  })
 })

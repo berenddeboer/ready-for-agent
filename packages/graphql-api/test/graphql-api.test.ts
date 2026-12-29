@@ -40,16 +40,10 @@ import {
   GitLabService,
   type GitLabServiceShape,
 } from "@ready-for-agent/gitlab-service"
-import {
-  KeymaxxerService,
-  type KeymaxxerServiceShape,
-} from "@ready-for-agent/keymaxxer-service"
 import { evaluateUnfinishedWorkItem } from "@ready-for-agent/lifecycle-model"
 import {
   LINEAR_API_KEY_CREATION_URL,
-  LINEAR_API_KEY_SECRET_NAME,
-  LINEAR_VAULT_ACCOUNT,
-  LINEAR_VAULT_PROVIDER,
+  LINEAR_API_KEY_ENV_VAR,
   LinearService,
   type LinearServiceShape,
   defaultLinearServiceShape,
@@ -345,7 +339,6 @@ const defaultAzureDevOps: AzureDevOpsServiceShape = {
 
 const makeRuntime = (
   dbOverrides: Partial<DbServiceShape> = {},
-  keymaxxerOverrides: Partial<KeymaxxerServiceShape> = {},
   queueOverrides: Partial<QueueServiceShape> = {},
   lifecycleOverrides: Partial<WorkItemLifecycleShape> = {},
   activeBackendOverrides: Partial<ActiveAgentBackendShape> = {},
@@ -406,15 +399,6 @@ const makeRuntime = (
     listIssues: () => Effect.succeed([issue]),
     ...dbOverrides,
   })
-  const keymaxxer: KeymaxxerServiceShape = {
-    initialize: Effect.void,
-    findSecret: () => Effect.succeed(null),
-    findSecrets: (inputs) => Effect.succeed(inputs.map(() => null)),
-    hasSecret: () => Effect.succeed(false),
-    addSecret: () => Effect.succeed(true),
-    runWithSecrets: () => Effect.die("not used"),
-    ...keymaxxerOverrides,
-  }
   const queue = stubQueueService({
     enqueue: () => Effect.succeed(makeJobId()),
     requeueByPayloadTag: () => Effect.succeed(0),
@@ -518,17 +502,11 @@ const makeRuntime = (
     getRegistration: () =>
       Effect.succeed({
         descriptor: { id: "opencode", label: "OpenCode" },
-        capabilities: [
-          { _tag: "SessionTelemetry", supported: true },
-          { _tag: "KeymaxxerMcp", supported: true },
-        ],
+        capabilities: [{ _tag: "SessionTelemetry", supported: true }],
       }),
     getActiveRegistration: Effect.succeed({
       descriptor: { id: "opencode", label: "OpenCode" },
-      capabilities: [
-        { _tag: "SessionTelemetry", supported: true },
-        { _tag: "KeymaxxerMcp", supported: true },
-      ],
+      capabilities: [{ _tag: "SessionTelemetry", supported: true }],
     }),
     startTurn: () => Effect.die("unused"),
     continueTurn: () => Effect.die("unused"),
@@ -580,7 +558,6 @@ const makeRuntime = (
   return ManagedRuntime.make(
     Layer.mergeAll(
       Layer.succeed(DbService, db),
-      Layer.succeed(KeymaxxerService, keymaxxer),
       Layer.succeed(ActiveAgentBackend, activeBackend),
       Layer.succeed(QueueService, queue),
       Layer.succeed(WorkItemLifecycle, lifecycle),
@@ -707,7 +684,6 @@ describe("GraphQL API", () => {
       {},
       {},
       {},
-      {},
       {
         verifyProject: (identity) =>
           Effect.sync(() => {
@@ -771,7 +747,6 @@ describe("GraphQL API", () => {
           })
         },
       },
-      {},
       {},
       {},
       {},
@@ -844,7 +819,6 @@ describe("GraphQL API", () => {
       {},
       {},
       {},
-      {},
       {
         verifyProject: (identity) =>
           Effect.fail(new GitLabProjectUnavailableError(identity)),
@@ -888,7 +862,6 @@ describe("GraphQL API", () => {
           return Effect.succeed({ ...repository, ...input })
         },
       },
-      {},
       {},
       {},
       {},
@@ -950,7 +923,6 @@ describe("GraphQL API", () => {
       {},
       {},
       {},
-      {},
       {
         verifyProject: (identity) =>
           Effect.fail(
@@ -1000,7 +972,6 @@ describe("GraphQL API", () => {
           return Effect.succeed({ ...repository, ...input })
         },
       },
-      {},
       {},
       {},
       {},
@@ -1197,7 +1168,6 @@ describe("GraphQL API", () => {
       {},
       {},
       {},
-      {},
       {
         inspect: (path) =>
           Effect.succeed({
@@ -1276,7 +1246,6 @@ describe("GraphQL API", () => {
       {},
       {},
       {},
-      {},
       {
         inspect: (path) => Effect.fail(new NotAGitRepository({ path })),
       },
@@ -1331,14 +1300,6 @@ describe("GraphQL API", () => {
     await runtime.dispose()
     runtime = makeRuntime(
       {},
-      {
-        findSecret: ({ account, provider }) =>
-          Effect.succeed(
-            provider === "github" && account === `${repository.projectPath}`
-              ? "GITHUB_TOKEN_ACME_WIDGETS"
-              : null,
-          ),
-      },
       {
         ensureKeyed: (queueName, key, payload, delay) =>
           Effect.sync(() => {
@@ -1405,10 +1366,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {
-        enabled: false,
-        findSecret: () => Effect.die("must not inspect the vault"),
-      },
-      {
         ensureKeyed: () => {
           ensured = true
           return Effect.succeed({ jobId: makeJobId(), created: true })
@@ -1438,13 +1395,6 @@ describe("GraphQL API", () => {
       {
         addRepository: (input) =>
           Effect.succeed({ ...repository, ...input, paused: true }),
-      },
-      {
-        // Vault-first: look up the GitLab secret (miss), then fall back to ambient.
-        findSecret: ({ provider }) =>
-          provider === "github"
-            ? Effect.die("must not inspect GitHub credentials")
-            : Effect.succeed(null),
       },
       {
         ensureKeyed: () => {
@@ -1494,53 +1444,10 @@ describe("GraphQL API", () => {
     expect(enqueued).toBe(true)
   })
 
-  test("does not activate Issue Polling when adding a repository without a GitHub token", async () => {
-    let ensured = false
-    let enqueued = false
-    await runtime.dispose()
-    runtime = makeRuntime(
-      {},
-      {
-        findSecret: () => Effect.succeed(null),
-      },
-      {
-        ensureKeyed: () => {
-          ensured = true
-          return Effect.succeed({ jobId: makeJobId(), created: true })
-        },
-        enqueue: () => {
-          enqueued = true
-          return Effect.succeed(makeJobId())
-        },
-      },
-    )
-
-    const response = await createGraphqlApi(runtime).fetch(
-      addRepositoryRequest(),
-    )
-
-    expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({
-      data: {
-        addRepository: {
-          id: repository.id,
-          forge: repository.forge,
-          forgeHost: repository.forgeHost,
-          projectPath: repository.projectPath,
-        },
-      },
-    })
-    expect(ensured).toBe(false)
-    expect(enqueued).toBe(false)
-  })
-
   test("keeps the added repository when automatic Issue Polling activation fails", async () => {
     await runtime.dispose()
     runtime = makeRuntime(
       {},
-      {
-        findSecret: () => Effect.succeed("GITHUB_TOKEN_ACME_WIDGETS"),
-      },
       {
         ensureKeyed: () =>
           Effect.fail(
@@ -1645,7 +1552,6 @@ describe("GraphQL API", () => {
   test("exposes Work Item Original Issue Source alongside issueNumber", async () => {
     await runtime.dispose()
     runtime = makeRuntime(
-      {},
       {},
       {},
       {
@@ -1855,7 +1761,6 @@ describe("GraphQL API", () => {
         listIssues: () => Effect.succeed([linearIssue]),
       },
       {},
-      {},
       {
         implementNow: () => Effect.succeed(created),
       },
@@ -1914,7 +1819,6 @@ describe("GraphQL API", () => {
         ]),
       },
       {},
-      {},
       {
         implementAllWithAutoMerge: (repositoryId, nativeId) => {
           receivedArgs = [repositoryId, nativeId]
@@ -1936,40 +1840,32 @@ describe("GraphQL API", () => {
   })
 
   test("reports Linear credential independently of GitHub", async () => {
-    await runtime.dispose()
-    runtime = makeRuntime(
-      {},
-      {
-        findSecret: (input) =>
-          Effect.succeed(
-            input.provider === LINEAR_VAULT_PROVIDER &&
-              input.account === LINEAR_VAULT_ACCOUNT
-              ? LINEAR_API_KEY_SECRET_NAME
-              : null,
-          ),
-      },
-    )
-
-    const response = await createGraphqlApi(runtime).fetch(
-      graphqlRequest({
-        query: `{ linearCredential { configured secretName creationUrl } }`,
-      }),
-    )
-    expect(await response.json()).toEqual({
-      data: {
-        linearCredential: {
-          configured: true,
-          secretName: LINEAR_API_KEY_SECRET_NAME,
-          creationUrl: LINEAR_API_KEY_CREATION_URL,
+    const previous = process.env[LINEAR_API_KEY_ENV_VAR]
+    process.env[LINEAR_API_KEY_ENV_VAR] = "lin_api_test"
+    try {
+      const response = await createGraphqlApi(runtime).fetch(
+        graphqlRequest({
+          query: `{ linearCredential { configured setupInstructions creationUrl } }`,
+        }),
+      )
+      expect(await response.json()).toEqual({
+        data: {
+          linearCredential: {
+            configured: true,
+            setupInstructions: expect.stringContaining(LINEAR_API_KEY_ENV_VAR),
+            creationUrl: LINEAR_API_KEY_CREATION_URL,
+          },
         },
-      },
-    })
+      })
+    } finally {
+      if (previous === undefined) delete process.env[LINEAR_API_KEY_ENV_VAR]
+      else process.env[LINEAR_API_KEY_ENV_VAR] = previous
+    }
   })
 
   test("lists Linear projects and suggested team workflow statuses", async () => {
     await runtime.dispose()
     runtime = makeRuntime(
-      {},
       {},
       {},
       {},
@@ -2061,72 +1957,7 @@ describe("GraphQL API", () => {
     })
   })
 
-  test("opens Keymaxxer setup for a missing Linear API key", async () => {
-    let tokenName: string | null = null
-    let addCalls = 0
-    let addedInput: Parameters<KeymaxxerServiceShape["addSecret"]>[0] | null =
-      null
-    const ensured: string[] = []
-    await runtime.dispose()
-    runtime = makeRuntime(
-      {
-        listRepositories: Effect.succeed([
-          makeRepositoryRecord({
-            ...repository,
-            issueTracker: "linear",
-            linearProjectId: "proj-1",
-          }),
-        ]),
-      },
-      {
-        findSecret: () => Effect.succeed(tokenName),
-        addSecret: (input) =>
-          Effect.sync(() => {
-            addCalls += 1
-            addedInput = input
-            tokenName = LINEAR_API_KEY_SECRET_NAME
-            return true
-          }),
-      },
-      {
-        ensureKeyed: (_queue, key) =>
-          Effect.sync(() => {
-            ensured.push(key)
-            return { jobId: makeJobId(), created: true }
-          }),
-      },
-    )
-
-    const response = await createGraphqlApi(runtime).fetch(
-      graphqlRequest({
-        query: `mutation {
-          addLinearApiKey { configured secretName creationUrl }
-        }`,
-      }),
-    )
-    expect(await response.json()).toEqual({
-      data: {
-        addLinearApiKey: {
-          configured: true,
-          secretName: LINEAR_API_KEY_SECRET_NAME,
-          creationUrl: LINEAR_API_KEY_CREATION_URL,
-        },
-      },
-    })
-    expect(addCalls).toBe(1)
-    expect(addedInput).toEqual({
-      name: LINEAR_API_KEY_SECRET_NAME,
-      provider: LINEAR_VAULT_PROVIDER,
-      account: LINEAR_VAULT_ACCOUNT,
-      environment: "prod",
-      access: "read-write",
-      description: "Linear personal API key for Ready for Agent",
-      tags: "ready-for-agent,harness,linear",
-    })
-    expect(ensured).toEqual([repository.id])
-  })
-
-  test("reads saved credential details without contacting Keymaxxer or a Forge", async () => {
+  test("reads saved credential details without contacting a Forge", async () => {
     const unused = () => Effect.die("must not make a live credential check")
     const gitlab = {
       forge: "gitlab" as const,
@@ -2145,7 +1976,6 @@ describe("GraphQL API", () => {
           makeRepositoryRecord({
             id: "repo-01J00000000000000000000001",
             credentialConfigured: true,
-            credentialSecretName: "MY_GITHUB_TOKEN",
           }),
           makeRepositoryRecord({
             ...azure,
@@ -2163,12 +1993,6 @@ describe("GraphQL API", () => {
           }),
         ]),
       },
-      {
-        initialize: Effect.die("must not contact Keymaxxer"),
-        findSecret: unused,
-        findSecrets: unused,
-        hasSecret: unused,
-      },
       {},
       {},
       {},
@@ -2182,7 +2006,7 @@ describe("GraphQL API", () => {
         query: `query {
           repositories { id }
           repositoryCredentials {
-            configured githubTokenSecretName githubTokenCreationUrl
+            configured setupInstructions tokenCreationUrl
           }
         }`,
       }),
@@ -2197,159 +2021,30 @@ describe("GraphQL API", () => {
     expect(body.data.repositories).toHaveLength(4)
     expect(body.data.repositoryCredentials).toEqual([
       {
-        configured: false,
-        githubTokenSecretName: "GITHUB_TOKEN_ACME_WIDGETS",
-        githubTokenCreationUrl: expect.stringContaining(
-          "github.com/settings/personal-access-tokens/new",
-        ),
+        configured: true,
+        setupInstructions: expect.stringContaining("gh auth login"),
+        tokenCreationUrl: null,
       },
       {
         configured: false,
-        githubTokenSecretName: "AZURE_DEVOPS_TOKEN_ACME_OTHER",
-        githubTokenCreationUrl:
-          "https://dev.azure.com/acme/_usersSettings/tokens",
+        setupInstructions: expect.stringContaining("AZURE_DEVOPS_EXT_PAT"),
+        tokenCreationUrl: "https://dev.azure.com/acme/_usersSettings/tokens",
       },
       {
         configured: true,
-        githubTokenSecretName:
-          "GITLAB_TOKEN_GIT_DRUPALCODE_ORG_PROJECT_OAUTH_CLIENT",
-        githubTokenCreationUrl: expect.stringContaining(
+        setupInstructions: expect.stringContaining(
+          "glab auth login --hostname git.drupalcode.org",
+        ),
+        tokenCreationUrl: expect.stringContaining(
           "https://git.drupalcode.org/-/user_settings/personal_access_tokens",
         ),
       },
       {
-        configured: null,
-        githubTokenSecretName: "GITHUB_TOKEN_ACME_UNCHECKED",
-        githubTokenCreationUrl: expect.any(String),
+        configured: true,
+        setupInstructions: expect.stringContaining("gh auth login"),
+        tokenCreationUrl: null,
       },
     ])
-    const creationUrl = new URL(
-      body.data.repositoryCredentials[0]!.githubTokenCreationUrl as string,
-    )
-    expect(creationUrl.searchParams.get("name")).toBe("rfa - widgets")
-    expect(creationUrl.searchParams.get("issues")).toBe("write")
-    expect(creationUrl.searchParams.get("contents")).toBe("write")
-    expect(creationUrl.searchParams.get("pull_requests")).toBe("write")
-    expect(creationUrl.searchParams.get("actions")).toBe("write")
-    expect(creationUrl.searchParams.get("workflows")).toBe("write")
-    expect(creationUrl.searchParams.get("statuses")).toBe("read")
-    expect(creationUrl.searchParams.get("checks")).toBeNull()
-    expect(creationUrl.searchParams.get("description")).toContain(
-      "docs/forge-token-scopes.md",
-    )
-  })
-
-  test("opens Keymaxxer setup for a missing repository token", async () => {
-    let tokenName: string | null = null
-    let addCalls = 0
-    let addedInput: Parameters<KeymaxxerServiceShape["addSecret"]>[0] | null =
-      null
-    const ensured: string[] = []
-    const enqueued: string[] = []
-    await runtime.dispose()
-    runtime = makeRuntime(
-      {},
-      {
-        findSecret: () => Effect.succeed(tokenName),
-        addSecret: (input) =>
-          // Real time, so the second HTTP request arrives during the setup.
-          TestClock.withLive(Effect.sleep("10 millis")).pipe(
-            Effect.map(() => {
-              addCalls += 1
-              addedInput = input
-              tokenName = "GITHUB_TOKEN_ACME_WIDGETS"
-              return true
-            }),
-          ),
-      },
-      {
-        ensureKeyed: (_queue, key) =>
-          Effect.sync(() => {
-            ensured.push(key)
-            return { jobId: makeJobId(), created: true }
-          }),
-        enqueue: (_queue) =>
-          Effect.sync(() => {
-            enqueued.push("refresh")
-            return makeJobId()
-          }),
-      },
-    )
-
-    const api = createGraphqlApi(runtime)
-    const request = () =>
-      api.fetch(
-        graphqlRequest({
-          query: `mutation AddToken($repositoryId: ID!) {
-          addRepositoryGitHubToken(repositoryId: $repositoryId) {
-            repositoryId configured githubTokenSecretName
-          }
-        }`,
-          variables: { repositoryId: repository.id },
-        }),
-      )
-    const [response, concurrentResponse] = await Promise.all([
-      request(),
-      request(),
-    ])
-
-    const expectedResponse = {
-      data: {
-        addRepositoryGitHubToken: {
-          repositoryId: repository.id,
-          configured: true,
-          githubTokenSecretName: "GITHUB_TOKEN_ACME_WIDGETS",
-        },
-      },
-    }
-    expect(await response.json()).toEqual(expectedResponse)
-    expect(await concurrentResponse.json()).toEqual(expectedResponse)
-    expect(addCalls).toBe(1)
-    expect(addedInput).toEqual({
-      name: "GITHUB_TOKEN_ACME_WIDGETS",
-      provider: "github",
-      account: "acme/widgets",
-      environment: "prod",
-      access: "read-write",
-      description:
-        "Fine-grained GitHub token for Ready for Agent on acme/widgets",
-      tags: "ready-for-agent,harness,github",
-    })
-    // Concurrent requests share token provisioning; both may activate polling.
-    expect(ensured.every((id) => id === repository.id)).toBe(true)
-    expect(ensured.length).toBeGreaterThanOrEqual(1)
-    expect(enqueued.length).toBeGreaterThanOrEqual(1)
-  })
-
-  test("rejects a saved token whose metadata no longer matches", async () => {
-    await runtime.dispose()
-    runtime = makeRuntime(
-      {},
-      {
-        findSecret: () => Effect.succeed(null),
-      },
-    )
-
-    const response = await createGraphqlApi(runtime).fetch(
-      graphqlRequest({
-        query: `mutation {
-          addRepositoryGitHubToken(repositoryId: "${repository.id}") {
-            configured
-          }
-        }`,
-      }),
-    )
-
-    expect(await response.json()).toEqual({
-      data: null,
-      errors: [
-        expect.objectContaining({
-          message:
-            "The saved Keymaxxer secret does not match this GitHub repository",
-          extensions: { code: "REPOSITORY_CREDENTIAL_ERROR" },
-        }),
-      ],
-    })
   })
 
   test("removes a repository and suspends Issue Polling", async () => {
@@ -2363,7 +2058,6 @@ describe("GraphQL API", () => {
           return Effect.void
         },
       },
-      {},
       {
         removeKeyed: () =>
           Effect.sync(() => {
@@ -2395,7 +2089,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         reset: (id) => {
           resetWorkItemId = id
@@ -2423,7 +2116,6 @@ describe("GraphQL API", () => {
     const workItemId = "wi-01AAAAAAAAAAAAAAAAAAAAAAAA"
     await runtime.dispose()
     runtime = makeRuntime(
-      {},
       {},
       {},
       {
@@ -2766,7 +2458,6 @@ describe("GraphQL API", () => {
         ]),
       },
       {},
-      {},
       {
         listWorkItemsForIssue: () => Effect.succeed([waiting]),
       },
@@ -2911,7 +2602,6 @@ describe("GraphQL API", () => {
       {},
       {},
       {},
-      {},
       {
         getBackendStatus: (backendId) =>
           Effect.succeed(
@@ -2988,7 +2678,6 @@ describe("GraphQL API", () => {
       {},
       {},
       {},
-      {},
       {
         getBackendStatus: () =>
           Effect.succeed({
@@ -3040,7 +2729,6 @@ describe("GraphQL API", () => {
     // be produced — an empty model asserts nothing about membership.
     const previewCalls: string[] = []
     const clearingRuntime = makeRuntime(
-      {},
       {},
       {},
       {},
@@ -3096,7 +2784,6 @@ describe("GraphQL API", () => {
           })
         },
       },
-      {},
       {},
       {},
       {
@@ -3245,7 +2932,6 @@ describe("GraphQL API", () => {
       {},
       {},
       {},
-      {},
       {
         getBackendStatus: () =>
           Effect.succeed(
@@ -3318,7 +3004,6 @@ describe("GraphQL API", () => {
   test("updateConfig validates Thinking Levels through Agent Backend Preview", async () => {
     const previewCalls: string[] = []
     const previewRuntime = makeRuntime(
-      {},
       {},
       {},
       {},
@@ -3402,7 +3087,6 @@ describe("GraphQL API", () => {
       },
       {},
       {},
-      {},
       {
         getBackendStatus: () => Effect.succeed(snapshot()),
         preview: () => Effect.succeed(inspect()),
@@ -3483,7 +3167,6 @@ describe("GraphQL API", () => {
       {},
       {},
       {},
-      {},
       {
         getBackendStatus: () => Effect.succeed(snapshot()),
         preview: () => Effect.succeed(inspect()),
@@ -3548,7 +3231,6 @@ describe("GraphQL API", () => {
           })
         },
       },
-      {},
       {},
       {},
       {
@@ -3628,7 +3310,6 @@ describe("GraphQL API", () => {
           })
         },
       },
-      {},
       {},
       {},
       {
@@ -3957,7 +3638,6 @@ describe("GraphQL API", () => {
       },
       {},
       {},
-      {},
       {
         getBackendStatus: () => Effect.succeed(readyRuntimeStatus([])),
       },
@@ -3996,7 +3676,6 @@ describe("GraphQL API", () => {
 
   test("updateRepositorySettings cannot persist an applicable Thinking Level when the catalog is unavailable", async () => {
     const unavailableRuntime = makeRuntime(
-      {},
       {},
       {},
       {},
@@ -4129,7 +3808,6 @@ describe("GraphQL API", () => {
           }),
         listSelectedOrInUseBackendIds: Effect.sync(() => selectedIds),
       },
-      {},
       {},
       {},
       {
@@ -4280,7 +3958,6 @@ describe("GraphQL API", () => {
         },
         listSelectedOrInUseBackendIds: Effect.succeed(["opencode", "grok"]),
       },
-      {},
       {},
       {},
       {
@@ -4436,7 +4113,6 @@ describe("GraphQL API", () => {
       {},
       {},
       {},
-      {},
       {
         verifyProject: (identity) => {
           verifications += 1
@@ -4507,7 +4183,6 @@ describe("GraphQL API", () => {
           })
         },
       },
-      {},
       {
         // Identity correction suspends then re-activates Issue Polling.
         removeKeyed: () => Effect.succeed(0),
@@ -4819,231 +4494,59 @@ describe("GraphQL API", () => {
     })
   })
 
-  test("opens Keymaxxer setup for a missing GitLab repository token", async () => {
-    const gitlabRepository = {
-      ...repository,
-      forge: "gitlab" as const,
-      forgeHost: "git.drupalcode.org",
-      projectPath: "project/oauth_client",
-    }
-    let tokenName: string | null = null
-    let addCalls = 0
-    let addedInput: Parameters<KeymaxxerServiceShape["addSecret"]>[0] | null =
-      null
-    const ensured: string[] = []
+  test("githubConnection reports the saved status without an outside call", async () => {
     await runtime.dispose()
+    const unexpected = () => Effect.die("outside call")
     runtime = makeRuntime(
       {
-        listRepositories: Effect.succeed([gitlabRepository]),
+        listGitHubAuthenticationFailures: Effect.succeed([repository]),
       },
+      {},
+      {},
+      {},
+      {},
       {
-        findSecret: () => Effect.succeed(tokenName),
-        addSecret: (input) =>
-          Effect.sync(() => {
-            addCalls += 1
-            addedInput = input
-            tokenName = "RENAMED_GITLAB_TOKEN"
-            return true
-          }),
-      },
-      {
-        ensureKeyed: (_queue, key) =>
-          Effect.sync(() => {
-            ensured.push(key)
-            return { jobId: makeJobId(), created: true }
-          }),
+        countOpenNonDraftPullRequests: unexpected,
+        getAuthenticatedUserLogin: unexpected,
       },
     )
-
-    const response = await createGraphqlApi(runtime).fetch(
-      graphqlRequest({
-        query: `mutation AddToken($repositoryId: ID!) {
-          addRepositoryGitLabToken(repositoryId: $repositoryId) {
-            repositoryId configured githubTokenSecretName
-          }
-        }`,
-        variables: { repositoryId: repository.id },
-      }),
-    )
-
-    expect(await response.json()).toEqual({
-      data: {
-        addRepositoryGitLabToken: {
-          repositoryId: repository.id,
-          configured: true,
-          githubTokenSecretName: "RENAMED_GITLAB_TOKEN",
-        },
-      },
+    let throttleRetryAtMs: number | null = 1_800_000_000_000
+    const api = createGraphqlApi(runtime, {
+      githubThrottleRetryAt: () => throttleRetryAtMs,
     })
-    expect(addCalls).toBe(1)
-    expect(addedInput).toEqual({
-      name: "GITLAB_TOKEN_GIT_DRUPALCODE_ORG_PROJECT_OAUTH_CLIENT",
-      provider: "gitlab",
-      account: "git.drupalcode.org/project/oauth_client",
-      environment: "prod",
-      access: "read-write",
-      description:
-        "GitLab personal access token for Ready for Agent on git.drupalcode.org/project/oauth_client",
-      tags: "ready-for-agent,harness,gitlab",
-    })
-    expect(ensured).toEqual([repository.id])
-  })
-
-  test("opens Keymaxxer setup for a missing Azure DevOps repository token", async () => {
-    const azureDevOpsRepository = {
-      ...repository,
-      forge: "azure-devops" as const,
-      forgeHost: "dev.azure.com",
-      projectPath: "acme/widgets",
-    }
-    let tokenName: string | null = null
-    let addCalls = 0
-    let addedInput: Parameters<KeymaxxerServiceShape["addSecret"]>[0] | null =
-      null
-    const ensured: string[] = []
-    await runtime.dispose()
-    runtime = makeRuntime(
-      {
-        listRepositories: Effect.succeed([azureDevOpsRepository]),
-      },
-      {
-        findSecret: () => Effect.succeed(tokenName),
-        addSecret: (input) =>
-          Effect.sync(() => {
-            addCalls += 1
-            addedInput = input
-            tokenName = "RENAMED_AZURE_DEVOPS_TOKEN"
-            return true
-          }),
-      },
-      {
-        ensureKeyed: (_queue, key) =>
-          Effect.sync(() => {
-            ensured.push(key)
-            return { jobId: makeJobId(), created: true }
-          }),
-      },
-    )
-
-    const response = await createGraphqlApi(runtime).fetch(
-      graphqlRequest({
-        query: `mutation AddToken($repositoryId: ID!) {
-          addRepositoryAzureDevOpsToken(repositoryId: $repositoryId) {
-            repositoryId configured githubTokenSecretName
-          }
-        }`,
-        variables: { repositoryId: repository.id },
-      }),
-    )
-
-    expect(await response.json()).toEqual({
-      data: {
-        addRepositoryAzureDevOpsToken: {
-          repositoryId: repository.id,
-          configured: true,
-          githubTokenSecretName: "RENAMED_AZURE_DEVOPS_TOKEN",
-        },
-      },
-    })
-    expect(addCalls).toBe(1)
-    expect(addedInput).toEqual({
-      name: "AZURE_DEVOPS_TOKEN_ACME_WIDGETS",
-      provider: "azure-devops",
-      account: "acme/widgets",
-      environment: "prod",
-      access: "read-write",
-      description:
-        "Azure DevOps personal access token for Ready for Agent on acme/widgets",
-      tags: "ready-for-agent,harness,azure-devops",
-    })
-    expect(ensured).toEqual([repository.id])
-  })
-
-  test("keymaxxerWaitingPrompt reports the open prompt, or null without a Sidecar", async () => {
     const read = async () =>
       (
-        await createGraphqlApi(runtime).fetch(
-          graphqlRequest({ query: "{ keymaxxerWaitingPrompt }" }),
+        await api.fetch(
+          graphqlRequest({
+            query:
+              "{ githubConnection { authenticationError throttleRetryAtMs } }",
+          }),
         )
       ).json()
-    expect(await read()).toEqual({ data: { keymaxxerWaitingPrompt: null } })
-    await runtime.dispose()
-    runtime = makeRuntime({}, { waitingPrompt: Effect.succeed("unlock") })
-    expect(await read()).toEqual({ data: { keymaxxerWaitingPrompt: "unlock" } })
+    const authenticationError = expect.stringContaining(
+      "gh auth login --hostname github.com",
+    )
+    expect(await read()).toEqual({
+      data: { githubConnection: { authenticationError, throttleRetryAtMs } },
+    })
+    throttleRetryAtMs = null
+    expect(await read()).toEqual({
+      data: { githubConnection: { authenticationError, throttleRetryAtMs } },
+    })
   })
-
-  test.each([
-    { enabled: false, source: "ambient", fix: "run gh auth login." },
-    {
-      enabled: true,
-      source: "keymaxxer",
-      fix: "check GITHUB_TOKEN_ACME_WIDGETS for acme/widgets in Keymaxxer.",
-    },
-  ])(
-    "githubConnection reports saved $source status without an outside call",
-    async ({ enabled, source, fix }) => {
-      await runtime.dispose()
-      const unexpected = () => Effect.die("outside call")
-      runtime = makeRuntime(
-        {
-          listGitHubAuthenticationFailures: (asked) =>
-            Effect.succeed(asked === source ? [repository] : []),
-        },
-        {
-          enabled,
-          findSecret: unexpected,
-          findSecrets: unexpected,
-          hasSecret: unexpected,
-        },
-        {},
-        {},
-        {},
-        {},
-        {
-          countOpenNonDraftPullRequests: unexpected,
-          getAuthenticatedUserLogin: unexpected,
-        },
-      )
-      let throttleRetryAtMs: number | null = 1_800_000_000_000
-      const api = createGraphqlApi(runtime, {
-        githubThrottleRetryAt: () => throttleRetryAtMs,
-      })
-      const read = async () =>
-        (
-          await api.fetch(
-            graphqlRequest({
-              query:
-                "{ githubConnection { authenticationError throttleRetryAtMs } }",
-            }),
-          )
-        ).json()
-      const authenticationError = `GitHub authentication failed — ${fix}`
-      expect(await read()).toEqual({
-        data: { githubConnection: { authenticationError, throttleRetryAtMs } },
-      })
-      throttleRetryAtMs = null
-      expect(await read()).toEqual({
-        data: { githubConnection: { authenticationError, throttleRetryAtMs } },
-      })
-    },
-  )
 
   test.each([
     {
       options: { message: "Unauthorized", statusCode: 401 },
-      fix: "run gh auth login.",
+      fix: "gh auth login --hostname github.com",
     },
     {
-      options: { message: "Failed to resolve GitHub CLI authentication" },
-      fix: "run gh auth login.",
-    },
-    {
+      // What the GitHub CLI login lookup itself reports is kept.
       options: {
-        message: "Unauthorized",
-        statusCode: 401,
-        authenticationSource: "keymaxxer" as const,
+        message: "The GitHub CLI has no login for github.com.",
+        authenticationSource: "gh" as const,
       },
-      fix: "rotate the GitHub secret in Keymaxxer.",
+      fix: "The GitHub CLI has no login for github.com.",
     },
   ])(
     "ciGateCatalog reports GitHub authentication failures with recovery instructions ($options)",
@@ -5051,7 +4554,6 @@ describe("GraphQL API", () => {
       await runtime.dispose()
       runtime = makeRuntime(
         { listRepositories: Effect.succeed([repository]) },
-        {},
         {},
         {},
         {},
@@ -5069,7 +4571,7 @@ describe("GraphQL API", () => {
         data: null,
         errors: [
           {
-            message: `GitHub authentication failed — ${fix}`,
+            message: expect.stringContaining(fix),
             extensions: {
               code: "GITHUB_AUTH_FAILED",
             },
@@ -5088,7 +4590,6 @@ describe("GraphQL API", () => {
     )
     await runtime.dispose()
     runtime = makeRuntime(
-      {},
       {},
       {},
       {},
@@ -5174,7 +4675,6 @@ describe("GraphQL API", () => {
     const rechecked: string[] = []
     await runtime.dispose()
     runtime = makeRuntime(
-      {},
       {},
       {},
       {},
@@ -5407,7 +4907,6 @@ describe("GraphQL API", () => {
       {},
       {},
       {},
-      {},
       {
         listStatuses: Effect.succeed([claudeStatus]),
         getBackendStatus: (backendId) =>
@@ -5567,7 +5066,6 @@ describe("GraphQL API", () => {
       },
       {},
       {},
-      {},
       {
         listStatuses: Effect.succeed([claudeStatus]),
         getBackendStatus: (backendId) =>
@@ -5698,7 +5196,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         implementNow: () =>
           Effect.fail(
@@ -5737,7 +5234,6 @@ describe("GraphQL API", () => {
 
     await runtime.dispose()
     runtime = makeRuntime(
-      {},
       {},
       {},
       {
@@ -5788,7 +5284,6 @@ describe("GraphQL API", () => {
     } as WorkItemRecord
     await runtime.dispose()
     runtime = makeRuntime(
-      {},
       {},
       {},
       {
@@ -5893,7 +5388,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         getWorkItem: () =>
           Effect.succeed({
@@ -5974,7 +5468,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         implementWith: () => Effect.succeed([profiled]),
       },
@@ -6041,7 +5534,6 @@ describe("GraphQL API", () => {
     } as WorkItemRecord
     await runtime.dispose()
     runtime = makeRuntime(
-      {},
       {},
       {},
       {
@@ -6113,7 +5605,6 @@ describe("GraphQL API", () => {
   test("implementWith pause on a Parent Issue maps to a domain failure", async () => {
     await runtime.dispose()
     runtime = makeRuntime(
-      {},
       {},
       {},
       {
@@ -6233,7 +5724,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         implementWith: (_repositoryId, _issueNumber, _profile, options) => {
           expect(options).toEqual({
@@ -6302,7 +5792,6 @@ describe("GraphQL API", () => {
     } as WorkItemRecord
     await runtime.dispose()
     runtime = makeRuntime(
-      {},
       {},
       {},
       {
@@ -6375,7 +5864,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         implementWith: (_repositoryId, _issueNumber, _profile, options) => {
           expect(options).toEqual({
@@ -6435,7 +5923,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         implementNow: () =>
           Effect.succeed({ ...workItem, executionProfile: null }),
@@ -6468,7 +5955,6 @@ describe("GraphQL API", () => {
   test("surfaces Implement With validation errors", async () => {
     await runtime.dispose()
     runtime = makeRuntime(
-      {},
       {},
       {},
       {
@@ -6631,7 +6117,6 @@ describe("GraphQL API", () => {
     let statusCount = 0
     await runtime.dispose()
     runtime = makeRuntime(
-      {},
       {},
       {},
       {},
@@ -6944,7 +6429,6 @@ describe("GraphQL API", () => {
         listIssues: () => Effect.succeed([child, parent]),
       },
       {},
-      {},
       { listWorkItemsForRepository: () => Effect.succeed([]) },
     )
 
@@ -7018,7 +6502,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         listWorkItemsForIssue: (repositoryId, issueNumber) => {
           receivedArgs = [repositoryId, issueNumber]
@@ -7086,7 +6569,6 @@ describe("GraphQL API", () => {
     } as WorkItemRecord
     await runtime.dispose()
     runtime = makeRuntime(
-      {},
       {},
       {},
       {
@@ -7169,7 +6651,6 @@ describe("GraphQL API", () => {
     } as WorkItemRecord
     await runtime.dispose()
     runtime = makeRuntime(
-      {},
       {},
       {},
       {
@@ -7270,7 +6751,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         listWorkItemsForIssue: () => Effect.succeed([investigating]),
       },
@@ -7339,7 +6819,6 @@ describe("GraphQL API", () => {
     } as WorkItemRecord
     await runtime.dispose()
     runtime = makeRuntime(
-      {},
       {},
       {},
       {
@@ -7422,7 +6901,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         listWorkItemsForIssue: () => Effect.succeed([operatorPaused]),
       },
@@ -7477,7 +6955,6 @@ describe("GraphQL API", () => {
     } as WorkItemRecord
     await runtime.dispose()
     runtime = makeRuntime(
-      {},
       {},
       {},
       {
@@ -7558,7 +7035,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         listWorkItemsForIssue: () => Effect.succeed([drainingLocally]),
       },
@@ -7619,7 +7095,6 @@ describe("GraphQL API", () => {
     } as WorkItemRecord
     await runtime.dispose()
     runtime = makeRuntime(
-      {},
       {},
       {},
       {
@@ -7683,7 +7158,6 @@ describe("GraphQL API", () => {
     } as WorkItemRecord
     await runtime.dispose()
     runtime = makeRuntime(
-      {},
       {},
       {},
       {
@@ -7763,7 +7237,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         listWorkItemsForIssue: () => Effect.succeed([pausedClosedUnmerged]),
       },
@@ -7833,7 +7306,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         listWorkItemsForIssue: () => Effect.succeed([needsHuman]),
       },
@@ -7888,7 +7360,6 @@ describe("GraphQL API", () => {
     } as WorkItemRecord
     await runtime.dispose()
     runtime = makeRuntime(
-      {},
       {},
       {},
       {
@@ -7951,7 +7422,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         listWorkItemsForIssue: () => Effect.succeed([reviewing]),
       },
@@ -8010,7 +7480,6 @@ describe("GraphQL API", () => {
     } as WorkItemRecord
     await runtime.dispose()
     runtime = makeRuntime(
-      {},
       {},
       {},
       {
@@ -8073,7 +7542,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         listWorkItemsForIssue: () => Effect.succeed([preCommitPhase]),
       },
@@ -8134,7 +7602,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         listWorkItemsForIssue: () => Effect.succeed([assessing]),
       },
@@ -8193,7 +7660,6 @@ describe("GraphQL API", () => {
     } as WorkItemRecord
     await runtime.dispose()
     runtime = makeRuntime(
-      {},
       {},
       {},
       {
@@ -8262,7 +7728,6 @@ describe("GraphQL API", () => {
     } as WorkItemRecord
     await runtime.dispose()
     runtime = makeRuntime(
-      {},
       {},
       {},
       {
@@ -8403,7 +7868,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         listWorkItemsForIssue: () =>
           Effect.succeed([
@@ -8533,7 +7997,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         listWorkItemsForIssue: () =>
           Effect.succeed([pausedRetryableNeedsHuman]),
@@ -8596,7 +8059,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         listWorkItemsForIssue: () => Effect.succeed([failedReview]),
       },
@@ -8643,7 +8105,6 @@ describe("GraphQL API", () => {
       {
         listIssues: () => Effect.succeed([issue]),
       },
-      {},
       {},
       {
         listWorkItemsForRepository: (repositoryId) => {
@@ -8693,7 +8154,6 @@ describe("GraphQL API", () => {
       {
         listIssues: () => Effect.succeed([issue]),
       },
-      {},
       {},
       {
         listWorkItemsForRepository: () => Effect.succeed([withPr, withoutPr]),
@@ -8800,7 +8260,6 @@ describe("GraphQL API", () => {
       {
         listIssues: () => Effect.succeed([]),
       },
-      {},
       {},
       {
         listWorkItemsForRepository: () =>
@@ -8922,7 +8381,6 @@ describe("GraphQL API", () => {
         listIssues: () => Effect.succeed([issue]),
       },
       {},
-      {},
       {
         listWorkItemsForRepository: () =>
           Effect.succeed([
@@ -9018,7 +8476,6 @@ describe("GraphQL API", () => {
     let lastListArgs: { page: number; pageSize: number } | undefined
     await runtime.dispose()
     runtime = makeRuntime(
-      {},
       {},
       {},
       {
@@ -9158,7 +8615,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         listCompletedWorkItems: (options) => {
           lastListArgs = options
@@ -9295,7 +8751,6 @@ describe("GraphQL API", () => {
         listIssues: () => Effect.succeed([issue]),
       },
       {},
-      {},
       {
         listWorkItemsForRepository: () =>
           Effect.succeed([retriable, terminalFailed, complete, running]),
@@ -9386,7 +8841,6 @@ describe("GraphQL API", () => {
       {
         listIssues: () => Effect.succeed([issue]),
       },
-      {},
       {},
       {
         listWorkItemsForRepository: () =>
@@ -9485,7 +8939,6 @@ describe("GraphQL API", () => {
         listIssues: () => Effect.succeed([]),
       },
       {},
-      {},
       {
         listWorkItemsForRepository: () =>
           Effect.succeed([completeOrphan, abandonedOrphan, failedOrphan]),
@@ -9529,7 +8982,6 @@ describe("GraphQL API", () => {
     let receivedArgs: readonly [string, string] | undefined
     await runtime.dispose()
     runtime = makeRuntime(
-      {},
       {},
       {},
       {
@@ -9579,7 +9031,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         implementLocally: (repositoryId, issueNumber) => {
           receivedArgs = [repositoryId, issueNumber]
@@ -9618,7 +9069,7 @@ describe("GraphQL API", () => {
       implementRemotely: WorkItemLifecycleShape["implementRemotely"],
     ) => {
       await runtime.dispose()
-      runtime = makeRuntime({}, {}, {}, { implementRemotely })
+      runtime = makeRuntime({}, {}, { implementRemotely })
       const response = await createGraphqlApi(runtime).fetch(
         graphqlRequest({
           query: `mutation ImplementRemotely($repositoryId: ID!, $nativeId: String!) {
@@ -9663,7 +9114,6 @@ describe("GraphQL API", () => {
     }
     await runtime.dispose()
     runtime = makeRuntime(
-      {},
       {},
       {},
       {
@@ -9720,7 +9170,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         implementAllWithAutoMerge: () =>
           Effect.fail({
@@ -9769,7 +9218,6 @@ describe("GraphQL API", () => {
         listIssues: () => Effect.succeed([issue]),
       },
       {},
-      {},
       {
         queue: (repositoryId, issueNumber) => {
           receivedArgs = [repositoryId, issueNumber]
@@ -9816,7 +9264,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         queue: () =>
           Effect.fail(
@@ -9853,7 +9300,6 @@ describe("GraphQL API", () => {
 
     await runtime.dispose()
     runtime = makeRuntime(
-      {},
       {},
       {},
       {
@@ -9950,7 +9396,6 @@ describe("GraphQL API", () => {
         listIssues: () =>
           Effect.succeed([actionable, blocked, parent, unfinishedIssue]),
       },
-      {},
       {},
       {
         listWorkItemsForRepository: () =>
@@ -10108,7 +9553,6 @@ describe("GraphQL API", () => {
           ]),
       },
       {},
-      {},
       {
         listWorkItemsForRepository: () =>
           Effect.succeed([
@@ -10198,7 +9642,6 @@ describe("GraphQL API", () => {
         listIssues: () => Effect.succeed([stillReady]),
       },
       {},
-      {},
       {
         listWorkItemsForRepository: () => Effect.succeed([complete]),
       },
@@ -10227,7 +9670,6 @@ describe("GraphQL API", () => {
       {
         listIssues: () => Effect.succeed([stillReady]),
       },
-      {},
       {},
       {
         listWorkItemsForRepository: () => Effect.succeed([]),
@@ -10260,7 +9702,6 @@ describe("GraphQL API", () => {
       {
         listIssues: () => Effect.succeed([]),
       },
-      {},
       {},
       {
         listWorkItemsForRepository: () => Effect.succeed([]),
@@ -10313,7 +9754,6 @@ describe("GraphQL API", () => {
       {
         listIssues: () => Effect.succeed([actionable]),
       },
-      {},
       {},
       {
         listWorkItemsForRepository: () => Effect.succeed([]),
@@ -10414,7 +9854,6 @@ describe("GraphQL API", () => {
         listIssues: () => Effect.succeed([actionable]),
       },
       {},
-      {},
       {
         listWorkItemsForRepository: () => Effect.succeed([]),
       },
@@ -10447,7 +9886,6 @@ describe("GraphQL API", () => {
       {
         listIssues: () => Effect.succeed([]),
       },
-      {},
       {},
       {
         listWorkItemsForRepository: () => Effect.succeed([]),
@@ -10555,7 +9993,6 @@ describe("GraphQL API", () => {
         listIssues: () => Effect.succeed([shipped, fresh]),
       },
       {},
-      {},
       {
         listWorkItemsForRepository: () => Effect.succeed([complete]),
         implementNow: (_repositoryId, nativeId) =>
@@ -10653,7 +10090,6 @@ describe("GraphQL API", () => {
       {
         listIssues: () => Effect.succeed([actionable, blocked]),
       },
-      {},
       {},
       {
         listWorkItemsForRepository: () => Effect.succeed([]),
@@ -10773,7 +10209,6 @@ describe("GraphQL API", () => {
         listIssues: () => Effect.succeed([first, second]),
       },
       {},
-      {},
       {
         listWorkItemsForRepository: () => Effect.succeed([]),
         implementNow: (_repositoryId, nativeId) =>
@@ -10871,7 +10306,6 @@ describe("GraphQL API", () => {
         listIssues: () => Effect.succeed([first, second]),
       },
       {},
-      {},
       {
         listWorkItemsForRepository: () => Effect.succeed([]),
         implementNow: (_repositoryId, nativeId) =>
@@ -10933,7 +10367,6 @@ describe("GraphQL API", () => {
       {
         listIssues: () => Effect.succeed([actionable]),
       },
-      {},
       {},
       {
         listWorkItemsForRepository: () => Effect.succeed([]),
@@ -11000,7 +10433,6 @@ describe("GraphQL API", () => {
         ]),
         listIssues: () => Effect.succeed([actionable]),
       },
-      {},
       {},
       {
         listWorkItemsForRepository: () => Effect.succeed([]),
@@ -11073,7 +10505,6 @@ describe("GraphQL API", () => {
       {
         listIssues: () => Effect.succeed([first, second]),
       },
-      {},
       {},
       {
         listWorkItemsForRepository: () => Effect.succeed([]),
@@ -11168,7 +10599,6 @@ describe("GraphQL API", () => {
       {
         listIssues: () => Effect.succeed([issue]),
       },
-      {},
       {},
       {
         listWorkItemsForIssue: () => Effect.succeed([held]),
@@ -11275,7 +10705,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         listWorkItemsForIssue: () => Effect.succeed(projected),
       },
@@ -11345,7 +10774,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         listWorkItemsForIssue: () => Effect.succeed([abandonedHeld]),
       },
@@ -11386,7 +10814,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         retry: (workItemId) => {
           receivedWorkItemId = workItemId
@@ -11420,7 +10847,6 @@ describe("GraphQL API", () => {
     async (answer) => {
       await runtime.dispose()
       runtime = makeRuntime(
-        {},
         {},
         {},
         {
@@ -11484,7 +10910,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         resume: (workItemId, specWaiver, receivedAnswer) => {
           expect(workItemId).toBe(workItem.id)
@@ -11526,7 +10951,6 @@ describe("GraphQL API", () => {
     const seen: string[] = []
     await runtime.dispose()
     runtime = makeRuntime(
-      {},
       {},
       {},
       {
@@ -11616,7 +11040,6 @@ describe("GraphQL API", () => {
     let retryCalls = 0
     await runtime.dispose()
     runtime = makeRuntime(
-      {},
       {},
       {},
       {
@@ -11732,7 +11155,6 @@ describe("GraphQL API", () => {
         listIssues: () =>
           Effect.succeed([openIssue(10), openIssue(11), openIssue(12)]),
       },
-      {},
       {},
       {
         listWorkItemsForRepository: () =>
@@ -11879,7 +11301,6 @@ describe("GraphQL API", () => {
           Effect.succeed([openIssue(10), openIssue(11), openIssue(12)]),
       },
       {},
-      {},
       {
         listWorkItemsForRepository: () =>
           Effect.succeed([first, second, third]),
@@ -11993,7 +11414,6 @@ describe("GraphQL API", () => {
         listIssues: () => Effect.succeed([openIssue(10), openIssue(11)]),
       },
       {},
-      {},
       {
         listWorkItemsForRepository: () => Effect.succeed([limited, deferred]),
         retry: (workItemId, options) =>
@@ -12079,7 +11499,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         getWorkItem: () => Effect.succeed(foreign),
       },
@@ -12111,7 +11530,6 @@ describe("GraphQL API", () => {
   test("retryWorkItems rejects an Issue with no unfinished Work Item", async () => {
     await runtime.dispose()
     runtime = makeRuntime(
-      {},
       {},
       {},
       {
@@ -12197,7 +11615,6 @@ describe("GraphQL API", () => {
         listIssues: () => Effect.succeed([openIssue(10), openIssue(11)]),
       },
       {},
-      {},
       {
         listWorkItemsForRepository: () => Effect.succeed([first, second]),
         retry: (workItemId) =>
@@ -12248,9 +11665,6 @@ describe("GraphQL API", () => {
     await runtime.dispose()
     runtime = makeRuntime(
       {},
-      {
-        findSecret: () => Effect.die("must not inspect the vault on accept"),
-      },
       {
         enqueue: (queueName, payload, options) =>
           Effect.sync(() => {
@@ -12305,10 +11719,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {
-        enabled: false,
-        findSecret: () => Effect.die("must not inspect the vault"),
-      },
-      {
         enqueue: () => {
           enqueued = true
           return Effect.succeed(jobId)
@@ -12338,74 +11748,10 @@ describe("GraphQL API", () => {
     expect(enqueued).toBe(true)
   })
 
-  test("activates GitLab polling via ambient after vault metadata timeout", async () => {
-    let ensured = false
-    const lookupStarted = Promise.withResolvers<void>()
-    await runtime.dispose()
-    runtime = makeRuntime(
-      {
-        addRepository: (input) =>
-          Effect.succeed({ ...repository, ...input, paused: true }),
-      },
-      {
-        findSecret: ({ provider }) =>
-          provider === "gitlab"
-            ? Effect.sync(() => lookupStarted.resolve()).pipe(
-                Effect.andThen(Effect.never),
-              )
-            : Effect.succeed(null),
-      },
-      {
-        ensureKeyed: () => {
-          ensured = true
-          return Effect.succeed({ jobId: makeJobId(), created: true })
-        },
-        enqueue: () => Effect.succeed(makeJobId()),
-      },
-      {},
-      {},
-      {},
-      {},
-      {
-        hasAmbientCredentials: () => Effect.succeed(true),
-      },
-    )
-
-    const fetching = createGraphqlApi(runtime, {
-      keymaxxerMetadataTimeout: Duration.millis(50),
-    }).fetch(
-      graphqlRequest({
-        query: `mutation AddRepository($input: AddRepositoryInput!) {
-          addRepository(input: $input) { id }
-        }`,
-        variables: {
-          input: {
-            forge: "gitlab",
-            forgeHost: "git.drupalcode.org",
-            projectPath: "project/oauth_client",
-            localPath: "/tmp/oauth_client",
-            isBare: false,
-          },
-        },
-      }),
-    )
-    await lookupStarted.promise
-    await runtime.runPromise(TestClock.adjust("49 millis"))
-    expect(ensured).toBe(false)
-    await runtime.runPromise(TestClock.adjust("1 millis"))
-    const response = await fetching
-
-    expect(await response.json()).toEqual({
-      data: { addRepository: { id: repository.id } },
-    })
-    expect(ensured).toBe(true)
-  })
-
   test("rejects refresh for an unknown repository without enqueueing", async () => {
     let enqueued = false
     await runtime.dispose()
     runtime = makeRuntime(
-      {},
       {},
       {
         enqueue: () => {
@@ -12435,61 +11781,9 @@ describe("GraphQL API", () => {
     expect(enqueued).toBe(false)
   })
 
-  test("accepts a Refresh Job without inspecting Keymaxxer credentials", async () => {
-    const jobId = makeJobId()
-    let enqueued = false
-    let vaultInspected = false
-    await runtime.dispose()
-    runtime = makeRuntime(
-      {},
-      {
-        findSecret: () =>
-          Effect.sync(() => {
-            vaultInspected = true
-            return null
-          }),
-        findSecrets: () =>
-          Effect.sync(() => {
-            vaultInspected = true
-            return []
-          }),
-      },
-      {
-        enqueue: () => {
-          enqueued = true
-          return Effect.succeed(jobId)
-        },
-      },
-    )
-
-    const response = await createGraphqlApi(runtime).fetch(
-      graphqlRequest({
-        query: `mutation {
-          refreshRepository(repositoryId: "${repository.id}") {
-            id
-            repositoryId
-          }
-        }`,
-      }),
-    )
-
-    expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({
-      data: {
-        refreshRepository: {
-          id: jobId,
-          repositoryId: repository.id,
-        },
-      },
-    })
-    expect(enqueued).toBe(true)
-    expect(vaultInspected).toBe(false)
-  })
-
   test("reports enqueue failure without accepting a Refresh Job", async () => {
     await runtime.dispose()
     runtime = makeRuntime(
-      {},
       {},
       {
         enqueue: () =>
@@ -12668,7 +11962,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         countCommittedPullRequests: (fromMs, toMs) => {
           calls.push({ fromMs, toMs })
@@ -12732,7 +12025,6 @@ describe("GraphQL API", () => {
     }> = []
     await runtime.dispose()
     runtime = makeRuntime(
-      {},
       {},
       {},
       {
@@ -12848,7 +12140,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         remoteStatistics: (filter) => {
           calls.push(filter)
@@ -12916,7 +12207,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         getWorkItem: () =>
           Effect.fail(new WorkItemNotFoundError({ workItemId: "wi-missing" })),
@@ -12943,7 +12233,6 @@ describe("GraphQL API", () => {
 
   test("session returns AVAILABLE usage for Work Item Session", async () => {
     runtime = makeRuntime(
-      {},
       {},
       {},
       {
@@ -13027,7 +12316,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         getWorkItem: () =>
           Effect.succeed({
@@ -13089,7 +12377,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         getWorkItem: () =>
           Effect.succeed({
@@ -13145,7 +12432,6 @@ describe("GraphQL API", () => {
 
   test("session returns UNSUPPORTED when backend has no telemetry capability", async () => {
     runtime = makeRuntime(
-      {},
       {},
       {},
       {
@@ -13204,7 +12490,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         getWorkItem: () =>
           Effect.succeed({
@@ -13234,7 +12519,6 @@ describe("GraphQL API", () => {
     const requested: string[] = []
     let agentBackend: "claude" | "opencode" = "claude"
     runtime = makeRuntime(
-      {},
       {},
       {},
       {
@@ -13280,7 +12564,6 @@ describe("GraphQL API", () => {
     const requested: string[] = []
     let paired = false
     runtime = makeRuntime(
-      {},
       {},
       {},
       {
@@ -13344,7 +12627,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         getWorkItem: () =>
           Effect.succeed({
@@ -13378,7 +12660,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         getWorkItem: () =>
           Effect.succeed({
@@ -13408,7 +12689,6 @@ describe("GraphQL API", () => {
     const capability = "http://127.0.0.1:9/mcp/secret"
     let pairCalls = 0
     runtime = makeRuntime(
-      {},
       {},
       {},
       {
@@ -13474,7 +12754,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         getWorkItem: () =>
           Effect.succeed({
@@ -13485,8 +12764,7 @@ describe("GraphQL API", () => {
     )
     const response = await createGraphqlApi(runtime, {
       prepareOpenCodeSessionHandoff: async () => ({
-        unavailableReason:
-          "The harness-owned OpenCode server is unavailable. Keymaxxer is enabled, so this request was not sent to the shared OpenCode service. Restart the harness.",
+        unavailableReason: "No shared OpenCode service is running.",
       }),
     }).fetch(
       graphqlRequest({
@@ -13506,8 +12784,7 @@ describe("GraphQL API", () => {
         openOpenCodeSession: {
           connectUrl: null,
           sessionUrl: null,
-          unavailableReason:
-            "The harness-owned OpenCode server is unavailable. Keymaxxer is enabled, so this request was not sent to the shared OpenCode service. Restart the harness.",
+          unavailableReason: "No shared OpenCode service is running.",
         },
       },
     })
@@ -13515,7 +12792,6 @@ describe("GraphQL API", () => {
 
   test("session reports Agent Turn Tail supported for Grok Build", async () => {
     runtime = makeRuntime(
-      {},
       {},
       {},
       {
@@ -13547,7 +12823,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         getWorkItem: () =>
           Effect.succeed({
@@ -13577,7 +12852,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         getWorkItem: () =>
           Effect.fail(new WorkItemNotFoundError({ workItemId: "wi-missing" })),
@@ -13604,7 +12878,6 @@ describe("GraphQL API", () => {
 
   test("agentTurnTail returns the latest turn activity", async () => {
     runtime = makeRuntime(
-      {},
       {},
       {},
       {
@@ -13683,7 +12956,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         findWorkItemBySessionId: (sessionId) =>
           Effect.succeed({
@@ -13729,7 +13001,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         findWorkItemBySessionId: (sessionId) =>
           Effect.fail(new SessionIdNotFoundError({ sessionId })),
@@ -13764,7 +13035,6 @@ describe("GraphQL API", () => {
 
   test("workItemBySessionId fails as ambiguous for multiple matches", async () => {
     runtime = makeRuntime(
-      {},
       {},
       {},
       {
@@ -13807,7 +13077,6 @@ describe("GraphQL API", () => {
     const cleanedUp = Promise.withResolvers<void>()
     await runtime.dispose()
     runtime = makeRuntime(
-      {},
       {},
       {},
       {
@@ -13864,7 +13133,6 @@ describe("GraphQL API", () => {
     const firstStarted = Promise.withResolvers<void>()
     await runtime.dispose()
     runtime = makeRuntime(
-      {},
       {},
       {},
       {
@@ -13935,7 +13203,6 @@ describe("GraphQL API", () => {
     runtime = makeRuntime(
       {},
       {},
-      {},
       {
         implementNow: () =>
           Effect.fail(
@@ -13981,7 +13248,6 @@ describe("GraphQL API", () => {
         listIssues: () => Effect.succeed([]),
       },
       {},
-      {},
       {
         listWorkItemsForRepository: () => Effect.succeed([]),
       },
@@ -14022,7 +13288,6 @@ describe("GraphQL API", () => {
         listRepositories: Effect.succeed([]),
         listIssues: () => Effect.succeed([]),
       },
-      {},
       {},
       {
         listWorkItemsForRepository: () => Effect.succeed([]),
@@ -14088,7 +13353,6 @@ describe("GraphQL API", () => {
         listRepositories: Effect.succeed([repository]),
         listIssues: () => Effect.succeed(failures.map((entry) => entry.issue)),
       },
-      {},
       {},
       {
         listWorkItemsForRepository: () =>
@@ -14305,7 +13569,6 @@ describe("GraphQL API", () => {
           ),
       },
       {},
-      {},
       {
         listWorkItemsForRepository: (repositoryId) =>
           Effect.succeed(byRepo.get(repositoryId) ?? []),
@@ -14445,7 +13708,6 @@ describe("GraphQL API", () => {
         listIssues: () => Effect.succeed([]),
       },
       {},
-      {},
       { listWorkItemsForRepository: () => Effect.succeed([completed]) },
     )
     const api = createGraphqlApi(runtime)
@@ -14517,7 +13779,6 @@ describe("GraphQL API", () => {
       {},
       {},
       {},
-      {},
       {
         listCiGateCatalog: () =>
           Effect.succeed([
@@ -14560,7 +13821,6 @@ describe("GraphQL API", () => {
   test("ciGateCatalog returns an actionable error instead of failing the query", async () => {
     await runtime.dispose()
     runtime = makeRuntime(
-      {},
       {},
       {},
       {},
@@ -14609,7 +13869,6 @@ describe("GraphQL API", () => {
     })
     runtime = makeRuntime(
       { listRepositories: Effect.succeed([azureRepository]) },
-      {},
       {},
       {},
       {},
@@ -14675,7 +13934,6 @@ describe("GraphQL API", () => {
       {},
       {},
       {},
-      {},
       {
         listCiGateCatalog: () =>
           Effect.fail(
@@ -14715,7 +13973,6 @@ describe("GraphQL API", () => {
     await runtime.dispose()
     runtime = makeRuntime(
       { listRepositories: Effect.succeed([gitlabRepository]) },
-      {},
       {},
       {},
       {},
@@ -14769,7 +14026,6 @@ describe("GraphQL API", () => {
     await runtime.dispose()
     runtime = makeRuntime(
       { listRepositories: Effect.succeed([gitlabRepository]) },
-      {},
       {},
       {},
       {},
@@ -14834,7 +14090,6 @@ describe("GraphQL API", () => {
           return Effect.succeed({ ...repository, paused: input.paused })
         },
       },
-      {},
       {},
       {},
       {},
@@ -14963,16 +14218,12 @@ describe("GraphQL API", () => {
         {},
         {},
         {},
-        {},
         {
           listCiGateCatalog: () =>
             Effect.fail(
               new GitHubRequestError({
                 message: "Failed to list CI Gate Definitions for acme/widgets",
                 statusCode,
-                ...(statusCode === 401
-                  ? { authenticationSource: "keymaxxer" }
-                  : {}),
                 retryable: false,
               }),
             ),
@@ -15018,8 +14269,7 @@ describe("GraphQL API", () => {
         errors: [
           statusCode === 401
             ? {
-                message:
-                  "GitHub authentication failed — rotate the GitHub secret in Keymaxxer.",
+                message: expect.stringContaining("gh auth login"),
                 extensions: {
                   code: "GITHUB_AUTH_FAILED",
                 },

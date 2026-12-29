@@ -1,15 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import {
-  Clock,
-  Config,
-  Duration,
-  Effect,
-  Layer,
-  Redacted,
-  Result,
-  Schema,
-} from "effect"
+import { Clock, Duration, Effect, Result, Schema } from "effect"
 import {
   type CiGateCatalogEntry,
   type CiGateDefinitionObservation,
@@ -25,10 +16,9 @@ import {
   ciGateRunOrderKey,
   extractErrorCode,
 } from "@ready-for-agent/forge-contract"
-import {
-  AzureDevOpsService,
-  type AzureDevOpsServiceError,
-  type AzureDevOpsServiceShape,
+import type {
+  AzureDevOpsServiceError,
+  AzureDevOpsServiceShape,
 } from "./azure-devops-service.js"
 import {
   AzureDevOpsNotImplementedError,
@@ -38,7 +28,6 @@ import {
 import {
   AZURE_DEVOPS_CI_GATE_KIND,
   AZURE_DEVOPS_FORGE_HOST,
-  AZURE_DEVOPS_PAT_ENV_VAR,
   type AzureDevOpsProjectIdentity,
   type AzureDevOpsReadyLabeledIssue,
   type AzureDevOpsRepository,
@@ -3065,16 +3054,3 @@ export const makeAzureDevOpsServiceFromToken = (
   token: string,
   fetchImpl: AzureDevOpsFetch = fetch,
 ) => makeAzureDevOpsService({ token, fetch: fetchImpl })
-
-/**
- * Helper-process Live layer: reads `AZURE_DEVOPS_EXT_PAT` from the
- * environment. Keymaxxer injects the named vault secret aliased as
- * `AZURE_DEVOPS_EXT_PAT` so the raw token never enters the Harness process.
- */
-export const AzureDevOpsServiceLive = Layer.effect(
-  AzureDevOpsService,
-  Effect.gen(function* () {
-    const token = yield* Config.Redacted(AZURE_DEVOPS_PAT_ENV_VAR)
-    return makeAzureDevOpsServiceFromToken(Redacted.value(token))
-  }),
-)

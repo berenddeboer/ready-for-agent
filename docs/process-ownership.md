@@ -35,7 +35,6 @@ These can survive, and might still hold a lock when you retry:
 - A process that detaches into its own session after its parent has exited.
 - On Windows, any background process whose parent has already exited.
 - Anything still running when the harness itself is killed or crashes.
-- Hooks started by a push that uses a Keymaxxer credential.
 
 If a retry reports a lock or a port in use, find the process that holds it, stop
 it, and retry. For example, use `lsof <file>` on macOS and Linux, or Resource

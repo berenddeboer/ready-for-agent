@@ -5,10 +5,6 @@ import {
   stubDbServiceLayer,
 } from "@ready-for-agent/db-service/test"
 import {
-  KeymaxxerService,
-  type KeymaxxerServiceShape,
-} from "@ready-for-agent/keymaxxer-service"
-import {
   AUTO_MERGE_DISABLED_FOR_REPOSITORY,
   AUTO_MERGE_DISABLED_FOR_WORK_ITEM,
   type LifecycleStepContext,
@@ -18,8 +14,6 @@ import {
   makeWorkItemId,
   parseDecidePrMergeResult,
   resolveEffectiveMergePolicy,
-  stubActiveAgentBackendLayer,
-  stubGrokActiveAgentBackendLayer,
 } from "../src/index.js"
 import { describe, expect, it } from "bun:test"
 
@@ -53,15 +47,6 @@ const context: LifecycleStepContext = {
 const db = stubDbServiceLayer({
   listRepositories: Effect.succeed([repository]),
 })
-
-const keymaxxer = Layer.succeed(KeymaxxerService, {
-  initialize: Effect.void,
-  hasSecret: () => Effect.succeed(true),
-  findSecret: () => Effect.succeed("GITHUB_TOKEN_ACME_WIDGETS"),
-  findSecrets: () => Effect.succeed([]),
-  addSecret: () => Effect.succeed(true),
-  runWithSecrets: () => Effect.succeed({ exitCode: 0, stdout: "", stderr: "" }),
-} satisfies KeymaxxerServiceShape)
 
 describe("parseDecidePrMergeResult", () => {
   it("parses clanker merge and needs-human lines", () => {
@@ -215,129 +200,14 @@ describe("decidePrMerge", () => {
 
     const result = await Effect.runPromise(
       decidePrMerge(context).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            db,
-            keymaxxer,
-            agentBackend,
-            stubActiveAgentBackendLayer(),
-          ),
-        ),
+        Effect.provide(Layer.mergeAll(db, agentBackend)),
       ),
     )
 
     expect(result).toEqual({ _tag: "clanker_merge" })
     expect(sessionId).toBe("ses_implement")
     expect(prompt).toContain("CLANKER_MERGE")
-    expect(prompt).toContain(
-      "Use Keymaxxer secret GITHUB_TOKEN_ACME_WIDGETS via keymaxxer_run",
-    )
-  })
-
-  it("uses ambient gh guidance when the backend lacks KeymaxxerMcp", async () => {
-    let prompt = ""
-    let findSecretCalled = false
-    const agentBackend = Layer.succeed(
-      AgentBackend,
-      AgentBackend.of({
-        startTurn: () => Effect.die("unused"),
-        continueTurn: (input) => {
-          prompt = input.prompt
-          return Effect.succeed({
-            sessionId: input.sessionId,
-            assistantText: "READY_FOR_AGENT_RESULT: CLANKER_MERGE",
-          })
-        },
-        inspect: () =>
-          Effect.succeed({
-            backend: { id: "grok" as const, label: "Grok Build" },
-            models: [],
-          }),
-      }),
-    )
-    const vaultOn = Layer.succeed(KeymaxxerService, {
-      initialize: Effect.void,
-      hasSecret: () => Effect.succeed(true),
-      findSecret: () => {
-        findSecretCalled = true
-        return Effect.succeed("GITHUB_TOKEN_ACME_WIDGETS")
-      },
-      findSecrets: () => Effect.succeed([]),
-      addSecret: () => Effect.succeed(true),
-      runWithSecrets: () =>
-        Effect.succeed({ exitCode: 0, stdout: "", stderr: "" }),
-    } satisfies KeymaxxerServiceShape)
-
-    const result = await Effect.runPromise(
-      decidePrMerge(context).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            db,
-            vaultOn,
-            agentBackend,
-            stubGrokActiveAgentBackendLayer,
-          ),
-        ),
-      ),
-    )
-
-    expect(result).toEqual({ _tag: "clanker_merge" })
-    expect(findSecretCalled).toBe(false)
-    expect(prompt.toLowerCase()).not.toContain("keymaxxer")
-    expect(prompt).toContain(
-      "Use the gh CLI with the existing ambient authentication",
-    )
-  })
-
-  it("uses ambient gh guidance when Keymaxxer is disabled on a capable backend", async () => {
-    let prompt = ""
-    const agentBackend = Layer.succeed(
-      AgentBackend,
-      AgentBackend.of({
-        startTurn: () => Effect.die("unused"),
-        continueTurn: (input) => {
-          prompt = input.prompt
-          return Effect.succeed({
-            sessionId: input.sessionId,
-            assistantText: "READY_FOR_AGENT_RESULT: CLANKER_MERGE",
-          })
-        },
-        inspect: () =>
-          Effect.succeed({
-            backend: { id: "opencode" as const, label: "OpenCode" },
-            models: [],
-          }),
-      }),
-    )
-    const disabled = Layer.succeed(KeymaxxerService, {
-      enabled: false,
-      initialize: Effect.void,
-      hasSecret: () => Effect.succeed(false),
-      findSecret: () => Effect.die("must not inspect the vault"),
-      findSecrets: () => Effect.succeed([]),
-      addSecret: () => Effect.succeed(false),
-      runWithSecrets: () =>
-        Effect.succeed({ exitCode: 0, stdout: "", stderr: "" }),
-    } satisfies KeymaxxerServiceShape)
-
-    const result = await Effect.runPromise(
-      decidePrMerge(context).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            db,
-            disabled,
-            agentBackend,
-            stubActiveAgentBackendLayer(),
-          ),
-        ),
-      ),
-    )
-
-    expect(result).toEqual({ _tag: "clanker_merge" })
-    expect(prompt.toLowerCase()).not.toContain("keymaxxer")
-    expect(prompt).toContain(
-      "Use the gh CLI with the existing ambient authentication",
-    )
+    expect(prompt).toContain("Use the gh CLI with its existing login")
   })
 
   it("returns a human intervention reason when risk is high", async () => {
@@ -361,14 +231,7 @@ describe("decidePrMerge", () => {
 
     const result = await Effect.runPromise(
       decidePrMerge(context).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            db,
-            keymaxxer,
-            agentBackend,
-            stubActiveAgentBackendLayer(),
-          ),
-        ),
+        Effect.provide(Layer.mergeAll(db, agentBackend)),
       ),
     )
 
@@ -411,16 +274,7 @@ describe("decidePrMerge", () => {
           recordedReason:
             "Merge would trigger production deployment despite the deployment freeze",
         },
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            db,
-            keymaxxer,
-            agentBackend,
-            stubActiveAgentBackendLayer(),
-          ),
-        ),
-      ),
+      }).pipe(Effect.provide(Layer.mergeAll(db, agentBackend))),
     )
 
     expect(result).toEqual({
@@ -463,16 +317,7 @@ describe("decidePrMerge", () => {
         mergeAssessmentResume: {
           recordedReason: AUTO_MERGE_DISABLED_FOR_REPOSITORY,
         },
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            pausedRepoDb,
-            keymaxxer,
-            agentBackend,
-            stubActiveAgentBackendLayer(),
-          ),
-        ),
-      ),
+      }).pipe(Effect.provide(Layer.mergeAll(pausedRepoDb, agentBackend))),
     )
 
     expect(continued).toBe(false)
@@ -505,14 +350,7 @@ describe("decidePrMerge", () => {
 
     const result = await Effect.runPromise(
       decidePrMerge(context).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            pausedRepoDb,
-            keymaxxer,
-            agentBackend,
-            stubActiveAgentBackendLayer(),
-          ),
-        ),
+        Effect.provide(Layer.mergeAll(pausedRepoDb, agentBackend)),
       ),
     )
 
@@ -543,14 +381,7 @@ describe("decidePrMerge", () => {
 
     const result = await Effect.runPromise(
       decidePrMerge({ ...context, autoMergeOverride: false }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            db,
-            keymaxxer,
-            agentBackend,
-            stubActiveAgentBackendLayer(),
-          ),
-        ),
+        Effect.provide(Layer.mergeAll(db, agentBackend)),
       ),
     )
 
@@ -587,14 +418,7 @@ describe("decidePrMerge", () => {
 
     const result = await Effect.runPromise(
       decidePrMerge({ ...context, autoMergeOverride: true }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            disabledRepoDb,
-            keymaxxer,
-            agentBackend,
-            stubActiveAgentBackendLayer(),
-          ),
-        ),
+        Effect.provide(Layer.mergeAll(disabledRepoDb, agentBackend)),
       ),
     )
 
@@ -636,14 +460,7 @@ describe("decidePrMerge", () => {
 
     const result = await Effect.runPromise(
       decidePrMerge(context).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            azureDevOpsDb,
-            keymaxxer,
-            agentBackend,
-            stubActiveAgentBackendLayer(),
-          ),
-        ),
+        Effect.provide(Layer.mergeAll(azureDevOpsDb, agentBackend)),
       ),
     )
 

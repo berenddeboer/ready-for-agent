@@ -5,13 +5,23 @@ step. Mint one token that covers the **full lifecycle** row for that
 Forge; a narrower token will look “working” until it hits the first
 step it cannot perform.
 
-Repository-card **Create token** actions (GitHub and GitLab today;
-Azure DevOps once the card can store a PAT) open the Forge’s token
-page with these scopes selected or described. This file is the list
-those actions point at.
+For GitHub the harness uses your GitHub CLI login, or the `GH_TOKEN` or
+`GITHUB_TOKEN` it was started with. `gh auth login` grants `repo`; add
+permission to push workflow files with `gh auth refresh --scopes workflow`. If
+an organization requires single sign-on, authorize the GitHub CLI for it.
 
-Git over SSH does not consume the PAT for **push**; HTTPS git does.
-API steps always use the token.
+Local OpenCode agents run in the OpenCode service, with the environment that
+service was started with. If you use `GH_TOKEN` or `GITHUB_TOKEN`, start the
+service with the same value, and run `opencode service restart` with the new
+value when you change it. Otherwise agents use the service's own `gh` login.
+
+For GitLab, sign in with `glab auth login --hostname <host>` or set
+`GITLAB_TOKEN`. For Azure DevOps set `AZURE_DEVOPS_EXT_PAT`. The **Create
+token** link on a Repository card without a credential opens the Forge's token
+page.
+
+The harness pushes to GitHub over HTTPS with that same login, even when the
+clone's remote uses SSH.
 
 ## Full lifecycle (mint this)
 
@@ -19,13 +29,12 @@ API steps always use the token.
 | --- | --- | --- |
 | **GitHub** | Fine-grained PAT, **Only select repositories**, this Repository | **Contents**, **Issues**, **Pull requests**, **Actions**, **Workflows**: Read and write. **Commit statuses**: Read-only. **Metadata**: Read-only (automatic). |
 | **GitLab** | Personal access token on the Forge Host | `api` and `write_repository` |
-| **Azure DevOps** | Organization PAT (`AZURE_DEVOPS_EXT_PAT` or the vault secret) | **Code: Read & write**. **Work Items: Read & write**. **Build: Read**. **Policy: Read** (under **Show all scopes**). |
+| **Azure DevOps** | Organization PAT (`AZURE_DEVOPS_EXT_PAT`) | **Code: Read & write**. **Work Items: Read & write**. **Build: Read**. **Policy: Read** (under **Show all scopes**). |
 
-GitHub’s Repository-card link preselects those fine-grained permissions.
 GitLab’s link prefills `api,write_repository`. Azure’s token page
 does not prefill scopes — select the Azure row by hand.
 
-Classic GitHub PATs (`repo` + `workflow`) also work. Fine-grained
+A GitHub CLI login or classic PAT with `repo` and `workflow` also works. Fine-grained
 tokens cannot call the Checks API; the harness falls back to Actions
 jobs and that 403 is expected.
 

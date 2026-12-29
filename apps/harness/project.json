@@ -25,7 +25,7 @@
       "continuous": true,
       "executor": "nx:run-commands",
       "options": {
-        "command": "ROOT=\"$(cd ../.. && pwd)\" && mkdir -p \"$ROOT/tmp\" && export SQLITE_DATABASE_PATH=\"${SQLITE_DATABASE_PATH:-$ROOT/tmp/ready-for-agent.db}\" && bun --conditions @ready-for-agent/source ../../scripts/run-with-keymaxxer-sidecar.ts bun --conditions @ready-for-agent/source src/server/run-dev.ts",
+        "command": "ROOT=\"$(cd ../.. && pwd)\" && mkdir -p \"$ROOT/tmp\" && export SQLITE_DATABASE_PATH=\"${SQLITE_DATABASE_PATH:-$ROOT/tmp/ready-for-agent.db}\" && bun --conditions @ready-for-agent/source src/server/run-dev.ts",
         "cwd": "apps/harness"
       },
       "dependsOn": [
@@ -57,10 +57,7 @@
       "executor": "nx:run-commands",
       "options": {
         "cwd": "{projectRoot}",
-        "command": "bash scripts/run-unit-tests.sh",
-        "env": {
-          "KEYMAXXER_ENABLED": "false"
-        }
+        "command": "bash scripts/run-unit-tests.sh"
       },
       "inputs": ["default", "^production"],
       "cache": true,
@@ -70,10 +67,7 @@
       "executor": "nx:run-commands",
       "options": {
         "cwd": "{projectRoot}",
-        "command": "bun --bun ./node_modules/vitest/vitest.mjs run --config vitest.config.ts test/production-sse-idle-timeout.test.ts",
-        "env": {
-          "KEYMAXXER_ENABLED": "false"
-        }
+        "command": "bun --bun ./node_modules/vitest/vitest.mjs run --config vitest.config.ts test/production-sse-idle-timeout.test.ts"
       },
       "inputs": ["default", "^production"],
       "cache": true,
@@ -91,10 +85,7 @@
       "executor": "nx:run-commands",
       "options": {
         "cwd": "{projectRoot}",
-        "command": "bun --conditions @ready-for-agent/source e2e/opencode-session-handoff.browser.ts",
-        "env": {
-          "KEYMAXXER_ENABLED": "false"
-        }
+        "command": "bun --conditions @ready-for-agent/source e2e/opencode-session-handoff.browser.ts"
       },
       "dependsOn": ["build"]
     },
@@ -112,26 +103,13 @@
         }
       ]
     },
-    "e2e-no-vault": {
-      "executor": "nx:run-commands",
-      "options": {
-        "cwd": "{projectRoot}",
-        "command": "bun --conditions=@ready-for-agent/source test test/keymaxxer-uninitialized-e2e.test.ts"
-      },
-      "inputs": ["default", "^production"],
-      "cache": true,
-      "dependsOn": ["^build"]
-    },
     "e2e-no-backend": {
       "executor": "nx:run-commands",
       "options": {
         "cwd": "{projectRoot}",
         "command": "bddgen && playwright test --grep @no-backend",
         "env": {
-          "E2E_AGENT_BACKEND_MODE": "no-opencode",
-          "KEYMAXXER_ENABLED": "false",
-          "E2E_KEYMAXXER_MASTER_KEY": "",
-          "KEYMAXXER_MASTER_KEY": ""
+          "E2E_AGENT_BACKEND_MODE": "no-opencode"
         }
       },
       "dependsOn": [
@@ -162,9 +140,6 @@
         "cwd": "{projectRoot}",
         "command": "bddgen && playwright test --grep @ui-history",
         "env": {
-          "KEYMAXXER_ENABLED": "false",
-          "E2E_KEYMAXXER_MASTER_KEY": "",
-          "KEYMAXXER_MASTER_KEY": "",
           "E2E_UI_HISTORY": "1"
         }
       },
@@ -180,10 +155,7 @@
       "executor": "nx:run-commands",
       "options": {
         "cwd": "{projectRoot}",
-        "command": "bun --conditions @ready-for-agent/source scripts/dev-smoke.ts",
-        "env": {
-          "KEYMAXXER_ENABLED": "false"
-        }
+        "command": "bun --conditions @ready-for-agent/source scripts/dev-smoke.ts"
       },
       "dependsOn": [
         "db:migrate",

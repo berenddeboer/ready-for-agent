@@ -1,9 +1,6 @@
-export { linearServiceBinScriptPath } from "./bin-script-path.js"
 export * from "./lib/errors.js"
-export * from "./lib/linear-helper-process.js"
 export * from "./lib/linear-service.js"
 export {
-  LinearServiceLive,
   makeAnonymousLinearService,
   makeLinearService,
   makeLinearServiceFromToken,

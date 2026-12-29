@@ -17,6 +17,7 @@ import {
   AGENT_BACKEND_IDS,
   ActiveAgentBackendLive,
   AgentBackend,
+  AgentBackendConfigError,
   type AgentBackendId,
   type ResolveAgentBackendRuntime,
   SessionTelemetryProvider,
@@ -31,31 +32,26 @@ import {
 import { Codex, CodexSessionTelemetryLive } from "@ready-for-agent/codex"
 import { DatabaseLive } from "@ready-for-agent/db"
 import { DbService, DbServiceLive } from "@ready-for-agent/db-service"
+import {
+  GITHUB_HOST,
+  resolveGitHubCliToken,
+} from "@ready-for-agent/github-service"
 import { createGraphqlApi } from "@ready-for-agent/graphql-api"
 import { Grok, GrokSessionTelemetryLive } from "@ready-for-agent/grok"
 import { IssueReconcilerLive } from "@ready-for-agent/issue-reconciler"
-import {
-  KeymaxxerService,
-  type SidecarLayerOptions,
-  disabledKeymaxxerLayer,
-  sidecarKeymaxxerLayer,
-} from "@ready-for-agent/keymaxxer-service"
 import { DirectoryPicker, LocalGit } from "@ready-for-agent/local-git"
 import {
-  OWNED_OPENCODE_SERVER_MISSING_MESSAGE,
   Opencode,
+  type OpencodeLayerOptions,
   OpencodeSessionTelemetryLive,
-  type OwnedOpenCodeServer,
-  blockedOpenCodeSessionConnect,
   discoverOpenCodeHandoffEndpoint,
-  keymaxxerRequiresOwnedOpenCodeServer,
   mintOpenCodeSessionHandoff,
   openCodeBasicAuthFromPassword,
   openCodeSessionWebUrl,
+  prepareRemoteSessionDirectory,
   resolveOpenCodeWebServer,
-  selectHarnessOpenCodeConnection,
+  resolveRemoteCheckoutServer,
   selectOpenCodeHandoffServer,
-  startOwnedOpenCodeServer,
 } from "@ready-for-agent/opencode"
 import { SqliteQueueServiceLive } from "@ready-for-agent/sqlite-queue-service"
 import {
@@ -88,10 +84,6 @@ import {
   JobWorkerLive,
   refreshAfterGitHubCredentialRecovery,
 } from "./job-worker.js"
-import { keymaxxerAzureDevOpsLayer } from "./keymaxxer-azure-devops-layer.js"
-import { keymaxxerGitHubLayer } from "./keymaxxer-github-layer.js"
-import { keymaxxerGitLabLayer } from "./keymaxxer-gitlab-layer.js"
-import { keymaxxerLinearLayer } from "./keymaxxer-linear-layer.js"
 import { makeRemoteCheckoutScope } from "./remote-checkout.js"
 import { remoteWorkItemCheckoutLayer } from "./remote-work-item-checkout.js"
 import {
@@ -110,70 +102,25 @@ export interface CreateApplicationOptions {
   readonly startWorker?: boolean
   /** Tests that do not exercise backend discovery can skip its live CLI probes. */
   readonly inspectAgentBackendsOnStartup?: boolean
-  readonly sidecarLayerOptions?: SidecarLayerOptions
   /**
    * Explicit OpenCode server. When set, agent turns, telemetry reads, and
    * Open in OpenCode use this address instead of shared-service discovery.
-   * Ignored while Keymaxxer is enabled: that mode uses the harness-owned server.
    * Also read from `READY_FOR_AGENT_OPENCODE_SERVER` when this option is omitted.
    */
   readonly openCodeServerBaseUrl?: string
   /**
    * Password for the explicit server only. Stays in memory. Also read from
    * `OPENCODE_PASSWORD` when an explicit server URL is set and this is omitted.
-   * Never used as a fallback for the harness-owned server.
    */
   readonly openCodeServerPassword?: string
-  /**
-   * Test seam for the harness-owned OpenCode server. Production uses
-   * `startOwnedOpenCodeServer`.
-   */
-  readonly startOwnedOpenCodeServer?: typeof startOwnedOpenCodeServer
 }
 
 type PlatformServices =
   ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path
 
-type OpenCodeRuntimeConnection =
-  | {
-      readonly kind: "dedicated"
-      readonly server: Omit<OwnedOpenCodeServer, "dispose">
-    }
-  | { readonly kind: "blocked"; readonly message: string }
-  | {
-      readonly kind: "explicit"
-      readonly baseUrl: string
-      readonly headers?: Readonly<Record<string, string>>
-    }
-  | { readonly kind: "default" }
-
-export const toOpenCodeRuntimeConnection = (
-  connection: ReturnType<typeof selectHarnessOpenCodeConnection>,
-  owned: OwnedOpenCodeServer | undefined,
-): OpenCodeRuntimeConnection => {
-  if (connection.kind !== "dedicated") return connection
-  if (owned === undefined) {
-    return {
-      kind: "blocked",
-      message: OWNED_OPENCODE_SERVER_MISSING_MESSAGE,
-    }
-  }
-  const { dispose: _, ...server } = owned
-  return { kind: "dedicated", server }
-}
-
-const openCodeExplicitServer = (
-  serverBaseUrl: string | undefined,
-): { readonly baseUrl: string } | undefined => {
-  const trimmed = serverBaseUrl?.trim()
-  if (trimmed === undefined || trimmed.length === 0) return undefined
-  return { baseUrl: trimmed }
-}
-
 const makeResolveRuntime = (
   platformLayer: Layer.Layer<PlatformServices>,
-  sidecarUrl: string | undefined,
-  openCode: OpenCodeRuntimeConnection,
+  openCode: OpencodeLayerOptions,
   claudeRemote: ClaudeRemoteControl,
 ): ResolveAgentBackendRuntime => {
   const backendLayers = (backendId: AgentBackendId) => {
@@ -197,39 +144,10 @@ const makeResolveRuntime = (
         ClaudeSessionTelemetryLive(),
       )
     }
-    const dedicated =
-      openCode.kind === "dedicated" ? openCode.server : undefined
-    const explicit =
-      openCode.kind === "explicit"
-        ? {
-            baseUrl: openCode.baseUrl,
-            ...(openCode.headers === undefined
-              ? {}
-              : { headers: openCode.headers }),
-          }
-        : undefined
     return Layer.mergeAll(
-      Opencode.layer({
-        ...(sidecarUrl === undefined ? {} : { keymaxxerMcpUrl: sidecarUrl }),
-        ...(dedicated === undefined ? {} : { dedicatedServer: dedicated }),
-        ...(explicit === undefined ? {} : { server: explicit }),
-        ...(openCode.kind === "blocked"
-          ? { openCodeBlockedReason: openCode.message }
-          : {}),
-      }).pipe(Layer.provide(platformLayer)),
+      Opencode.layer(openCode).pipe(Layer.provide(platformLayer)),
       OpencodeSessionTelemetryLive(
-        dedicated !== undefined
-          ? {
-              server: {
-                baseUrl: dedicated.baseUrl,
-                headers: dedicated.headers,
-              },
-            }
-          : openCode.kind === "blocked"
-            ? { connect: blockedOpenCodeSessionConnect(openCode.message) }
-            : explicit === undefined
-              ? {}
-              : { server: explicit },
+        openCode.server === undefined ? {} : { server: openCode.server },
       ),
     )
   }
@@ -255,12 +173,7 @@ export const createApplication = async (
   const configLayer = environmentConfigLayer(environment)
   const destinations = readWebhookDestinations(environment)
   const config = await Effect.runPromise(loadApplicationConfig(environment))
-  const sidecarUrl = config.keymaxxerSidecarUrl
   const databaseLayer = DbServiceLive.pipe(Layer.provideMerge(DatabaseLive))
-  const keymaxxerLayer =
-    sidecarUrl === undefined
-      ? disabledKeymaxxerLayer
-      : sidecarKeymaxxerLayer(sidecarUrl, options.sidecarLayerOptions)
   const toolCwd = config.hostToolCwd
   const platformLayer = BunChildProcessSpawner.layer.pipe(
     Layer.provideMerge(Layer.merge(BunFileSystem.layer, BunPath.layer)),
@@ -268,40 +181,16 @@ export const createApplication = async (
   const githubOperationCoordinatorLayer = GitHubOperationCoordinatorLive.pipe(
     Layer.provide(databaseLayer),
   )
-  const githubLayer =
-    sidecarUrl === undefined
-      ? ambientGitHubLayer({ workspaceRoot: toolCwd }).pipe(
-          Layer.provide(databaseLayer),
-          Layer.provide(platformLayer),
-        )
-      : keymaxxerGitHubLayer({ workspaceRoot: toolCwd }).pipe(
-          Layer.provide(databaseLayer),
-          Layer.provide(keymaxxerLayer),
-        )
-  const gitlabLayer =
-    sidecarUrl === undefined
-      ? ambientGitLabLayer({
-          workspaceRoot: toolCwd,
-          environment,
-        }).pipe(Layer.provide(platformLayer))
-      : keymaxxerGitLabLayer({
-          workspaceRoot: toolCwd,
-          environment,
-        }).pipe(Layer.provide(keymaxxerLayer), Layer.provide(platformLayer))
-  const azureDevOpsLayer =
-    sidecarUrl === undefined
-      ? ambientAzureDevOpsLayer({ environment })
-      : keymaxxerAzureDevOpsLayer({
-          workspaceRoot: toolCwd,
-          environment,
-        }).pipe(Layer.provide(keymaxxerLayer), Layer.provide(platformLayer))
-  const linearLayer =
-    sidecarUrl === undefined
-      ? ambientLinearLayer({ environment })
-      : keymaxxerLinearLayer({
-          workspaceRoot: toolCwd,
-          environment,
-        }).pipe(Layer.provide(keymaxxerLayer), Layer.provide(platformLayer))
+  const githubLayer = ambientGitHubLayer({ workspaceRoot: toolCwd }).pipe(
+    Layer.provide(databaseLayer),
+    Layer.provide(platformLayer),
+  )
+  const gitlabLayer = ambientGitLabLayer({
+    workspaceRoot: toolCwd,
+    environment,
+  }).pipe(Layer.provide(platformLayer))
+  const azureDevOpsLayer = ambientAzureDevOpsLayer({ environment })
+  const linearLayer = ambientLinearLayer({ environment })
   const reconcilerLayer = IssueReconcilerLive.pipe(
     Layer.provideMerge(databaseLayer),
     Layer.provideMerge(githubLayer),
@@ -333,101 +222,54 @@ export const createApplication = async (
         ? undefined
         : environment.OPENCODE_PASSWORD),
   )
-  const openCodeServer = openCodeExplicitServer(explicitOpenCodeServerBase)
-  let ownedOpenCodeServer: OwnedOpenCodeServer | undefined
-  let ownedOpenCodeStartupFailure: string | undefined
-  if (keymaxxerRequiresOwnedOpenCodeServer(sidecarUrl)) {
-    try {
-      ownedOpenCodeServer = await (
-        options.startOwnedOpenCodeServer ?? startOwnedOpenCodeServer
-      )({
-        keymaxxerMcpUrl: sidecarUrl,
-        remoteSessionDirectory: join(
-          environment.XDG_STATE_HOME || join(toolCwd, ".local", "state"),
-          "ready-for-agent",
-          "remote-sessions",
-        ),
-        environment: {
-          ...environment,
-          OPENCODE_FLAGS: [environment.OPENCODE_FLAGS, "machines"]
-            .filter(Boolean)
-            .join(","),
-        },
-      })
-    } catch (error) {
-      ownedOpenCodeStartupFailure =
-        error instanceof Error
-          ? error.message
-          : "The harness-owned OpenCode server failed to start."
-    }
-  }
-  const selectedOpenCodeConnection = toOpenCodeRuntimeConnection(
-    selectHarnessOpenCodeConnection({
-      ...(sidecarUrl === undefined ? {} : { keymaxxerMcpUrl: sidecarUrl }),
-      ...(ownedOpenCodeServer === undefined
-        ? {}
-        : { ownedBaseUrl: ownedOpenCodeServer.baseUrl }),
-      ...(openCodeServer === undefined
-        ? {}
-        : { explicitBaseUrl: openCodeServer.baseUrl }),
-      ...(ownedOpenCodeStartupFailure === undefined
-        ? {}
-        : { startupFailure: ownedOpenCodeStartupFailure }),
-    }),
-    ownedOpenCodeServer,
-  )
-  const openCodeConnection: OpenCodeRuntimeConnection =
-    selectedOpenCodeConnection.kind === "explicit"
-      ? {
-          kind: "explicit",
-          baseUrl: selectedOpenCodeConnection.baseUrl,
+  const openCodeServer =
+    explicitOpenCodeServerBase === undefined
+      ? undefined
+      : {
+          baseUrl: explicitOpenCodeServerBase,
           ...(explicitOpenCodeHeaders === undefined
             ? {}
             : { headers: explicitOpenCodeHeaders }),
         }
-      : selectedOpenCodeConnection
+  const stateDirectory = join(
+    environment.XDG_STATE_HOME || join(toolCwd, ".local", "state"),
+    "ready-for-agent",
+  )
+  const remoteSessionDirectory = join(stateDirectory, "remote-sessions")
+  const remoteCheckoutServer = Effect.tryPromise({
+    try: () => prepareRemoteSessionDirectory(remoteSessionDirectory),
+    catch: () =>
+      new AgentBackendConfigError({
+        message: `Could not write the remote session files in ${remoteSessionDirectory}.`,
+      }),
+  }).pipe(
+    Effect.andThen(
+      resolveRemoteCheckoutServer({
+        remoteSessionDirectory,
+        environment,
+        ...(openCodeServer === undefined ? {} : { server: openCodeServer }),
+      }),
+    ),
+  )
   const claudeRemote = new ClaudeRemoteControl()
   const resolveRuntime = makeResolveRuntime(
     platformLayer,
-    sidecarUrl,
-    openCodeConnection,
+    {
+      ...(openCodeServer === undefined ? {} : { server: openCodeServer }),
+      remoteCheckoutServer,
+      remoteSessionDirectory,
+    },
     claudeRemote,
   )
-  const selectSessionHandoffServer = async () => {
-    if (openCodeConnection.kind === "dedicated") {
-      return selectOpenCodeHandoffServer({
-        connection: {
-          kind: "dedicated",
-          baseUrl: openCodeConnection.server.baseUrl,
-          headers: openCodeConnection.server.headers,
-          unavailable: openCodeConnection.server.assertAvailable(),
-        },
-      })
-    }
-    if (openCodeConnection.kind === "blocked") {
-      return selectOpenCodeHandoffServer({
-        connection: {
-          kind: "blocked",
-          message: openCodeConnection.message,
-        },
-      })
-    }
-    if (openCodeConnection.kind === "explicit") {
-      return selectOpenCodeHandoffServer({
-        connection: {
-          kind: "explicit",
-          baseUrl: openCodeConnection.baseUrl,
-          ...(openCodeConnection.headers === undefined
-            ? {}
-            : { headers: openCodeConnection.headers }),
-        },
-      })
-    }
-    return selectOpenCodeHandoffServer({
-      connection: { kind: "default" },
-      discovered: await discoverOpenCodeHandoffEndpoint(),
-    })
-  }
+  const selectSessionHandoffServer = async () =>
+    openCodeServer === undefined
+      ? selectOpenCodeHandoffServer({
+          connection: { kind: "default" },
+          discovered: await discoverOpenCodeHandoffEndpoint(),
+        })
+      : selectOpenCodeHandoffServer({
+          connection: { kind: "explicit", ...openCodeServer },
+        })
   const defaultActiveBackendSeed = {
     selectedBackendId: AGENT_BACKEND_IDS.opencode,
     initialBackendIds: [
@@ -473,17 +315,14 @@ export const createApplication = async (
   const remoteCheckouts = makeRemoteCheckoutScope()
   const remoteCheckoutLayer = remoteWorkItemCheckoutLayer({
     checkouts: remoteCheckouts,
-    openCodeServer: ownedOpenCodeServer,
-    keymaxxerEnabled: sidecarUrl !== undefined,
-    attemptsDirectory: join(
-      environment.XDG_STATE_HOME || join(toolCwd, ".local", "state"),
-      "ready-for-agent",
-      "microvm-attempts",
+    openCodeServer: remoteCheckoutServer,
+    githubToken: resolveGitHubCliToken(GITHUB_HOST, { cwd: toolCwd }).pipe(
+      Effect.provide(platformLayer),
     ),
-    cwd: toolCwd,
+    attemptsDirectory: join(stateDirectory, "microvm-attempts"),
     // The preflight may run next to a Harness that is using its MicroVMs.
     reconcile: options.startWorker !== false,
-  }).pipe(Layer.provide(databaseLayer), Layer.provide(keymaxxerLayer))
+  }).pipe(Layer.provide(databaseLayer))
   const lifecycleLayer = makeWorkItemLifecycleLive({
     inspectCwd: toolCwd,
   }).pipe(
@@ -502,7 +341,6 @@ export const createApplication = async (
     Layer.provideMerge(databaseLayer),
     Layer.provideMerge(queueLayer),
     Layer.provideMerge(activeLayer),
-    Layer.provideMerge(keymaxxerLayer),
     Layer.provideMerge(githubLayer),
     Layer.provideMerge(gitlabLayer),
     Layer.provideMerge(azureDevOpsLayer),
@@ -513,7 +351,6 @@ export const createApplication = async (
     Layer.provideMerge(queueLayer),
     Layer.provideMerge(reconcilerLayer),
     Layer.provideMerge(lifecycleLayer),
-    Layer.provideMerge(keymaxxerLayer),
     Layer.provideMerge(gitlabLayer),
     Layer.provideMerge(azureDevOpsLayer),
     Layer.provideMerge(linearLayer),
@@ -528,7 +365,6 @@ export const createApplication = async (
       ? Layer.mergeAll(
           reconcilerLayer,
           queueLayer,
-          keymaxxerLayer,
           gitlabLayer,
           linearLayer,
           activeLayer,
@@ -541,7 +377,6 @@ export const createApplication = async (
           reconcilerLayer,
           workerLayer,
           queueLayer,
-          keymaxxerLayer,
           gitlabLayer,
           linearLayer,
           activeLayer,
@@ -559,21 +394,11 @@ export const createApplication = async (
     ),
     Layer.provide(configLayer),
   )
-  const runtime = await Promise.resolve()
-    .then(() => ManagedRuntime.make(appLayer))
-    .catch(async (error: unknown) => {
-      await ownedOpenCodeServer?.dispose()
-      throw error
-    })
-  const disposeOwnedOpenCodeServer = async () => {
-    await ownedOpenCodeServer?.dispose()
-  }
+  const runtime = ManagedRuntime.make(appLayer)
 
   try {
     await runtime.runPromise(
       Effect.gen(function* () {
-        const keymaxxer = yield* KeymaxxerService
-        yield* keymaxxer.initialize
         if (options.inspectAgentBackendsOnStartup === false) return
 
         // Automatic startup inspection with a one-shot malformed-output
@@ -594,7 +419,7 @@ export const createApplication = async (
     try {
       await runtime.dispose()
     } finally {
-      await Promise.all([claudeRemote.dispose(), disposeOwnedOpenCodeServer()])
+      await claudeRemote.dispose()
     }
     throw error
   }
@@ -604,9 +429,7 @@ export const createApplication = async (
   )
   if (options.startWorker !== false) {
     runtime.runFork(
-      resumeGitHubCredentialRecovery(
-        sidecarUrl === undefined ? "ambient" : "keymaxxer",
-      ).pipe(
+      resumeGitHubCredentialRecovery().pipe(
         Effect.catch((error) =>
           Effect.logWarning("Could not resume GitHub credential recovery", {
             error,
@@ -667,10 +490,7 @@ export const createApplication = async (
           await runtime.dispose()
         }
       } finally {
-        await Promise.all([
-          claudeRemote.dispose(),
-          disposeOwnedOpenCodeServer(),
-        ])
+        await claudeRemote.dispose()
       }
     },
   }

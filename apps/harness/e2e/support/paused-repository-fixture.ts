@@ -5,9 +5,8 @@
  * Seeds once per live Harness process via {@link ensureLiveHarnessPersistence}:
  * the first call writes the row against the stopped database and restarts;
  * later calls no-op when the Paused, already-reconciled fixture is present.
- * Does not clone the End-to-End Fixture Repository. The Project Path has no
- * vault secret, so vault-backed live e2e does not treat the row as credentialed
- * and does not activate Issue Polling or enqueue a Refresh Job.
+ * Does not clone the End-to-End Fixture Repository. The Project Path does not
+ * exist on GitHub, so a scenario that refreshes it gets an error.
  */
 
 import { E2E_GRAPHQL_URL } from "./constants.ts"

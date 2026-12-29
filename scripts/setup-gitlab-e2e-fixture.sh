@@ -233,11 +233,7 @@ Next steps:
        export E2E_GITLAB_SENTINEL_ISSUE_NUMBER=${SENTINEL_IID}
        export E2E_GITLAB_PROJECT_PATH='${PROJECT_PATH}'
   2. Mint a read-only PAT (read_api, read_repository) for CI.
-  3. Regenerate the dual-secret fixture vault (probes API + git ls-remote):
-       export E2E_KEYMAXXER_MASTER_KEY   # existing Actions master key
-       export E2E_GITLAB_PROJECT_PATH='${PROJECT_PATH}'
-       ./scripts/regenerate-e2e-keymaxxer-vault.sh --with-gitlab
-       # paste GitHub fine-grained token, then GitLab PAT
-  4. Verify access: E2E_REQUIRE_GITLAB=1 bunx nx run harness:e2e-live-forge
-  5. Commit e2e/fixtures/keymaxxer/vault.db and vault.meta.json.
+  3. Save it as the E2E_GITLAB_TOKEN repository secret for GitHub Actions.
+  4. Verify access with E2E_GITLAB_TOKEN set in your shell:
+       E2E_REQUIRE_GITLAB=1 bunx nx run harness:e2e-live-forge
 EOF

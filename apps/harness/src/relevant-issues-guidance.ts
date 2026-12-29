@@ -118,6 +118,6 @@ export const refreshIssuesUnauthenticatedTitle = ({
     case "azure-devops":
       return "Authenticate Azure DevOps before refreshing issues"
     default:
-      return "Add a GitHub token before refreshing issues"
+      return "Sign in with the GitHub CLI before refreshing issues"
   }
 }

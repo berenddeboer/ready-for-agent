@@ -15,9 +15,8 @@ for the current GitHub or GitLab project, Repos shows the count as unavailable.
 This keeps page reads and local actions responsive even during a slow lookup.
 
 Credential details follow the same rule. The credential check that gates Issue
-Polling saves whether each Repository has a credential and its Keymaxxer secret
-name, never the token. A check that Keymaxxer cannot answer keeps the last saved
-details. They are for display only: Forge operations resolve credentials when
+Polling saves whether each Repository has a credential, never the token. The
+details are for display only: Forge operations resolve credentials when
 they run.
 
 ## PR counts and Issue refreshes
@@ -28,8 +27,3 @@ lookups, leaving Repos without a count. Under [ADR 0050](0050-harness-github-ope
 manual and scheduled GitHub refreshes may wait for the rest of an active
 count's budget. The Harness releases the GitHub permit at timeout. Count
 failures leave Issue Polling cadence and failure backoff unchanged.
-
-The [Keymaxxer Sidecar](0004-development-keymaxxer-sidecar.md) serializes
-approval prompts. A prompt already open when a count expires may keep other
-vault-backed work waiting until the prompt settles. Approving the expired
-count cannot start a Forge request.

@@ -8,7 +8,6 @@ import { makeFileDatabaseTest } from "@ready-for-agent/db/test"
 import { DbService, DbServiceLive } from "@ready-for-agent/db-service"
 import { GitHubService } from "@ready-for-agent/github-service"
 import { IssueReconcilerLive } from "@ready-for-agent/issue-reconciler"
-import { disabledKeymaxxerLayer } from "@ready-for-agent/keymaxxer-service"
 import { LinearService } from "@ready-for-agent/linear-service"
 import { SqliteQueueServiceLive } from "@ready-for-agent/sqlite-queue-service"
 import {
@@ -280,7 +279,6 @@ it.each(
             inspect: () => Effect.die("Unexpected backend inspection"),
           }),
         ),
-        Layer.provideMerge(disabledKeymaxxerLayer),
         Layer.provideMerge(Layer.succeed(GitHubService, native.github)),
         Layer.provideMerge(Layer.succeed(LinearService, native.linear)),
         Layer.provideMerge(stubGitLabServiceLayer()),

@@ -17,7 +17,6 @@ import {
   runGitInWorktree,
   spawnCheckoutCommand,
 } from "../src/lib/checkout-execution.js"
-import { runOwnedWithSecrets } from "../src/lib/repository-process-environment.js"
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
 /**
@@ -206,42 +205,6 @@ describe("local execution", () => {
     expect(exitCode).toBe(0)
     expect(existsSync(join(cwd, "package-lock.json"))).toBe(true)
   }, 60_000)
-
-  // Keymaxxer does not support Windows.
-  it.skipIf(windows)(
-    "runs a credentialed command through the sidecar",
-    async () => {
-      const unused = () => Effect.die("not used")
-      const result = await run(
-        runOwnedWithSecrets(
-          {
-            enabled: true,
-            initialize: Effect.void,
-            hasSecret: unused,
-            findSecret: unused,
-            findSecrets: unused,
-            addSecret: unused,
-            runWithSecrets: (input) =>
-              Effect.promise(async () => {
-                const child = Bun.spawn(["/bin/sh", "-c", input.command], {
-                  env: { ...process.env, TOKEN: "secret" },
-                  stdout: "pipe",
-                })
-                const stdout = await new Response(child.stdout).text()
-                return { exitCode: await child.exited, stdout, stderr: "" }
-              }),
-          },
-          {
-            command: `printf '%s' "$TOKEN"`,
-            cwd,
-            secrets: ["TOKEN"],
-            timeoutMs: 10_000,
-          },
-        ),
-      )
-      expect(result).toEqual({ exitCode: 0, stdout: "secret", stderr: "" })
-    },
-  )
 
   it.if(windows)("runs an agent that npm installed as a script", async () => {
     const bin = join(cwd, "bin")

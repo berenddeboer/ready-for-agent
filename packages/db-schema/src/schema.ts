@@ -100,7 +100,7 @@ export const repository = snakeCase.table(
     pullRequestCountAttemptId: text(),
     /** Last observed credential details, for display only. Null until checked. */
     credentialConfigured: integer({ mode: "boolean" }),
-    /** Keymaxxer secret name, never the token. Null for ambient credentials. */
+    /** No longer used. Kept so that earlier versions can open the database. */
     credentialSecretName: text(),
     createdAt: integer({ mode: "number" })
       .notNull()
@@ -1221,8 +1221,8 @@ export const webhookIntakeProjection = snakeCase.table(
 
 /**
  * GitHub credentials whose latest completed operation failed authentication.
- * No row means healthy. `credential` is `ambient` for the GitHub CLI login, or
- * the Project Path naming a Keymaxxer account. Never holds a token.
+ * No row means healthy. `credential` is `ambient` for the GitHub CLI login.
+ * Rows of earlier versions with a Project Path are ignored. Never holds a token.
  */
 export const githubAuthenticationFailure = snakeCase.table(
   "github_authentication_failure",

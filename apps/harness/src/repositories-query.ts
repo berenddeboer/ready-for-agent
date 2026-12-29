@@ -21,8 +21,8 @@ type RepositoryCredential = {
   repositoryId: string
   /** Null until the Harness first checks the credential. */
   configured: boolean | null
-  githubTokenSecretName: string
-  githubTokenCreationUrl: string
+  setupInstructions: string
+  tokenCreationUrl: string | null
 }
 
 export type { Forge }
@@ -237,8 +237,8 @@ export const repositoriesQuery = {
       repositoryCredentials: {
         repositoryId: true,
         configured: true,
-        githubTokenSecretName: true,
-        githubTokenCreationUrl: true,
+        setupInstructions: true,
+        tokenCreationUrl: true,
       },
     })
     return result.repositories.map((repository) => {

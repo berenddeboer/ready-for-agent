@@ -43,7 +43,6 @@ export const makeRepositoryRecord = (
     issuesReconciledAt: null,
     savedPullRequestCount: null,
     credentialConfigured: null,
-    credentialSecretName: null,
     ...rest,
   }
 }
@@ -61,7 +60,7 @@ export const stubDbService = (
   savePullRequestCount: unused,
   saveRepositoryCredential: () => Effect.void,
   recordGitHubAuthentication: () => Effect.void,
-  listGitHubAuthenticationFailures: () => Effect.succeed([]),
+  listGitHubAuthenticationFailures: Effect.succeed([]),
   recordConfirmedMerge: () => Effect.void,
   getConfig: Effect.succeed({
     selectedAgentBackend: "opencode",

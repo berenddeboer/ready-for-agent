@@ -8,11 +8,11 @@
  * operator asks to connect this browser. It is not a reusable password.
  */
 
-import { openCodeBasicAuthHeaders } from "./owned-server.js"
 import {
   normalizeOpenCodeServerBase,
   openCodeSessionWebUrl,
 } from "./session-web-url.js"
+import { openCodeBasicAuthHeaders } from "./temporary-server.js"
 
 export const OPENCODE_SESSION_HANDOFF_UNAVAILABLE =
   "OpenCode is unavailable. Check the server and try Connect to OpenCode again."
@@ -31,7 +31,7 @@ export type OpenCodeHandoffServer = {
   readonly baseUrl: string
   readonly headers?: Readonly<Record<string, string>>
   readonly webRoute?: "query" | "path"
-  readonly mode: "owned" | "explicit" | "shared"
+  readonly mode: "explicit" | "shared"
 }
 
 export type OpenCodeHandoffSelection =
@@ -48,19 +48,12 @@ export type OpenCodeSessionHandoff =
   | { readonly kind: "unavailable"; readonly message: string }
 
 /**
- * Same server the agent would use. An owned or explicit server never falls
+ * Same server the agent would use. An explicit server never falls
  * through to shared discovery. Discovery is consulted only for the default
  * connection, and only with the endpoint the caller already resolved.
  */
 export const selectOpenCodeHandoffServer = (input: {
   readonly connection:
-    | {
-        readonly kind: "dedicated"
-        readonly baseUrl: string
-        readonly headers: Readonly<Record<string, string>>
-        readonly unavailable?: string
-      }
-    | { readonly kind: "blocked"; readonly message: string }
     | {
         readonly kind: "explicit"
         readonly baseUrl: string
@@ -72,28 +65,6 @@ export const selectOpenCodeHandoffServer = (input: {
     readonly headers?: Readonly<Record<string, string>>
   } | null
 }): OpenCodeHandoffSelection => {
-  if (input.connection.kind === "blocked") {
-    return { kind: "unavailable", message: input.connection.message }
-  }
-  if (input.connection.kind === "dedicated") {
-    const unavailable = input.connection.unavailable?.trim()
-    if (unavailable !== undefined && unavailable.length > 0) {
-      return { kind: "unavailable", message: unavailable }
-    }
-    const baseUrl = normalizeOpenCodeServerBase(input.connection.baseUrl)
-    if (baseUrl === null) {
-      return {
-        kind: "unavailable",
-        message: OPENCODE_SESSION_HANDOFF_UNAVAILABLE,
-      }
-    }
-    return {
-      kind: "server",
-      baseUrl,
-      headers: input.connection.headers,
-      mode: "owned",
-    }
-  }
   if (input.connection.kind === "explicit") {
     const baseUrl = normalizeOpenCodeServerBase(input.connection.baseUrl)
     if (baseUrl === null) {
@@ -226,7 +197,7 @@ export const redactOpenCodeHandoffSecrets = (
 /**
  * Authenticated `POST /api/pair` against the server the agent uses.
  * The returned code is single-use. Failures never include the password,
- * response body, or capability URL.
+ * or response body.
  */
 export const requestOpenCodePairingCode = async (input: {
   readonly baseUrl: string

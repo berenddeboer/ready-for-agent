@@ -16,8 +16,7 @@ Predecessor/Successor links on the work item show up as blockers
 
 ## Authentication
 
-Until Azure credential UX ships, auth is the ambient PAT environment
-variable:
+Auth is the ambient PAT environment variable:
 
 ```bash
 export AZURE_DEVOPS_EXT_PAT=<your-pat>

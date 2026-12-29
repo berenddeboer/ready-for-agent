@@ -123,8 +123,8 @@ export const removeRemoteArtifacts = (input: {
     const forgeRepository = toForgeRepository(input.repository)
     switch (mutations.forge) {
       case "github":
-        // This is deliberately one service operation. Ambient and Keymaxxer
-        // adapters therefore retain their coordinator permit across list, every
+        // This is deliberately one service operation, so the
+        // Forge adapter retains its coordinator permit across list, every
         // sequential close, and the final branch delete.
         yield* mutations.remoteCleanup.closeOpenPullRequestsAndDeleteBranch(
           forgeRepository,

@@ -48,37 +48,21 @@ describe("single application server topology", () => {
     }
   })
 
-  test("boots the shared Keymaxxer Sidecar via bootstrap capture for harness:dev and start", async () => {
+  test("harness:dev and start run the Harness without another process around it", async () => {
     const harness = await readJson<{ targets: Record<string, Target> }>(
       "../project.json",
     )
-    const sidecar = await readJson<{ targets: Record<string, Target> }>(
-      "../../keymaxxer-sidecar/project.json",
-    )
+    const { dev, start } = harness.targets
 
-    expect(sidecar.targets.serve?.continuous).toBe(true)
-    expect(harness.targets.dev?.dependsOn).not.toContainEqual({
-      projects: ["keymaxxer-sidecar"],
-      target: "serve",
-    })
-    expect(harness.targets.dev?.options?.command).toContain(
-      "run-with-keymaxxer-sidecar",
+    // Leaf must be run-dev (not bash -c): nx forwardAllArgs appends the
+    // operator's flags, which must reach run-dev as process.argv.
+    expect(dev?.options?.command).toMatch(
+      /bun --conditions @ready-for-agent\/source src\/server\/run-dev\.ts\s*$/,
     )
-    // Leaf must be run-dev (not bash -c): nx forwardAllArgs append onto the
-    // sidecar wrapper argv, which must reach run-dev as process.argv.
-    expect(harness.targets.dev?.options?.command).toMatch(
-      /run-with-keymaxxer-sidecar\.ts bun --conditions @ready-for-agent\/source src\/server\/run-dev\.ts\s*$/,
-    )
-    expect(harness.targets.dev?.options?.command).not.toContain("bash -c")
-    expect(harness.targets.dev?.options?.command).toContain(
-      "export SQLITE_DATABASE_PATH",
-    )
-    expect(harness.targets.start?.options?.command).toContain("server.ts")
-    expect(harness.targets.start?.options?.command).not.toContain(
-      "run-with-keymaxxer-sidecar",
-    )
-    expect(harness.targets.start?.dependsOn).toEqual(["build"])
-    expect(harness.targets.start?.dependsOn).not.toContain("db:migrate")
+    expect(dev?.options?.command).not.toContain("bash -c")
+    expect(dev?.options?.command).toContain("export SQLITE_DATABASE_PATH")
+    expect(start?.options?.command).toContain("server.ts")
+    expect(start?.dependsOn).toEqual(["build"])
   })
 
   test("harness:smoke boots the Bun-vite dev path and generates GraphQL deps", async () => {
@@ -100,8 +84,6 @@ describe("single application server topology", () => {
       new URL("../scripts/dev-smoke.ts", import.meta.url),
       "utf8",
     )
-    expect(smokeScript).toContain("KEYMAXXER_ENABLED")
-    expect(smokeScript).toContain("run-with-keymaxxer-sidecar")
     expect(smokeScript).toContain(
       "bun --conditions @ready-for-agent/source ./node_modules/vite/bin/vite.js",
     )
@@ -115,105 +97,31 @@ describe("single application server topology", () => {
     )
     expect(healthPoll).toContain("AbortSignal.timeout")
     expect(smokeScript).toContain("GRAPHQL_HEALTH_TIMEOUT_MS")
-    expect(smokeScript).not.toContain("E2E_KEYMAXXER_MASTER_KEY")
   })
 
-  test("forces KEYMAXXER_ENABLED=false at the ordinary test-target boundary, but not for vault-backed live e2e", async () => {
-    const harness = await readJson<{ targets: Record<string, Target> }>(
+  test("each live e2e target selects its own scenarios", async () => {
+    const { targets } = await readJson<{ targets: Record<string, Target> }>(
       "../project.json",
     )
 
-    expect(harness.targets.test?.options?.env?.KEYMAXXER_ENABLED).toBe("false")
-    expect(harness.targets["slow-test"]?.options?.env?.KEYMAXXER_ENABLED).toBe(
-      "false",
-    )
-    expect(harness.targets.smoke?.options?.env?.KEYMAXXER_ENABLED).toBe("false")
-    // Vault-backed live e2e intentionally keeps Keymaxxer enabled: it validates
-    // the real Sidecar, CLI, and fixture credentials.
-    expect(harness.targets.e2e?.options?.env?.KEYMAXXER_ENABLED).toBeUndefined()
-    // @fake-github needs the ambient GitHub connection, which a vault replaces.
-    expect(harness.targets.e2e?.options?.command).toContain(
+    expect(targets.e2e?.options?.command).toContain(
       "--grep-invert '@no-backend|@fake-github'",
     )
-    // Live-Forge: vault-backed fixture clone path (issue #999).
-    expect(
-      harness.targets["e2e-live-forge"]?.options?.env?.KEYMAXXER_ENABLED,
-    ).toBeUndefined()
-    expect(harness.targets["e2e-live-forge"]?.options?.command).toContain(
+    expect(targets["e2e-live-forge"]?.options?.command).toContain(
       "--grep @live-forge",
     )
-    // UI-history: vault-free persistence-seed path (issue #999).
-    expect(
-      harness.targets["e2e-ui-history"]?.options?.env?.KEYMAXXER_ENABLED,
-    ).toBe("false")
-    expect(
-      harness.targets["e2e-ui-history"]?.options?.env?.E2E_KEYMAXXER_MASTER_KEY,
-    ).toBe("")
-    expect(
-      harness.targets["e2e-ui-history"]?.options?.env?.KEYMAXXER_MASTER_KEY,
-    ).toBe("")
-    expect(
-      harness.targets["e2e-ui-history"]?.options?.env?.E2E_AGENT_BACKEND_MODE,
-    ).toBeUndefined()
-    expect(harness.targets["e2e-ui-history"]?.options?.command).toContain(
+    expect(targets["e2e-ui-history"]?.options?.command).toContain(
       "--grep @ui-history",
     )
-    // Uninitialized-Keymaxxer live e2e must not force KEYMAXXER_ENABLED=false
-    // (that is the hole the suite exists to close; issue #1195).
     expect(
-      harness.targets["e2e-no-vault"]?.options?.env?.KEYMAXXER_ENABLED,
+      targets["e2e-ui-history"]?.options?.env?.E2E_AGENT_BACKEND_MODE,
     ).toBeUndefined()
-    expect(harness.targets["e2e-no-vault"]?.options?.command).toContain(
-      "bun --conditions=@ready-for-agent/source test test/keymaxxer-uninitialized-e2e.test.ts",
-    )
-    // Vault-free @no-backend suite: soft-disable Keymaxxer, clear ambient
-    // master keys so fixture mode cannot win, and strip OpenCode.
-    expect(
-      harness.targets["e2e-no-backend"]?.options?.env?.KEYMAXXER_ENABLED,
-    ).toBe("false")
-    expect(
-      harness.targets["e2e-no-backend"]?.options?.env?.E2E_KEYMAXXER_MASTER_KEY,
-    ).toBe("")
-    expect(
-      harness.targets["e2e-no-backend"]?.options?.env?.KEYMAXXER_MASTER_KEY,
-    ).toBe("")
-    expect(
-      harness.targets["e2e-no-backend"]?.options?.env?.E2E_AGENT_BACKEND_MODE,
-    ).toBe("no-opencode")
-    expect(harness.targets["e2e-no-backend"]?.options?.command).toContain(
+    expect(targets["e2e-no-backend"]?.options?.command).toContain(
       "--grep @no-backend",
     )
-
-    const runnerScript = await readFile(
-      new URL("../scripts/run-unit-tests.sh", import.meta.url),
-      "utf8",
-    )
-    expect(runnerScript).toContain("export KEYMAXXER_ENABLED=false")
-    expect(runnerScript).toContain("keymaxxer-uninitialized-e2e.test.ts")
-  })
-
-  test("an inherited KEYMAXXER_ENABLED=true cannot override the unit-test runner's export", async () => {
-    const { spawnSync } = await import("node:child_process")
-    const harnessRoot = new URL("..", import.meta.url).pathname
-
-    // Source only the runner's own export line (not the full suite) against
-    // an inherited KEYMAXXER_ENABLED=true, proving the script's real export
-    // wins deterministically rather than asserting bash semantics in the
-    // abstract.
-    const result = spawnSync(
-      "bash",
-      [
-        "-c",
-        "source <(grep -m1 '^export KEYMAXXER_ENABLED=' scripts/run-unit-tests.sh); echo \"$KEYMAXXER_ENABLED\"",
-      ],
-      {
-        cwd: harnessRoot,
-        env: { ...process.env, KEYMAXXER_ENABLED: "true" },
-        encoding: "utf8",
-      },
-    )
-
-    expect(result.stdout.trim()).toBe("false")
+    expect(
+      targets["e2e-no-backend"]?.options?.env?.E2E_AGENT_BACKEND_MODE,
+    ).toBe("no-opencode")
   })
 
   test("uses TanStack Start SPA mode without the old API proxy", async () => {

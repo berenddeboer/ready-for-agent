@@ -9,8 +9,6 @@ import {
 import {
   type FixtureForge,
   cloneFixtureRepository,
-  gitlabFixtureSpec,
-  hasFixtureCredential,
 } from "../support/clone-fixture-repo.ts"
 import {
   E2E_GRAPHQL_URL,
@@ -24,6 +22,7 @@ import {
   gitlabSentinelIssueNumber,
 } from "../support/constants.ts"
 import { dismissFirstRunSettingsIfPresent } from "../support/first-run-settings.ts"
+import { hasGitLabFixtureToken } from "../support/fixture-credentials.ts"
 import { seedPausedRepositoryFixture } from "../support/paused-repository-fixture.ts"
 import { Given, Then, When, test } from "./fixtures.ts"
 
@@ -178,61 +177,35 @@ Given("the Harness has a seeded Paused Repository", async () => {
 })
 
 Given("the End-to-End Fixture Repository is checked out", async ({ world }) => {
-  const { checkoutPath, cleanup, spec } = await cloneFixtureRepository("github")
+  const { checkoutPath, cleanup, displayRepository } =
+    cloneFixtureRepository("github")
   world.fixtureCheckoutPath = checkoutPath
   world.cleanupFixtureCheckout = cleanup
   world.fixtureForge = "github"
-  world.fixtureDisplayRepository = spec.displayRepository
+  world.fixtureDisplayRepository = displayRepository
 })
 
 Given(
   "the GitLab End-to-End Fixture Repository is checked out",
   async ({ world }) => {
-    const spec = gitlabFixtureSpec()
-    // Soft-skip until the dual-secret fixture vault is regenerated (operator
-    // step after the throwaway project and PAT exist). Hard-require with
-    // E2E_REQUIRE_GITLAB=1 so CI can fail closed once the vault includes
-    // the GitLab credential. Infrastructure errors (missing master key,
-    // keymaxxer list failure) always throw rather than soft-skipping.
-    let hasCredential: boolean
-    try {
-      hasCredential = hasFixtureCredential(spec)
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error)
-      throw new Error(
-        [
-          "Could not inspect the Keymaxxer vault for the GitLab e2e credential.",
-          detail,
-        ].join(" "),
-      )
-    }
-    if (!hasCredential) {
-      const requireGitlab =
+    if (!hasGitLabFixtureToken()) {
+      const message =
+        "Set E2E_GITLAB_TOKEN to a read-only token for the GitLab fixture. E2E_REQUIRE_GITLAB=1 fails instead of skipping."
+      if (
         process.env.E2E_REQUIRE_GITLAB === "1" ||
         process.env.E2E_REQUIRE_GITLAB === "true"
-      const message = [
-        "GitLab e2e credential is not present in the Keymaxxer vault.",
-        `Expected secret ${spec.secretName} (provider=gitlab account=${spec.account}).`,
-        "To include a read-only GitLab token, run:",
-        "./scripts/regenerate-e2e-keymaxxer-vault.sh --with-gitlab",
-        "Set E2E_REQUIRE_GITLAB=1 to fail instead of skipping.",
-      ].join(" ")
-      if (requireGitlab) {
+      )
         throw new Error(message)
-      }
       test.skip(true, message)
       return
     }
 
-    const {
-      checkoutPath,
-      cleanup,
-      spec: cloneSpec,
-    } = await cloneFixtureRepository("gitlab")
+    const { checkoutPath, cleanup, displayRepository } =
+      cloneFixtureRepository("gitlab")
     world.fixtureCheckoutPath = checkoutPath
     world.cleanupFixtureCheckout = cleanup
     world.fixtureForge = "gitlab"
-    world.fixtureDisplayRepository = cloneSpec.displayRepository
+    world.fixtureDisplayRepository = displayRepository
   },
 )
 

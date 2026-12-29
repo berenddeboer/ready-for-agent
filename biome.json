@@ -109,11 +109,7 @@
   },
   "overrides": [
     {
-      "includes": [
-        "apps/*/src/**",
-        "packages/*/src/**",
-        "!**/*.test.ts"
-      ],
+      "includes": ["apps/*/src/**", "packages/*/src/**", "!**/*.test.ts"],
       "linter": {
         "rules": {
           "suspicious": {

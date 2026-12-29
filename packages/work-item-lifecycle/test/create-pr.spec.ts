@@ -3,12 +3,10 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { BunServices } from "@effect/platform-bun"
 import { Duration, Effect, Layer, Logger } from "effect"
+import { ChildProcess } from "effect/process"
 import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
-import {
-  type ActiveAgentBackend,
-  AgentBackend,
-} from "@ready-for-agent/agent-backend"
+import { AgentBackend } from "@ready-for-agent/agent-backend"
 import {
   AzureDevOpsRequestError,
   AzureDevOpsService,
@@ -23,24 +21,21 @@ import {
 } from "@ready-for-agent/db-service/test"
 import { formatUserFacingError } from "@ready-for-agent/forge-contract"
 import {
+  GitHubCliToken,
   GitHubRequestError,
   GitHubService,
   type GitHubServiceShape,
+  githubCliLoginError,
+  githubCliLoginRemedy,
 } from "@ready-for-agent/github-service"
 import {
   GitLabService,
   type GitLabServiceShape,
 } from "@ready-for-agent/gitlab-service"
-import {
-  KeymaxxerError,
-  KeymaxxerService,
-  type KeymaxxerServiceShape,
-} from "@ready-for-agent/keymaxxer-service"
 import { forgeIssueSource } from "@ready-for-agent/lifecycle-model"
 import type { LinearService } from "@ready-for-agent/linear-service"
 import type { LifecycleStepContext } from "../src/index.js"
 import {
-  CreatePrCredentialError,
   CreatePrInvalidWorktreeContextError,
   CreatePrOpenCodeError,
   CreatePrPostconditionError,
@@ -51,12 +46,27 @@ import {
   buildHarnessPublicationFallbackCopy,
   createPr,
   makeWorkItemId,
-  stubActiveAgentBackendLayer,
-  stubGrokActiveAgentBackendLayer,
   stubLinearServiceLayer,
   workItemBranchName,
 } from "../src/index.js"
-import { describe, expect, it } from "bun:test"
+import {
+  CheckoutExecution,
+  localCheckoutExecution,
+} from "../src/lib/checkout-execution.js"
+import { afterEach, beforeEach, describe, expect, it } from "bun:test"
+
+const TOKEN_VARIABLES = ["GITLAB_TOKEN", "AZURE_DEVOPS_EXT_PAT"] as const
+const operatorTokens = TOKEN_VARIABLES.map((name) => process.env[name])
+beforeEach(() => {
+  for (const name of TOKEN_VARIABLES) delete process.env[name]
+})
+afterEach(() => {
+  TOKEN_VARIABLES.forEach((name, index) => {
+    const value = operatorTokens[index]
+    if (value === undefined) delete process.env[name]
+    else process.env[name] = value
+  })
+})
 
 const PlatformLayer = BunServices.layer
 
@@ -89,19 +99,42 @@ const stubDb = stubDbServiceLayer({
   ]),
 })
 
-const stubKeymaxxer = (
-  overrides: Partial<KeymaxxerServiceShape> = {},
-): Layer.Layer<KeymaxxerService> =>
-  Layer.succeed(KeymaxxerService, {
-    initialize: Effect.void,
-    hasSecret: () => Effect.succeed(true),
-    findSecret: () => Effect.succeed("GITHUB_TOKEN_ACME_WIDGETS"),
-    findSecrets: () => Effect.succeed([]),
-    addSecret: () => Effect.succeed(true),
-    runWithSecrets: () =>
-      Effect.succeed({ exitCode: 0, stdout: "", stderr: "" }),
-    ...overrides,
+type PushResult = { exitCode: number; stdout?: string; stderr?: string }
+
+const pushSucceeds = () => ({ exitCode: 0 })
+
+/** Runs every Git command for real, except that a push only gets a result. */
+const stubPush = (
+  push: (
+    args: readonly string[],
+    env: Readonly<Record<string, string | undefined>>,
+  ) => PushResult,
+) =>
+  Layer.succeed(CheckoutExecution, {
+    ...localCheckoutExecution,
+    spawn: (spawner, command) => {
+      if (command._tag !== "StandardCommand" || !command.args.includes("push"))
+        return localCheckoutExecution.spawn(spawner, command)
+      const result = push(command.args, command.options.env ?? {})
+      return localCheckoutExecution.spawn(
+        spawner,
+        ChildProcess.make(
+          "sh",
+          [
+            "-c",
+            `printf %s "$1"; printf %s "$2" >&2; exit ${result.exitCode}`,
+            "sh",
+            result.stdout ?? "",
+            result.stderr ?? "",
+          ],
+          command.options,
+        ),
+      )
+    },
   })
+
+const addGitHubOrigin = (root: string) =>
+  Bun.$`git remote add origin git@github.com:acme/widgets.git`.cwd(root).quiet()
 
 const stubGitHub = (
   overrides: Partial<GitHubServiceShape> = {},
@@ -272,19 +305,18 @@ const run = <A, E>(
     | GitHubService
     | GitLabService
     | AzureDevOpsService
-    | KeymaxxerService
     | AgentBackend
-    | ActiveAgentBackend
     | LinearService
   >,
   layers: {
     db?: Layer.Layer<DbService>
-    keymaxxer?: Layer.Layer<KeymaxxerService>
+    /** Result of the push, or "real" to run it. Succeeds by default. */
+    push?: Parameters<typeof stubPush>[0] | "real"
+    githubToken?: typeof GitHubCliToken.Service
     opencode?: Layer.Layer<AgentBackend>
     github?: Layer.Layer<GitHubService>
     gitlab?: Layer.Layer<GitLabService>
     azureDevOps?: Layer.Layer<AzureDevOpsService>
-    activeBackend?: Layer.Layer<ActiveAgentBackend>
     linear?: Layer.Layer<LinearService>
   } = {},
 ): Promise<A> =>
@@ -296,9 +328,14 @@ const run = <A, E>(
           layers.github ?? stubGitHub(),
           layers.gitlab ?? stubGitLab(),
           layers.azureDevOps ?? stubAzureDevOps(),
-          layers.keymaxxer ?? stubKeymaxxer(),
+          layers.push === "real"
+            ? Layer.empty
+            : stubPush(layers.push ?? pushSucceeds),
+          Layer.succeed(
+            GitHubCliToken,
+            layers.githubToken ?? (() => Effect.succeed("ghp_operator")),
+          ),
           layers.opencode ?? stubOpencode(),
-          layers.activeBackend ?? stubActiveAgentBackendLayer(),
           layers.linear ?? stubLinearServiceLayer(),
         ),
       ),
@@ -354,7 +391,11 @@ describe("createPr", () => {
         title: string
         body: string
       } | null = null
-      const pushCommands: string[] = []
+      process.env.GITLAB_TOKEN = "glpat-operator"
+      const pushes: Array<{
+        args: readonly string[]
+        env: Readonly<Record<string, string | undefined>>
+      }> = []
       let agentCalls = 0
       const gitlabDb = stubDbServiceLayer({
         listRepositories: Effect.succeed([
@@ -397,20 +438,10 @@ describe("createPr", () => {
           },
           updateOpenDraftPullRequestCopy: () => Effect.succeed(91),
         }),
-        keymaxxer: stubKeymaxxer({
-          enabled: true,
-          findSecret: (input) => {
-            expect(input).toEqual({
-              provider: "gitlab",
-              account: "git.drupalcode.org/project/widgets",
-            })
-            return Effect.succeed("GITLAB_TOKEN_PROJECT_WIDGETS")
-          },
-          runWithSecrets: (input) => {
-            pushCommands.push(input.command)
-            return Effect.succeed({ exitCode: 0, stdout: "", stderr: "" })
-          },
-        }),
+        push: (args, env) => {
+          pushes.push({ args, env })
+          return { exitCode: 0 }
+        },
         opencode: stubOpencode({
           continueTurn: () => {
             agentCalls += 1
@@ -435,15 +466,18 @@ describe("createPr", () => {
       })
       expect(githubCalls).toBe(0)
       expect(agentCalls).toBe(0)
-      expect(pushCommands).toHaveLength(1)
-      const pushCommand = pushCommands[0]!
-      expect(pushCommand).toContain(
+      expect(pushes).toHaveLength(1)
+      const { args, env } = pushes[0]!
+      expect(args.slice(-3)).toEqual([
+        "push",
         "https://git.drupalcode.org/project/widgets.git",
-      )
-      expect(pushCommand).not.toContain(" origin ")
-      expect(pushCommand).toContain("Authorization: Basic $BASIC")
-      // Real shell assignment before sanitized git — not BASIC=… git … $BASIC.
-      expect(pushCommand).toContain(')" && env -u SQLITE_DATABASE_PATH ')
+        `${expectedBranch}:${expectedBranch}`,
+      ])
+      // Git reads the header from the environment, never from an argument.
+      const basic = Buffer.from("oauth2:glpat-operator").toString("base64")
+      expect(env.RFA_GIT_AUTHORIZATION).toBe(`Authorization: Basic ${basic}`)
+      expect(args.join(" ")).not.toContain(basic)
+      expect(args.join(" ")).not.toContain("glpat-operator")
     }))
   it("reuses an existing exact-branch open GitLab MR without creation", () =>
     withTemp(async (root) => {
@@ -485,10 +519,6 @@ describe("createPr", () => {
             return Effect.succeed(77)
           },
         }),
-        keymaxxer: stubKeymaxxer({
-          enabled: false,
-          findSecret: () => Effect.succeed(null),
-        }),
         opencode: stubOpencode({
           continueTurn: () =>
             Effect.succeed({
@@ -523,7 +553,11 @@ describe("createPr", () => {
         pullRequestNumber: number
         issueNumber: number
       }> = []
-      const pushCommands: string[] = []
+      process.env.AZURE_DEVOPS_EXT_PAT = "ado-operator"
+      const pushes: Array<{
+        args: readonly string[]
+        env: Readonly<Record<string, string | undefined>>
+      }> = []
       let agentCalls = 0
       const azureDevOpsDb = stubDbServiceLayer({
         listRepositories: Effect.succeed([
@@ -574,20 +608,10 @@ describe("createPr", () => {
             }),
           updateOpenDraftPullRequestCopy: () => Effect.succeed(91),
         }),
-        keymaxxer: stubKeymaxxer({
-          enabled: true,
-          findSecret: (input) => {
-            expect(input).toEqual({
-              provider: "azure-devops",
-              account: "acme/widgets",
-            })
-            return Effect.succeed("AZURE_DEVOPS_TOKEN_ACME_WIDGETS")
-          },
-          runWithSecrets: (input) => {
-            pushCommands.push(input.command)
-            return Effect.succeed({ exitCode: 0, stdout: "", stderr: "" })
-          },
-        }),
+        push: (args, env) => {
+          pushes.push({ args, env })
+          return { exitCode: 0 }
+        },
         opencode: stubOpencode({
           continueTurn: () => {
             agentCalls += 1
@@ -613,18 +637,18 @@ describe("createPr", () => {
       expect(linked).toEqual([{ pullRequestNumber: 91, issueNumber: 3601642 }])
       expect(githubCalls).toBe(0)
       expect(agentCalls).toBe(0)
-      expect(pushCommands).toHaveLength(1)
-      const pushCommand = pushCommands[0]!
-      expect(pushCommand).toContain(
+      expect(pushes).toHaveLength(1)
+      const { args, env } = pushes[0]!
+      expect(args.slice(-3)).toEqual([
+        "push",
         "https://dev.azure.com/acme/widgets/_git/widgets",
-      )
-      expect(pushCommand).not.toContain(" origin ")
-      expect(pushCommand).toContain("Authorization: Basic $BASIC")
-      // Real shell assignment before git — not BASIC=… git … $BASIC prefix form.
-      expect(pushCommand).toContain(')" && git ')
-      // Empty-username Basic auth (":<pat>"), not GitLab's "oauth2:<pat>".
-      // The launch gate shell-quotes the repository script as one argument.
-      expect(pushCommand.replaceAll(`'"'"'`, "'")).toContain("printf ':%s'")
+        `${expectedBranch}:${expectedBranch}`,
+      ])
+      // Git reads the header from the environment, never from an argument.
+      const basic = Buffer.from(":ado-operator").toString("base64")
+      expect(env.RFA_GIT_AUTHORIZATION).toBe(`Authorization: Basic ${basic}`)
+      expect(args.join(" ")).not.toContain(basic)
+      expect(args.join(" ")).not.toContain("ado-operator")
     }))
 
   it("reuses an existing exact-branch open Azure DevOps PR without creation", () =>
@@ -679,10 +703,6 @@ describe("createPr", () => {
             return Effect.succeed(77)
           },
         }),
-        keymaxxer: stubKeymaxxer({
-          enabled: false,
-          findSecret: () => Effect.succeed(null),
-        }),
         opencode: stubOpencode({
           continueTurn: () =>
             Effect.succeed({
@@ -706,7 +726,7 @@ describe("createPr", () => {
       })
     }))
 
-  it("falls back to one Agent Turn with Azure DevOps guidance when ambient push has no token", () =>
+  it("falls back to one Agent Turn with Azure DevOps guidance when no token is available", () =>
     withTemp(async (root) => {
       let continueInput: {
         sessionId: string
@@ -738,10 +758,6 @@ describe("createPr", () => {
             Effect.succeed(agentRan ? 654 : null),
           ensurePullRequestLinkedToIssue: () => Effect.void,
         }),
-        keymaxxer: stubKeymaxxer({
-          enabled: false,
-          findSecret: () => Effect.die("must not inspect the vault"),
-        }),
         opencode: stubOpencode({
           continueTurn: (input) => {
             continueInput = input
@@ -757,9 +773,7 @@ describe("createPr", () => {
       expect(result.pullRequestNumber).toBe(654)
       expect(result.completion).toBe("agent_fallback")
       expect(continueInput).not.toBeNull()
-      expect(continueInput!.prompt).toContain(
-        "No ambient Azure DevOps token available",
-      )
+      expect(continueInput!.prompt).toContain("No Azure DevOps token available")
       expect(continueInput!.prompt).toContain("Azure DevOps API or push access")
       expect(continueInput!.prompt).toContain("AZURE_DEVOPS_EXT_PAT")
     }))
@@ -1125,10 +1139,7 @@ describe("createPr", () => {
         let findCalls = 0
         const result = await run(createPr(context), {
           // Ambient push: real git against local bare remote.
-          keymaxxer: stubKeymaxxer({
-            enabled: false,
-            findSecret: () => Effect.die("must not inspect the vault"),
-          }),
+          push: "real",
           github: stubGitHub({
             findOpenPullRequestNumber: () => {
               findCalls += 1
@@ -1172,62 +1183,6 @@ describe("createPr", () => {
       }
     }))
 
-  it("uses Keymaxxer runWithSecrets for native push when a vault secret is configured", () =>
-    withTemp(async (root) => {
-      let pushCommand = ""
-      let secrets: readonly string[] = []
-      let continueCalls = 0
-
-      const context = baseContext(root, { issueNumber: 77 })
-      const result = await run(createPr(context), {
-        db: stubDbServiceLayer({
-          listRepositories: Effect.succeed([
-            makeRepositoryRecord({
-              forgeHost: "github.example.com",
-              localPath: "/repos/acme-widgets",
-            }),
-          ]),
-        }),
-        keymaxxer: stubKeymaxxer({
-          findSecret: () => Effect.succeed("GITHUB_TOKEN_ACME_WIDGETS"),
-          runWithSecrets: (input) => {
-            pushCommand = input.command.replaceAll(`'"'"'`, "'")
-            secrets = input.secrets
-            return Effect.succeed({ exitCode: 0, stdout: "", stderr: "" })
-          },
-        }),
-        github: stubGitHub({
-          findOpenPullRequestNumber: () => Effect.succeed(null),
-          createDraftPullRequest: () => Effect.succeed(901),
-        }),
-        opencode: stubOpencode({
-          continueTurn: () => {
-            continueCalls += 1
-            return Effect.succeed({
-              sessionId: "ses",
-              assistantText: "",
-            })
-          },
-        }),
-      })
-
-      expect(result.pullRequestNumber).toBe(901)
-      expect(result.completion).toBe("native")
-      expect(continueCalls).toBe(0)
-      expect(secrets).toEqual(["GITHUB_TOKEN_ACME_WIDGETS"])
-      expect(pushCommand).toContain('GH_TOKEN="$GITHUB_TOKEN_ACME_WIDGETS"')
-      expect(pushCommand).toContain("env -u SQLITE_DATABASE_PATH")
-      expect(pushCommand).toContain("git")
-      expect(pushCommand).toContain(
-        "push 'https://github.example.com/acme/widgets.git'",
-      )
-      expect(pushCommand).not.toContain("push -u")
-      expect(pushCommand).toContain(
-        "'--config-env=http.https://github.example.com/acme/widgets.git.extraheader=RFA_GIT_AUTHORIZATION'",
-      )
-      expect(pushCommand).not.toMatch(/bearer/i)
-    }))
-
   it.each([
     [
       "[rejected] example (non-fast-forward)",
@@ -1238,14 +1193,12 @@ describe("createPr", () => {
   ])("classifies %s without exposing git output", (stderr, reason) =>
     withTemp(async (root) => {
       let prompt = ""
+      await addGitHubOrigin(root)
       await run(createPr(baseContext(root)), {
-        keymaxxer: stubKeymaxxer({
-          runWithSecrets: () =>
-            Effect.succeed({
-              exitCode: 1,
-              stdout: "private-value",
-              stderr: `${stderr} private-value`,
-            }),
+        push: () => ({
+          exitCode: 1,
+          stdout: "private-value",
+          stderr: `${stderr} private-value`,
         }),
         github: stubGitHub({
           findOpenPullRequestNumber: () => Effect.succeed(prompt ? 654 : null),
@@ -1267,14 +1220,12 @@ describe("createPr", () => {
 
   it("stops on GitHub push rejection without forwarding token-bearing output", () =>
     withTemp(async (root) => {
+      await addGitHubOrigin(root)
       const error = await run(createPr(baseContext(root)).pipe(Effect.flip), {
-        keymaxxer: stubKeymaxxer({
-          runWithSecrets: () =>
-            Effect.succeed({
-              exitCode: 128,
-              stdout: "private",
-              stderr: "fatal: Authentication failed for private",
-            }),
+        push: () => ({
+          exitCode: 128,
+          stdout: "private",
+          stderr: "fatal: Authentication failed for private",
         }),
         github: stubGitHub({
           findOpenPullRequestNumber: () => Effect.succeed(null),
@@ -1285,32 +1236,26 @@ describe("createPr", () => {
       })
       expect(error).toMatchObject({
         _tag: "CreatePrCredentialError",
-        message:
-          "GitHub rejected the push using GITHUB_TOKEN_ACME_WIDGETS for acme/widgets.",
+        message: `GitHub rejected the push to acme/widgets with your GitHub CLI login. The login expired or was revoked. ${githubCliLoginRemedy()}`,
       })
     }))
 
-  it("stops before native push or agent fallback when GitHub lookup fails", () =>
+  it("stops before native push or agent fallback without a GitHub CLI login", () =>
     withTemp(async (root) => {
+      await addGitHubOrigin(root)
       const error = await run(createPr(baseContext(root)).pipe(Effect.flip), {
-        keymaxxer: stubKeymaxxer({
-          findSecret: () =>
-            Effect.fail(
-              new KeymaxxerError({
-                operation: "findSecret",
-                message: "sensitive details",
-              }),
-            ),
-          runWithSecrets: () => Effect.die("must not push"),
-        }),
+        githubToken: () =>
+          Effect.fail(githubCliLoginError("The GitHub CLI has no login.")),
+        push: () => {
+          throw new Error("must not push")
+        },
         github: stubGitHub({
           findOpenPullRequestNumber: () => Effect.succeed(null),
         }),
       })
       expect(error).toMatchObject({
         _tag: "CreatePrCredentialError",
-        message:
-          "Could not look up GitHub credentials in Keymaxxer: GITHUB_TOKEN_ACME_WIDGETS for acme/widgets.",
+        message: "The GitHub CLI has no login.",
       })
     }))
 
@@ -1347,11 +1292,7 @@ describe("createPr", () => {
                 createDraftPullRequest: () => Effect.succeed(444),
               }),
               stubGitLab(),
-              stubKeymaxxer({
-                findSecret: () => Effect.succeed("GITHUB_TOKEN_ACME_WIDGETS"),
-                runWithSecrets: () =>
-                  Effect.succeed({ exitCode: 0, stdout: "", stderr: "" }),
-              }),
+              stubPush(pushSucceeds),
               stubOpencode({
                 continueTurn: () => {
                   continueCalls += 1
@@ -1361,7 +1302,6 @@ describe("createPr", () => {
                   })
                 },
               }),
-              stubActiveAgentBackendLayer(),
               Logger.layer([logger]),
             ),
           ),
@@ -1432,10 +1372,7 @@ describe("createPr", () => {
         let continueCalls = 0
         let findPhase = 0
         const result = await run(createPr(context), {
-          keymaxxer: stubKeymaxxer({
-            enabled: false,
-            findSecret: () => Effect.die("must not inspect the vault"),
-          }),
+          push: "real",
           github: stubGitHub({
             // Existence uses findOpenPullRequestNumber (null until after create).
             updateOpenDraftPullRequestCopy: () => Effect.succeed(888),
@@ -1474,7 +1411,6 @@ describe("createPr", () => {
 
   it("falls back to one Agent Turn when native create fails", () =>
     withTemp(async (root) => {
-      // Push succeeds via vault stub; draft create fails → fallback.
       let continueInput: {
         sessionId: string
         prompt: string
@@ -1526,19 +1462,16 @@ describe("createPr", () => {
       expect(continueInput!.prompt).toContain(context.publicationTitle!)
       expect(continueInput!.prompt).toContain("Closes #2039")
       expect(continueInput!.prompt).toContain(
-        "Use Keymaxxer secret GITHUB_TOKEN_ACME_WIDGETS via keymaxxer_run",
+        "Use the gh CLI with its existing login",
       )
     }))
 
-  it("falls back when ambient push fails with no remote", () =>
+  it("falls back when the push fails with no remote", () =>
     withTemp(async (root) => {
       let agentRan = false
       let prompt = ""
       const result = await run(createPr(baseContext(root)), {
-        keymaxxer: stubKeymaxxer({
-          enabled: false,
-          findSecret: () => Effect.die("must not inspect the vault"),
-        }),
+        push: "real",
         github: stubGitHub({
           findOpenPullRequestNumber: () =>
             Effect.succeed(agentRan ? 111 : null),
@@ -1569,12 +1502,12 @@ describe("createPr", () => {
             Effect.fail(
               new GitHubRequestError({
                 message: "Failed to create draft pull request for acme/widgets",
-                statusCode: 401,
+                statusCode: 422,
                 cause: Object.assign(
                   new Error(
-                    "Failed to create draft pull request for acme/widgets: Unauthorized: Bad credentials",
+                    "Failed to create draft pull request for acme/widgets: Validation Failed",
                   ),
-                  { statusCode: 401 },
+                  { statusCode: 422 },
                 ),
               }),
             ),
@@ -1593,8 +1526,31 @@ describe("createPr", () => {
       })
       expect(error).toBeInstanceOf(CreatePrPostconditionError)
       const flattened = formatUserFacingError(error)
-      expect(flattened).toContain("HTTP 401")
-      expect(error.diagnostics).toContain("HTTP 401")
+      expect(flattened).toContain("HTTP 422")
+      expect(error.diagnostics).toContain("HTTP 422")
+    }))
+
+  it("stops without an agent retry when GitHub no longer accepts the login", () =>
+    withTemp(async (root) => {
+      const error = await run(createPr(baseContext(root)).pipe(Effect.flip), {
+        github: stubGitHub({
+          findOpenPullRequestNumber: () => Effect.succeed(null),
+          createDraftPullRequest: () =>
+            Effect.fail(
+              new GitHubRequestError({
+                message: `Bad credentials. ${githubCliLoginRemedy()}`,
+                statusCode: 401,
+              }),
+            ),
+        }),
+        opencode: stubOpencode({
+          continueTurn: () => Effect.die("no agent retry"),
+        }),
+      })
+      expect(error).toMatchObject({
+        _tag: "CreatePrCredentialError",
+        message: expect.stringContaining("gh auth login"),
+      })
     }))
 
   it("requires Session context only for agent fallback", () =>
@@ -1612,119 +1568,6 @@ describe("createPr", () => {
         },
       )
       expect(error).toBeInstanceOf(CreatePrSessionContextMissingError)
-    }))
-
-  it("rejects a missing repository credential for agent fallback", () =>
-    withTemp(async (root) => {
-      const error = await run(createPr(baseContext(root)).pipe(Effect.flip), {
-        keymaxxer: stubKeymaxxer({
-          findSecret: () => Effect.succeed(null),
-        }),
-        github: stubGitHub({
-          findOpenPullRequestNumber: () => Effect.succeed(null),
-        }),
-      })
-      expect(error).toBeInstanceOf(CreatePrCredentialError)
-      expect((error as CreatePrCredentialError).message).toContain(
-        "Missing Keymaxxer secret GITHUB_TOKEN_ACME_WIDGETS for acme/widgets",
-      )
-    }))
-
-  it("uses ambient gh guidance when Keymaxxer is disabled on a capable backend", () =>
-    withTemp(async (root) => {
-      let prompt = ""
-      let agentRan = false
-      const result = await run(createPr(baseContext(root)), {
-        keymaxxer: stubKeymaxxer({
-          enabled: false,
-          findSecret: () => Effect.die("must not inspect the vault"),
-        }),
-        github: stubGitHub({
-          findOpenPullRequestNumber: () =>
-            Effect.succeed(agentRan ? 321 : null),
-        }),
-        opencode: stubOpencode({
-          continueTurn: (input) => {
-            prompt = input.prompt
-            agentRan = true
-            return Effect.succeed({
-              sessionId: input.sessionId,
-              assistantText: "",
-            })
-          },
-        }),
-      })
-
-      expect(result.pullRequestNumber).toBe(321)
-      expect(result.completion).toBe("agent_fallback")
-      expect(prompt.toLowerCase()).not.toContain("keymaxxer")
-      expect(prompt).toContain(
-        "Use the gh CLI with the existing ambient authentication",
-      )
-    }))
-
-  it("uses ambient gh guidance when the backend lacks KeymaxxerMcp even if the vault is enabled", () =>
-    withTemp(async (root) => {
-      let prompt = ""
-      let findSecretCalled = false
-      let agentRan = false
-      const result = await run(createPr(baseContext(root)), {
-        keymaxxer: stubKeymaxxer({
-          findSecret: () => {
-            findSecretCalled = true
-            return Effect.succeed("GITHUB_TOKEN_ACME_WIDGETS")
-          },
-          // Native push uses vault; agent fallback guidance stays ambient for Grok.
-          runWithSecrets: () =>
-            Effect.succeed({ exitCode: 0, stdout: "", stderr: "" }),
-        }),
-        activeBackend: stubGrokActiveAgentBackendLayer,
-        github: stubGitHub({
-          findOpenPullRequestNumber: () =>
-            Effect.succeed(agentRan ? 321 : null),
-          createDraftPullRequest: () =>
-            Effect.fail(
-              new GitHubRequestError({ message: "native create failed" }),
-            ),
-        }),
-        opencode: stubOpencode({
-          continueTurn: (input) => {
-            prompt = input.prompt
-            agentRan = true
-            return Effect.succeed({
-              sessionId: input.sessionId,
-              assistantText: "",
-            })
-          },
-        }),
-      })
-
-      expect(result.pullRequestNumber).toBe(321)
-      // Harness native push still resolves the vault secret.
-      expect(findSecretCalled).toBe(true)
-      expect(prompt.toLowerCase()).not.toContain("keymaxxer")
-      expect(prompt).toContain(
-        "Use the gh CLI with the existing ambient authentication",
-      )
-    }))
-
-  it("maps Keymaxxer credential lookup failure during fallback", () =>
-    withTemp(async (root) => {
-      const error = await run(createPr(baseContext(root)).pipe(Effect.flip), {
-        keymaxxer: stubKeymaxxer({
-          findSecret: () =>
-            Effect.fail(
-              new KeymaxxerError({
-                operation: "findSecret",
-                message: "vault unavailable",
-              }),
-            ),
-        }),
-        github: stubGitHub({
-          findOpenPullRequestNumber: () => Effect.succeed(null),
-        }),
-      })
-      expect(error).toBeInstanceOf(CreatePrCredentialError)
     }))
 
   it("maps OpenCode failure during fallback", () =>

@@ -82,7 +82,7 @@ export const scrubProviderCredentialSecrets = (text: string): string => {
     /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi,
     "Bearer [redacted]",
   )
-  // Keymaxxer sidecar capability URLs and OpenCode server passwords.
+  // Loopback MCP capability URLs and OpenCode server passwords.
   scrubbed = scrubbed.replace(
     /https?:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_-]+\/mcp\b/g,
     "http://127.0.0.1/[redacted]/mcp",

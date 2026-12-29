@@ -44,8 +44,7 @@ expected arguments in `src/select-platform.test.ts`. Rerun the compile command
 above for each affected platform.
 
 The compiled binary boots the production Harness in-process (no monorepo, Nx,
-Vite, or external Bun). With Keymaxxer unavailable or `KEYMAXXER_ENABLED=false`,
-it uses ambient Forge authentication.
+Vite, or external Bun).
 
 Then the launcher runs that binary without Bun on `PATH`:
 
@@ -69,7 +68,7 @@ bun run ready-for-agent start
 ```
 
 This boots the full Harness (UI + backend) on the existing monorepo dev path
-(`harness:dev`), including the Keymaxxer sidecar when available.
+(`harness:dev`).
 
 Before start, the binary checks that required host tools are on `PATH`: `git`,
 plus `gh` when a GitHub Repository exists and
@@ -81,9 +80,7 @@ Backend executables are inspected after start; a missing or broken CLI marks
 that backend Unavailable and opens Settings, but never blocks the process or UI
 from starting. The AWS CLI is **not** required for Claude Code Bedrock profile
 discovery (bundled AWS SDK). Missing required base or Forge tools fail
-immediately with install hints. Keymaxxer is optional
-(`KEYMAXXER_ENTRYPOINT` or `keymaxxer` on PATH); ambient Forge auth still works
-without it.
+immediately with install hints.
 
 On successful start the default browser opens to the local UI
 (`http://127.0.0.1:6056/` by default). Disable with:
@@ -161,27 +158,21 @@ If the GraphQL endpoint is unreachable, the command fails with a short
 harness-not-running message and a single start hint (no network-connectivity
 wording or stack trace).
 
-### Remove a GitHub token
+### GitHub login
 
-Token deletion is a Keymaxxer CLI operation, not an operator binary command:
+The harness uses the active GitHub CLI account for github.com, for everything it
+does on GitHub. Check it with `gh auth status --hostname github.com`, change
+account with `gh auth switch`, and sign in with `gh auth login`. Changing the
+login needs no restart.
 
-```bash
-keymaxxer rm <SECRET_NAME>
-```
+When the harness is started with `GH_TOKEN` or `GITHUB_TOKEN` set, that token is
+used instead of the login, `GH_TOKEN` first. Remove the variable and restart to
+go back to the login. Local OpenCode agents do not receive it from the harness:
+start the OpenCode service with the same variable, or they use the service's own
+`gh` login.
 
-After deletion, reload the Harness so it detects the missing credential and
-offers the existing Create GitHub token / Store in Keymaxxer flow.
-
-### Upgrade an existing GitHub token
-
-New repository token links preselect the GitHub column of
-[docs/forge-token-scopes.md](../../docs/forge-token-scopes.md)
-(**Actions** and **Workflows** Read and write, plus Issues, Contents,
-Pull requests write, and Commit statuses read). Already-created tokens
-are **not** upgraded automatically when the harness changes its
-requested permissions. Edit the fine-grained token on GitHub (or
-recreate it), then replace the secret in Keymaxxer — or remove the
-secret and use Create GitHub token again.
+The login needs the permissions in the GitHub column of
+[docs/forge-token-scopes.md](../../docs/forge-token-scopes.md).
 
 ### Help
 

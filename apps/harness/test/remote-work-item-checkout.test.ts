@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
@@ -9,7 +9,6 @@ import {
   Exit,
   Fiber,
   Layer,
-  Schema,
   Scope,
 } from "effect"
 import { SqlClient } from "effect/sql"
@@ -18,22 +17,27 @@ import { DatabaseLive, runConfiguredMigrations } from "@ready-for-agent/db"
 import { DatabaseTest } from "@ready-for-agent/db/test"
 import { DbService, DbServiceLive } from "@ready-for-agent/db-service"
 import {
-  KeymaxxerService,
-  SecretName,
-} from "@ready-for-agent/keymaxxer-service"
+  type GitHubRequestError,
+  githubCliLoginError,
+  githubCliLoginRemedy,
+} from "@ready-for-agent/github-service"
 import { RemoteCheckout } from "@ready-for-agent/work-item-lifecycle"
 import { createApplication } from "../src/server/application.server.js"
 import { environmentConfigLayer } from "../src/server/application-config.js"
 import {
   type RemoteAttempt,
+  type connectRecordedCheckout,
   type makeRemoteCheckoutScope,
   reconnectRemoteCheckout,
 } from "../src/server/remote-checkout.js"
 import { remoteWorkItemCheckoutLayer } from "../src/server/remote-work-item-checkout.js"
 import { makeMicrovmAws } from "./microvm-aws.fixture.js"
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 
 type Launch = ReturnType<typeof makeRemoteCheckoutScope>["launch"]
+type ConnectCheckout = (
+  input: Parameters<typeof connectRecordedCheckout>[0],
+) => Promise<void>
 
 const settings = {
   profile: "runtime",
@@ -102,13 +106,15 @@ const scenario = async (
   body: (
     fixture: Fixture,
   ) => Effect.Effect<void, unknown, SqlClient.SqlClient | DbService>,
-  options: { secret?: string | null; launch?: Launch } = {},
+  options: {
+    githubToken?: Effect.Effect<string, GitHubRequestError>
+    launch?: Launch
+    connectCheckout?: ConnectCheckout
+  } = {},
 ) => {
   const root = await mkdtemp(join(tmpdir(), "rfa-remote-layer-"))
   const aws = await makeMicrovmAws(root)
   const connections = makeConnections()
-  const secret =
-    options.secret === undefined ? "GITHUB_TOKEN_ACME_WIDGETS" : options.secret
   const layer = (reconcile = true) =>
     remoteWorkItemCheckoutLayer({
       reconcile,
@@ -125,32 +131,24 @@ const scenario = async (
             }
           }),
       },
-      openCodeServer: {
+      openCodeServer: Effect.succeed({
         baseUrl: "http://127.0.0.1:1",
         headers: {},
         assertAvailable: () => undefined,
-      },
-      keymaxxerEnabled: true,
+        remoteSessionDirectory: root,
+      }),
+      githubToken: options.githubToken ?? Effect.succeed("ghp_operator"),
       attemptsDirectory: join(root, "attempts"),
-      cwd: root,
       awsBinary: aws.binary,
       reconnect: (microvm) =>
         reconnectRemoteCheckout({
           ...microvm,
-          connectCheckout: async () => connections.open(),
+          connectCheckout: async (input) => {
+            await options.connectCheckout?.(input)
+            return connections.open()
+          },
         }),
-    }).pipe(
-      Layer.provide(
-        Layer.mock(KeymaxxerService, {
-          findSecret: () =>
-            Effect.succeed(
-              secret === null
-                ? null
-                : Schema.decodeUnknownSync(SecretName)(secret),
-            ),
-        }),
-      ),
-    )
+    })
   try {
     await Effect.runPromise(
       Effect.gen(function* () {
@@ -572,19 +570,70 @@ test("checks prerequisites without launching", () =>
     }),
   ))
 
-test("requires the Repository's own GitHub token", () =>
+test("requires a GitHub CLI login", () =>
   scenario(
     ({ remote, repository }) =>
       Effect.gen(function* () {
         const { message } = yield* remote
           .requireReady(repository)
           .pipe(Effect.flip)
-        expect(message).toContain(
-          "Missing Keymaxxer secret GITHUB_TOKEN_ACME_WIDGETS for acme/widgets",
-        )
+        expect(message).toContain("gh auth login --hostname github.com")
       }),
-    { secret: null },
+    {
+      githubToken: Effect.fail(
+        githubCliLoginError(`No login. ${githubCliLoginRemedy()}`),
+      ),
+    },
   ))
+
+test("a connected checkout gets the operator's login again only when it changed", async () => {
+  let current = "ghp_first"
+  const received: string[] = []
+  const requests = spyOn(globalThis, "fetch").mockImplementation((async (
+    _url: string,
+    init: RequestInit,
+  ) => {
+    received.push(String(init.body))
+    return new Response(null, { status: 202 })
+  }) as unknown as typeof fetch)
+  try {
+    await scenario(
+      ({ connections, remote, repository }) =>
+        Effect.gen(function* () {
+          yield* remote.launch({ ...input, repository })
+          yield* remote.hold(directory, Effect.void)
+          expect(connections.opened).toHaveLength(1)
+          expect(received).toEqual([])
+
+          current = "ghp_second"
+          yield* remote.hold(directory, Effect.void)
+          yield* remote.hold(directory, Effect.void)
+          expect(connections.opened).toEqual([
+            { alive: false },
+            { alive: true },
+          ])
+          expect(received).toEqual(["ghp_second"])
+
+          // The database and the AWS CLI never see a token.
+          const sql = yield* SqlClient.SqlClient
+          const saved = yield* sql.unsafe(
+            "SELECT * FROM remote_checkout_attempt",
+          )
+          expect(JSON.stringify(saved)).not.toContain("ghp_")
+        }),
+      {
+        githubToken: Effect.sync(() => current),
+        connectCheckout: ({ sendCredential }) =>
+          sendCredential({
+            url: "https://microvm.invalid/checkout",
+            headers: {},
+          }),
+      },
+    )
+  } finally {
+    requests.mockRestore()
+  }
+})
 
 test("the application checks its own prerequisites for implementRemotely", async () => {
   const root = await mkdtemp(join(tmpdir(), "rfa-remote-app-"))
@@ -595,12 +644,18 @@ test("the application checks its own prerequisites for implementRemotely", async
   }
   const environment = {
     HOME: root,
-    KEYMAXXER_ENABLED: "false",
     PATH: process.env.PATH,
     SQLITE_DATABASE_PATH: join(root, "ready-for-agent.db"),
   }
   let application: Awaited<ReturnType<typeof createApplication>> | undefined
+  const originalPath = process.env.PATH
   try {
+    // A GitHub CLI without a login.
+    await mkdir(join(root, "bin"))
+    await writeFile(join(root, "bin", "gh"), "#!/bin/sh\nexit 1\n", {
+      mode: 0o700,
+    })
+    process.env.PATH = `${join(root, "bin")}:${originalPath}`
     git("init", "-b", "main", "source")
     await writeFile(join(root, "source", "mise.toml"), bootstrap)
     git("-C", "source", "add", ".")
@@ -662,12 +717,15 @@ test("the application checks its own prerequisites for implementRemotely", async
     expect(await response.json()).toMatchObject({
       errors: [
         {
-          message: "Enable Keymaxxer and configure a repository GitHub token.",
+          message: expect.stringContaining(
+            "The GitHub CLI has no login for github.com",
+          ),
           extensions: { code: "REMOTE_EXECUTION_UNAVAILABLE" },
         },
       ],
     })
   } finally {
+    process.env.PATH = originalPath
     await application?.dispose()
     await rm(root, { recursive: true, force: true })
   }

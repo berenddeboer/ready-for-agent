@@ -162,8 +162,8 @@ jobs:
       #   if: always()
 
   # Dev smoke + live Gherkin e2e. Independent of quality-gates (parallel job).
-  # Two live suites (issue #958): vault-free @no-backend first (no OpenCode),
-  # then vault-backed OpenCode suite (excludes @no-backend). Vault-backed
+  # Two live suites (issue #958): credential-free @no-backend first (no OpenCode),
+  # then live-Forge OpenCode suite (excludes @no-backend). Live-Forge
   # e2e is fail-closed when the secret is missing (trusted main). Overnight
   # install smoke remains the packaging multi-arch gate.
   harness:
@@ -198,15 +198,11 @@ jobs:
         working-directory: apps/harness
         run: bunx playwright install --with-deps chromium
 
-      # Dev-path smoke (Bun + Vite). Loads the page in Chromium; no vault.
+      # Dev-path smoke (Bun + Vite). Loads the page in Chromium; no credentials.
       - name: Harness dev smoke
         run: bash scripts/ci-owned-execution.sh bunx nx run harness:smoke
 
-      - name: Live Harness e2e (uninitialized Keymaxxer)
-        id: live-e2e-no-vault
-        run: bash scripts/ci-owned-execution.sh bunx nx run harness:e2e-no-vault
-
-      # Product default-backend / first-run without OpenCode (vault-free).
+      # Product default-backend / first-run without OpenCode (credential-free).
       - name: Live Harness e2e (no backend agents)
         id: live-e2e-no-backend
         run: bash scripts/ci-owned-execution.sh bunx nx run harness:e2e-no-backend
@@ -222,17 +218,17 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-      # Vault-backed OpenCode suite (also on PRs via pr.yml when secret available).
-      - name: Require live e2e vault key
+      # Live-Forge OpenCode suite (also on PRs via pr.yml when the secret is available).
+      - name: Require live e2e GitHub token
         env:
-          E2E_KEYMAXXER_MASTER_KEY: ${{ secrets.E2E_KEYMAXXER_MASTER_KEY }}
+          E2E_GITHUB_TOKEN: ${{ secrets.E2E_GITHUB_TOKEN }}
         run: |
-          if [ -z "${E2E_KEYMAXXER_MASTER_KEY}" ]; then
-            echo "error: repository secret E2E_KEYMAXXER_MASTER_KEY is required for the vault-backed live Harness e2e step" >&2
+          if [ -z "${E2E_GITHUB_TOKEN}" ]; then
+            echo "error: repository secret E2E_GITHUB_TOKEN is required for the live-Forge live Harness e2e step" >&2
             exit 1
           fi
 
-      # OpenCode for vault-backed suite only: first-run model catalog via
+      # OpenCode for live-Forge suite only: first-run model catalog via
       # `opencode api --standalone get /api/model` (empty catalog fails that suite).
       - name: Install OpenCode
         run: |
@@ -247,9 +243,8 @@ jobs:
       - name: Live Harness e2e (with OpenCode)
         id: live-e2e
         env:
-          E2E_KEYMAXXER_MASTER_KEY: ${{ secrets.E2E_KEYMAXXER_MASTER_KEY }}
-          KEYMAXXER_MASTER_KEY: ${{ secrets.E2E_KEYMAXXER_MASTER_KEY }}
-          KEYMAXXER_APPROVE: deny
+          E2E_GITHUB_TOKEN: ${{ secrets.E2E_GITHUB_TOKEN }}
+          E2E_GITLAB_TOKEN: ${{ secrets.E2E_GITLAB_TOKEN }}
         run: bash scripts/ci-owned-execution.sh bunx nx run harness:e2e
 
       - name: Upload Playwright diagnostics
