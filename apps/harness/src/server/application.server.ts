@@ -86,6 +86,7 @@ import {
   refreshAfterGitHubCredentialRecovery,
 } from "./job-worker.js"
 import { readPowerSource } from "./power-source.js"
+import { pullRequestEventsLayer } from "./pull-request-events.js"
 import { makeRemoteCheckoutScope } from "./remote-checkout.js"
 import { remoteWorkItemCheckoutLayer } from "./remote-work-item-checkout.js"
 import {
@@ -328,6 +329,7 @@ export const createApplication = async (
   const lifecycleLayer = makeWorkItemLifecycleLive({
     inspectCwd: toolCwd,
   }).pipe(
+    Layer.provide(pullRequestEventsLayer({ workspaceRoot: toolCwd })),
     Layer.provideMerge(
       makeLifecycleStepsLive({
         ...checkout,

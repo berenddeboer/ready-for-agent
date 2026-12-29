@@ -205,6 +205,15 @@ export interface QueueServiceShape {
   ) => Effect.Effect<void, AcknowledgeError | JobNotFoundError>
 
   /**
+   * Make a waiting entry available at most `within` from now. An entry that is
+   * available sooner, already claimed or gone is left unchanged.
+   */
+  readonly expedite: (
+    jobId: string,
+    within: Duration.Duration,
+  ) => Effect.Effect<void, AcknowledgeError>
+
+  /**
    * Remove a keyed entry by queue and key. Idempotent when the key is absent.
    */
   readonly removeKeyed: (

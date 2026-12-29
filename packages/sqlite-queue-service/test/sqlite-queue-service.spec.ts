@@ -727,6 +727,41 @@ describe("SqliteQueueService", () => {
         }),
       ))
 
+    it("brings a waiting entry forward, never back, and leaves a claimed one alone", () =>
+      runTest(
+        Effect.gen(function* () {
+          const queue = yield* QueueService
+          const sql = yield* SqlClient.SqlClient
+          const jobId = yield* queue.enqueueWithDelay(
+            "expedite-queue",
+            { kind: "check" },
+            Duration.minutes(2),
+          )
+          const availableAt = Effect.map(
+            sql<{ available_at: number }>`
+              SELECT available_at FROM job_queue WHERE id = ${jobId}`,
+            (rows) => rows[0]?.available_at,
+          )
+
+          yield* queue.expedite(jobId, Duration.seconds(30))
+          expect(yield* availableAt).toBe(START_TIME + 30_000)
+          yield* queue.expedite(jobId, Duration.minutes(1))
+          expect(yield* availableAt).toBe(START_TIME + 30_000)
+          yield* queue.expedite(jobId, Duration.zero)
+          expect(yield* availableAt).toBe(START_TIME)
+
+          expect(Option.isSome(yield* queue.rawClaim("expedite-queue"))).toBe(
+            true,
+          )
+          yield* queue.expedite(jobId, Duration.zero)
+          expect(Option.isNone(yield* queue.rawClaim("expedite-queue"))).toBe(
+            true,
+          )
+          yield* queue.acknowledge(jobId)
+          yield* queue.expedite(jobId, Duration.zero)
+        }),
+      ))
+
     it("postpones a claimed unkeyed entry in place at its exact deadline", () =>
       runTest(
         Effect.gen(function* () {

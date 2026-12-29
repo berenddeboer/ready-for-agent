@@ -15,6 +15,7 @@ export const stubQueueService = (
   reviveExhaustedKeyed: () => unexpected("reviveExhaustedKeyed"),
   postponeKeyed: () => unexpected("postponeKeyed"),
   postpone: () => unexpected("postpone"),
+  expedite: () => unexpected("expedite"),
   removeKeyed: () => unexpected("removeKeyed"),
   rawClaim: () => unexpected("rawClaim"),
   acknowledge: () => unexpected("acknowledge"),
