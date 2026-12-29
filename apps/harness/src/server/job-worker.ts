@@ -33,6 +33,7 @@ import {
   WorkItemStepJob,
   WorkItemWakeJob,
 } from "@ready-for-agent/work-item-lifecycle"
+import type { IssueDiscoveryCadence } from "./issue-discovery-cadence.js"
 import { refreshRepository } from "./repository-refresh.js"
 
 /** Work Item lifecycle queue (unchanged). */
@@ -169,6 +170,8 @@ export interface JobWorkerOptions {
   readonly samplePollingDelay?: Effect.Effect<Duration.Duration>
   /** Override Auto-heal failure backoff for deterministic tests. */
   readonly sampleAutoHealBackoff?: Effect.Effect<Duration.Duration>
+  /** Battery policy. Omitted means every poll discovers Issues. */
+  readonly cadence?: IssueDiscoveryCadence
 }
 
 const runQueuePollLoop = <E, R>(
@@ -336,6 +339,7 @@ const claimAndRunRefreshJob = (
   visibilityTimeout: Duration.Duration,
   sampleDelay: Effect.Effect<Duration.Duration>,
   sampleAutoHealBackoff: Effect.Effect<Duration.Duration>,
+  cadence: IssueDiscoveryCadence | undefined,
 ) =>
   Effect.gen(function* () {
     const queue = yield* QueueService
@@ -369,6 +373,7 @@ const claimAndRunRefreshJob = (
             refreshRepository({
               repositoryId: decoded.success.repositoryId,
               githubOperationOrigin: "operator",
+              ...(cadence === undefined ? {} : { cadence }),
             }),
           )
           yield* finalizeManualRefresh(
@@ -422,6 +427,7 @@ const claimAndRunRefreshJob = (
       refreshRepository({
         repositoryId: job.payload.repositoryId,
         githubOperationOrigin: "polling",
+        ...(cadence === undefined ? {} : { cadence }),
       }),
     )
     yield* finalizeScheduledRefresh(
@@ -636,6 +642,7 @@ export const runJobWorker = Effect.fn("JobWorker.runJobWorker")(function* (
           visibilityTimeout,
           sampleDelay,
           sampleAutoHealBackoff,
+          options.cadence,
         ),
         "Issue polling job queue",
       ),
@@ -681,4 +688,5 @@ export const startJobWorker = Effect.fn("JobWorker.startJobWorker")(function* (
   )
 })
 
-export const JobWorkerLive = Layer.effectDiscard(startJobWorker())
+export const jobWorkerLayer = (options: JobWorkerOptions = {}) =>
+  Layer.effectDiscard(startJobWorker(options))

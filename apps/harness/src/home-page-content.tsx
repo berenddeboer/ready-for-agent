@@ -986,6 +986,7 @@ function RepositoryCard({
             diagnosticMetadata: true,
           },
           issuesReconciledAt: true,
+          issueDiscoveryDelaySeconds: true,
           savedPullRequestCount: true,
           blockingUnfinishedWorkItemCount: true,
         },
@@ -1793,6 +1794,7 @@ function RepositoryCard({
   const issuesProjectionStale = isIssueProjectionStale(
     repository.issuesReconciledAt,
     nowMs,
+    repository.issueDiscoveryDelaySeconds,
   )
 
   const updateRepositoryPaused = (updated: { id: string; paused: boolean }) => {

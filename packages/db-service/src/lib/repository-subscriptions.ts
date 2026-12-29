@@ -198,15 +198,20 @@ export function repositorySubscriptions(
       WHERE repository_id=${repositoryId}`
     for (const { eventType } of filters) yield* observe(repositoryId, eventType)
   })
+  const notifiesAboutAvailableWork = (repositoryId: string) =>
+    sql`SELECT 1 FROM repository_subscription
+      WHERE repository_id=${repositoryId} AND event_type='work_available' LIMIT 1`.pipe(
+      Effect.map((rows) => rows.length > 0),
+    )
   return {
     subscribe,
     list,
     cancel,
     observeWorkItems,
+    notifiesAboutAvailableWork,
     refreshReconciledIssues: Effect.fn(function* (repositoryId: string) {
-      const filters = yield* sql`SELECT 1 FROM repository_subscription
-        WHERE repository_id=${repositoryId} AND event_type='work_available' LIMIT 1`
-      if (filters.length) yield* refreshIntakeProjection(repositoryId)
+      if (yield* notifiesAboutAvailableWork(repositoryId))
+        yield* refreshIntakeProjection(repositoryId)
     }),
   }
 }

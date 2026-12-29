@@ -80,10 +80,12 @@ import {
   GitHubOperationCoordinator,
   GitHubOperationCoordinatorLive,
 } from "./github-operation-coordinator.js"
+import { makeIssueDiscoveryCadence } from "./issue-discovery-cadence.js"
 import {
-  JobWorkerLive,
+  jobWorkerLayer,
   refreshAfterGitHubCredentialRecovery,
 } from "./job-worker.js"
+import { readPowerSource } from "./power-source.js"
 import { makeRemoteCheckoutScope } from "./remote-checkout.js"
 import { remoteWorkItemCheckoutLayer } from "./remote-work-item-checkout.js"
 import {
@@ -347,7 +349,8 @@ export const createApplication = async (
     Layer.provideMerge(linearLayer),
     Layer.provide(platformLayer),
   )
-  const workerLayer = JobWorkerLive.pipe(
+  const cadence = makeIssueDiscoveryCadence(readPowerSource())
+  const workerLayer = jobWorkerLayer({ cadence }).pipe(
     Layer.provideMerge(queueLayer),
     Layer.provideMerge(reconcilerLayer),
     Layer.provideMerge(lifecycleLayer),
@@ -452,6 +455,7 @@ export const createApplication = async (
         experimental: isExperimentalEnvironment(environment),
         githubThrottleRetryAt: () =>
           githubCoordinator.throttleStatus()?.retryAt ?? null,
+        issueDiscoveryDelaySeconds: cadence.delaySeconds,
         resolveClaudeSessionUrl: (sessionId) =>
           claudeRemote.sessionUrl(sessionId),
         resolveOpenCodeSessionUrl: async ({ sessionId }) => {

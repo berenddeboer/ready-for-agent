@@ -22,7 +22,7 @@ import {
 import { IssueReconciler } from "@ready-for-agent/issue-reconciler"
 import { SqliteQueueServiceLive } from "@ready-for-agent/sqlite-queue-service"
 import { WorkItemLifecycle } from "@ready-for-agent/work-item-lifecycle"
-import { JobWorkerLive } from "../src/server/job-worker.js"
+import { jobWorkerLayer } from "../src/server/job-worker.js"
 
 describe("automatic repair worker context", () => {
   it.live(
@@ -34,7 +34,7 @@ describe("automatic repair worker context", () => {
           "utf8",
         )
         const workerLayer = applicationServer.slice(
-          applicationServer.indexOf("const workerLayer = JobWorkerLive.pipe("),
+          applicationServer.indexOf("const workerLayer = jobWorkerLayer("),
           applicationServer.indexOf("const loggingLayer"),
         )
         expect(workerLayer).not.toContain("repairLayer")
@@ -92,7 +92,7 @@ describe("automatic repair worker context", () => {
             })
           }),
         ).pipe(Layer.provideMerge(database))
-        const worker = JobWorkerLive.pipe(
+        const worker = jobWorkerLayer().pipe(
           Layer.provideMerge(queue),
           Layer.provideMerge(seed),
           Layer.provideMerge(reconciler),

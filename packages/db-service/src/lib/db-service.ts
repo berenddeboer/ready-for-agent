@@ -511,6 +511,10 @@ export interface DbServiceShape {
   readonly notifyIssuesChanged: (repositoryId: string) => Effect.Effect<void>
   readonly notifyWorkItemsChanged: (repositoryId: string) => Effect.Effect<void>
   readonly notifyRepositoriesChanged: Effect.Effect<void>
+  /** Whether a paired destination is notified when Issues become available. */
+  readonly notifiesAboutAvailableWork: (
+    repositoryId: string,
+  ) => Effect.Effect<boolean, DatabaseError>
   readonly beginPullRequestCount: (
     repository: RepositoryRecord,
   ) => Effect.Effect<PullRequestCountAttempt | null, DatabaseError>
@@ -3050,6 +3054,14 @@ export const DbServiceLive = Layer.effect(
       yield* observeWorkItems(repositoryId)
     })
 
+    const notifiesAboutAvailableWork = Effect.fn(
+      "DbService.notifiesAboutAvailableWork",
+    )((repositoryId: string) =>
+      subscriptions
+        .notifiesAboutAvailableWork(repositoryId)
+        .pipe(Effect.mapError(toDatabaseError)),
+    )
+
     // Commit the attempt before contacting the Forge. Even failed attempts
     // respect the interval, and no database transaction spans the lookup.
     const beginPullRequestCount = Effect.fn("DbService.beginPullRequestCount")(
@@ -3163,6 +3175,7 @@ export const DbServiceLive = Layer.effect(
       notifyIssuesChanged,
       notifyWorkItemsChanged,
       notifyRepositoriesChanged: publishRepositoryChanged(),
+      notifiesAboutAvailableWork,
       beginPullRequestCount,
       savePullRequestCount,
       saveRepositoryCredential,

@@ -1158,6 +1158,12 @@ type Repository {
   automaticCiRepair: Boolean!
   issuesReconciledAt: String
   """
+  How long Issue Polling deliberately waits after issuesReconciledAt before it
+  looks for Issues again, to save battery. Zero at the normal cadence. Allow for
+  this delay before treating Issues as stale.
+  """
+  issueDiscoveryDelaySeconds: Int!
+  """
   Unfinished ordinary Work Items on this Repository. Explicit-profile Work
   Items are excluded. Changing selectedAgentBackend is rejected while this
   is greater than zero.
