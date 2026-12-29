@@ -267,6 +267,8 @@ import {
   COMPLETED_WORK_ITEMS_DEFAULT_PAGE_SIZE,
   COMPLETED_WORK_ITEMS_MAX_PAGE_SIZE,
   DEFAULT_LIFECYCLE_MAX_DURATIONS,
+  JOBS_COMPLETED_WINDOW_MS,
+  KANBAN_FAILED_LIMIT,
   LIFECYCLE_JOB_VISIBILITY_GRACE,
   type LifecycleMaxDurations,
   MISSING_SUCCESSFUL_CHECKS_REASON,
@@ -1271,6 +1273,45 @@ const repositoryWorkItemFilter = (
   }
 }
 
+/**
+ * Pipeline membership, decided before loading Step Runs. It mirrors
+ * isJobsWorkingWorkItem, isJobsFailedWorkItem and the Completed window. A
+ * terminal failure of an Issue counts only while that Issue is still stored.
+ * The Repository filter is outside the failure limit, so the limit stays global.
+ */
+const kanbanWorkItemFilter = (
+  nowMs: number,
+  repositoryId: string | undefined,
+) => ({
+  sql: `(
+      ${unfinishedAttempt}
+      OR (state IN ('complete', 'abandoned') AND state_ready_at >= ?)
+      OR work_item.rowid IN (
+        SELECT failed.rowid
+        FROM work_item failed
+        JOIN repository_order ON ordered_repository_id = failed.repository_id
+        WHERE failed.state = 'failed' AND failed.failure_code IS NOT ?
+          AND (failed.origin <> 'issue' OR EXISTS (
+            SELECT 1 FROM issue
+            WHERE issue.repository_id = failed.repository_id
+              AND COALESCE(NULLIF(issue.issue_native_id, ''),
+                           CAST(issue.issue_number AS TEXT))
+                = COALESCE(NULLIF(failed.issue_native_id, ''),
+                           CAST(failed.issue_number AS TEXT))
+          ))
+        ORDER BY failed.created_at DESC, repository_position, failed.rowid
+        LIMIT ?
+      )
+    )${repositoryId === undefined ? "" : " AND repository_id = ?"}`,
+  params: [
+    RETRYABLE_FAILED_WORK_ITEM_CODE,
+    nowMs - JOBS_COMPLETED_WINDOW_MS,
+    RETRYABLE_FAILED_WORK_ITEM_CODE,
+    KANBAN_FAILED_LIMIT,
+    ...(repositoryId === undefined ? [] : [repositoryId]),
+  ],
+})
+
 // MAX(outcome) is 'red' when any result is red, because 'red' > 'green'.
 const WORK_ITEM_SELECT_COLUMNS = `id, repository_id, origin, ci_repair_default_branch,
                    ci_repair_head_sha, ci_repair_failing_runs, ci_repair_retry,
@@ -1829,6 +1870,14 @@ export interface WorkItemLifecycleShape {
   readonly listWorkItemsForRepository: (
     repositoryId: string,
     scope?: RepositoryWorkItemScope,
+  ) => Effect.Effect<readonly WorkItemRecord[], ListWorkItemsError>
+  /**
+   * Work Items on the Pipeline: everything unfinished or retryable, the
+   * globally newest terminal failures, and recent Complete/Abandoned work.
+   * `repositoryId` narrows the result after that global selection.
+   */
+  readonly listKanbanWorkItems: (
+    repositoryId?: string,
   ) => Effect.Effect<readonly WorkItemRecord[], ListWorkItemsError>
   /**
    * Historical Completed Work Items across all repositories (Complete and
@@ -2721,7 +2770,8 @@ export const makeWorkItemLifecycleLive = (
                     ) AS status_check_handoff
              FROM step_run
              WHERE work_item_id IN (${placeholders})
-             ORDER BY queued_at ASC, rowid ASC`,
+             -- Leading with work_item_id follows the index: no temporary sort.
+             ORDER BY work_item_id, queued_at ASC, rowid ASC`,
               [...workItemIds],
             )
             .pipe(Effect.mapError(toDatabaseError))) as readonly StepRunRow[]
@@ -2836,6 +2886,41 @@ export const makeWorkItemLifecycleLive = (
           )
         }
         return records
+      })
+
+      const listKanbanWorkItems = Effect.fn(
+        "WorkItemLifecycle.listKanbanWorkItems",
+      )(function* (repositoryId?: string) {
+        const nowMs = yield* Clock.currentTimeMillis
+        const filter = kanbanWorkItemFilter(nowMs, repositoryId)
+        // Lanes sort stably, so this order decides ties: unfinished work before
+        // failures, then the Repository order of DbService.listRepositories.
+        const rows = yield* sql
+          .unsafe<WorkItemRow>(
+            `WITH repository_order AS (
+               SELECT id AS ordered_repository_id,
+                      ROW_NUMBER() OVER (
+                        ORDER BY forge, forge_host, lower(project_path)
+                      ) AS repository_position
+               FROM repository
+             )
+             SELECT ${WORK_ITEM_SELECT_COLUMNS}
+             FROM work_item
+             JOIN repository_order ON ordered_repository_id = repository_id
+             WHERE ${filter.sql}
+             ORDER BY state = 'failed' AND failure_code IS NOT ?,
+                      repository_position, created_at, work_item.rowid`,
+            [...filter.params, RETRYABLE_FAILED_WORK_ITEM_CODE],
+          )
+          .pipe(Effect.mapError(toDatabaseError))
+
+        const stepRunsByWorkItem = yield* loadStepRuns(
+          rows.map((row) => row.id),
+          nowMs,
+        )
+        return yield* Effect.forEach(rows, (row) =>
+          toWorkItemRecord(row, stepRunsByWorkItem.get(row.id) ?? [], nowMs),
+        )
       })
 
       /**
@@ -12793,6 +12878,7 @@ export const makeWorkItemLifecycleLive = (
         getWorkItem,
         listWorkItemsForIssue,
         listWorkItemsForRepository,
+        listKanbanWorkItems,
         listCompletedWorkItems,
         timingHistory: (filter) => loadTimingHistory(sql, filter),
         ownsSessionId,

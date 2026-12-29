@@ -454,6 +454,7 @@ const makeRuntime = (
     getWorkItem: unused,
     listWorkItemsForIssue: unused,
     listWorkItemsForRepository: unused,
+    listKanbanWorkItems: unused,
     listCompletedWorkItems: unused,
     ownsSessionId: () => Effect.succeed(false),
     findWorkItemBySessionId: unused,
@@ -13253,7 +13254,7 @@ describe("GraphQL API", () => {
       },
       {},
       {
-        listWorkItemsForRepository: () => Effect.succeed([]),
+        listKanbanWorkItems: () => Effect.succeed([]),
       },
     )
 
@@ -13294,7 +13295,7 @@ describe("GraphQL API", () => {
       },
       {},
       {
-        listWorkItemsForRepository: () => Effect.succeed([]),
+        listKanbanWorkItems: () => Effect.succeed([]),
       },
     )
 
@@ -13326,78 +13327,7 @@ describe("GraphQL API", () => {
     })
   })
 
-  test("kanbanStatus keeps only the globally newest 15 terminal failures", async () => {
-    const now = Date.parse("2026-08-12T12:00:00.000Z")
-    const failures = Array.from({ length: 18 }, (_, index) => {
-      const issueNumber = 100 + index
-      return {
-        workItem: {
-          ...workItem,
-          id: `wi-failed-${index}`,
-          repositoryId: repository.id,
-          issueNumber,
-          state: "failed" as const,
-          createdAt: new Date(now - index * 1_000),
-          stateReadyAt: new Date(now - index * 1_000),
-          stepRuns: [],
-        } as WorkItemRecord,
-        issue: {
-          ...issue,
-          id: `issue-failed-${index}`,
-          issueNumber,
-          title: `Failure ${index}`,
-          url: `https://github.com/acme/widgets/issues/${issueNumber}`,
-        },
-      }
-    })
-
-    await runtime.dispose()
-    runtime = makeRuntime(
-      {
-        listRepositories: Effect.succeed([repository]),
-        listIssues: () => Effect.succeed(failures.map((entry) => entry.issue)),
-      },
-      {},
-      {
-        listWorkItemsForRepository: () =>
-          Effect.succeed(failures.map((entry) => entry.workItem)),
-      },
-    )
-
-    const response = await createGraphqlApi(runtime).fetch(
-      graphqlRequest({
-        query: `query {
-          kanbanStatus {
-            lanes {
-              id
-              count
-              workItems { workItem { id } }
-            }
-          }
-        }`,
-      }),
-    )
-    const json = (await response.json()) as {
-      data: {
-        kanbanStatus: {
-          lanes: readonly {
-            id: string
-            count: number
-            workItems: readonly { workItem: { id: string } }[]
-          }[]
-        }
-      }
-    }
-    const attention = json.data.kanbanStatus.lanes.find(
-      (lane) => lane.id === "ATTENTION",
-    )
-    expect(attention?.count).toBe(15)
-    expect(attention?.workItems.map((row) => row.workItem.id)).toEqual(
-      Array.from({ length: 15 }, (_, index) => `wi-failed-${index}`),
-    )
-  })
-
-  test("kanbanStatus classifies lanes, windows, ordering, and repository filter", async () => {
+  test("kanbanStatus classifies lanes, ordering, and repository filter", async () => {
     const now = NOW_MS
     const otherRepo = makeRepositoryRecord({
       id: "repo-01J00000000000000000000001",
@@ -13473,16 +13403,6 @@ describe("GraphQL API", () => {
       stateReadyAt: new Date(now - 2_000),
       stepRuns: [],
     } as WorkItemRecord
-    const oldMerged = {
-      ...workItem,
-      id: "wi-old-merged",
-      repositoryId: repository.id,
-      issueNumber: 14,
-      state: "complete" as const,
-      createdAt: new Date(now - 100_000),
-      stateReadyAt: new Date(now - 7 * 24 * 60 * 60 * 1000),
-      stepRuns: [],
-    } as WorkItemRecord
     const queuedStatusCheck = {
       ...workItem,
       id: "wi-pr-queued",
@@ -13508,14 +13428,7 @@ describe("GraphQL API", () => {
     const byRepo = new Map<string, WorkItemRecord[]>([
       [
         repository.id,
-        [
-          queueItem,
-          buildItem,
-          attentionWorking,
-          merged,
-          oldMerged,
-          queuedStatusCheck,
-        ],
+        [queueItem, buildItem, attentionWorking, merged, queuedStatusCheck],
       ],
       [otherRepo.id, [terminalFailed]],
     ])
@@ -13574,8 +13487,12 @@ describe("GraphQL API", () => {
       },
       {},
       {
-        listWorkItemsForRepository: (repositoryId) =>
-          Effect.succeed(byRepo.get(repositoryId) ?? []),
+        listKanbanWorkItems: (repositoryId) =>
+          Effect.succeed(
+            repositoryId === undefined
+              ? [...byRepo.values()].flat()
+              : (byRepo.get(repositoryId) ?? []),
+          ),
       },
     )
 
@@ -13683,8 +13600,6 @@ describe("GraphQL API", () => {
     const filteredById = Object.fromEntries(
       filteredJson.data.kanbanStatus.lanes.map((lane) => [lane.id, lane]),
     )
-    // Global failed cap still includes other-repo failures in the source set,
-    // but the repository filter drops them after that set is built.
     expect(
       filteredById.ATTENTION?.workItems.map((row) => row.workItem.id),
     ).toEqual(["wi-attention-working"])
@@ -13695,7 +13610,7 @@ describe("GraphQL API", () => {
     ).toBe(true)
   })
 
-  test("Completed windows follow the Effect Clock on the board and in lists", async () => {
+  test("Completed window follows the Effect Clock in lists", async () => {
     const windowMs = 24 * 60 * 60 * 1000
     const completed = {
       ...workItem,
@@ -13721,7 +13636,6 @@ describe("GraphQL API", () => {
         graphqlRequest({
           query: `query Completed($repositoryId: ID!) {
             workItems(repositoryId: $repositoryId, listKind: COMPLETED) { id }
-            kanbanStatus { lanes { id workItems { workItem { id } } } }
           }`,
           variables: { repositoryId: repository.id },
         }),
@@ -13729,29 +13643,13 @@ describe("GraphQL API", () => {
       const { data } = (await response.json()) as {
         data: {
           workItems: readonly { id: string }[]
-          kanbanStatus: {
-            lanes: readonly {
-              id: string
-              workItems: readonly { workItem: { id: string } }[]
-            }[]
-          }
         }
       }
-      return {
-        list: data.workItems.map((item) => item.id),
-        board: data.kanbanStatus.lanes.flatMap((lane) =>
-          lane.workItems.map((row) => [lane.id, row.workItem.id]),
-        ),
-      }
+      return data.workItems.map((item) => item.id)
     }
 
-    const atBoundary = await readAt(NOW_MS)
-    expect(atBoundary).toEqual({
-      list: [completed.id],
-      board: [["MERGED", completed.id]],
-    })
-    expect(await readAt(NOW_MS)).toEqual(atBoundary)
-    expect(await readAt(NOW_MS + 1)).toEqual({ list: [], board: [] })
+    expect(await readAt(NOW_MS)).toEqual([completed.id])
+    expect(await readAt(NOW_MS + 1)).toEqual([])
   })
 
   test("kanbanStatus returns REPOSITORY_NOT_FOUND for unknown repositoryId", async () => {

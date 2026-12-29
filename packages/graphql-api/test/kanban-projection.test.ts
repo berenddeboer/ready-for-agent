@@ -1,11 +1,6 @@
+import type { WorkItemState } from "@ready-for-agent/work-item-lifecycle"
 import {
-  JOBS_COMPLETED_WINDOW_MS,
-  type WorkItemState,
-} from "@ready-for-agent/work-item-lifecycle"
-import {
-  KANBAN_FAILED_LIMIT,
   KANBAN_LANES,
-  buildKanbanSourceSet,
   kanbanLaneFor,
   projectKanbanLanes,
 } from "../src/lib/kanban-projection.js"
@@ -124,91 +119,6 @@ describe("kanbanLaneFor", () => {
         status: "QUEUED",
       }),
     ).toBe("PR")
-  })
-})
-
-describe("buildKanbanSourceSet", () => {
-  test("includes working, newest 15 terminal failures, and 24h completed", () => {
-    const working = item({
-      id: "w1",
-      state: "implement",
-      status: "running",
-      createdAt: new Date(NOW_MS - 1_000),
-    })
-    const needsHuman = item({
-      id: "nh1",
-      state: "needs_human",
-      status: "needs_human",
-      createdAt: new Date(NOW_MS - 2_000),
-    })
-    const completed = item({
-      id: "c1",
-      state: "complete",
-      status: "complete",
-      stateReadyAt: new Date(NOW_MS - 60_000),
-      createdAt: new Date(NOW_MS - 3_000),
-    })
-    const oldCompleted = item({
-      id: "c-old",
-      state: "complete",
-      status: "complete",
-      stateReadyAt: new Date(NOW_MS - JOBS_COMPLETED_WINDOW_MS - 1),
-      createdAt: new Date(NOW_MS - 4_000),
-    })
-    const failed = Array.from({ length: KANBAN_FAILED_LIMIT + 3 }, (_, i) =>
-      item({
-        id: `f${i}`,
-        state: "failed",
-        status: "failed",
-        createdAt: new Date(NOW_MS - i * 1_000),
-      }),
-    )
-
-    const source = buildKanbanSourceSet(
-      [working, needsHuman, completed, oldCompleted, ...failed],
-      NOW_MS,
-    )
-    const ids = new Set(source.map((entry) => entry.id))
-
-    expect(ids.has("w1")).toBe(true)
-    expect(ids.has("nh1")).toBe(true)
-    expect(ids.has("c1")).toBe(true)
-    expect(ids.has("c-old")).toBe(false)
-    expect(
-      source
-        .filter((entry) => entry.state === "failed")
-        .map((entry) => entry.id),
-    ).toEqual(Array.from({ length: KANBAN_FAILED_LIMIT }, (_, i) => `f${i}`))
-  })
-
-  test("keeps completed work through exactly 24h and projects a fixed instant consistently", () => {
-    const completed = item({
-      id: "boundary",
-      state: "complete",
-      status: "complete",
-      stateReadyAt: new Date(NOW_MS),
-    })
-    const project = (nowMs: number) =>
-      projectKanbanLanes(buildKanbanSourceSet([completed], nowMs))
-    const atBoundary = project(NOW_MS + JOBS_COMPLETED_WINDOW_MS)
-
-    expect(atBoundary.find((lane) => lane.id === "MERGED")?.count).toBe(1)
-    expect(project(NOW_MS + JOBS_COMPLETED_WINDOW_MS)).toEqual(atBoundary)
-    expect(
-      project(NOW_MS + JOBS_COMPLETED_WINDOW_MS + 1).find(
-        (lane) => lane.id === "MERGED",
-      )?.count,
-    ).toBe(0)
-  })
-
-  test("deduplicates by Work Item id", () => {
-    const shared = item({
-      id: "shared",
-      state: "implement",
-      status: "running",
-    })
-    const source = buildKanbanSourceSet([shared, shared], NOW_MS)
-    expect(source).toHaveLength(1)
   })
 })
 

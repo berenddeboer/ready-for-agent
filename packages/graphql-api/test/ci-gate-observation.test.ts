@@ -357,6 +357,7 @@ describe("Repository CI Gate observation", () => {
       getWorkItem: unused,
       listWorkItemsForIssue: unused,
       listWorkItemsForRepository: () => Effect.succeed([]),
+      listKanbanWorkItems: () => Effect.succeed([]),
       listCompletedWorkItems: unused,
       ownsSessionId: () => Effect.succeed(false),
       findWorkItemBySessionId: unused,

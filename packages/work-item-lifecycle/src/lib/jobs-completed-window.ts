@@ -10,6 +10,9 @@ export const JOBS_COMPLETED_WINDOW_MS = 24 * 60 * 60 * 1000
 export const JOBS_COMPLETED_WINDOW_HOURS =
   JOBS_COMPLETED_WINDOW_MS / (60 * 60 * 1000)
 
+/** Globally newest terminal failures shown on the Pipeline. */
+export const KANBAN_FAILED_LIMIT = 15
+
 /**
  * Default page size for the historical Completed Work Items page (no 24 h window).
  * Distinct from Jobs Completed, which uses JOBS_COMPLETED_WINDOW_MS with no page cap.
