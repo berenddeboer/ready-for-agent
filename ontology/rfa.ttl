@@ -561,7 +561,7 @@ rfa:ValidateSpec
   rfa:retryable true ;
   skos:prefLabel "Validate Spec"@en ;
   skos:definition
-    "The independent Agent Turn that tests integrated delivery against the open Spec as written and records requirement-level evidence without changing the original Issue Tracker or shipping changes."@en .
+    "The independent Agent Turn that tests integrated delivery against the open Spec as written and records requirement-level evidence without changing the original Issue Tracker or shipping changes. An unreadable report gets one no-tools correction turn in the same session; if that also fails, nothing is published and the step fails for Retry."@en .
 
 rfa:AssessChanges
   a owl:Class, owl:NamedIndividual, skos:Concept,
