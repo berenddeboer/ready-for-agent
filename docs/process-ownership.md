@@ -109,11 +109,24 @@ single processes.
 
 A service name contains the Harness PID, its Linux process start time and a
 random ID. A command's cgroup name contains a hash of the canonical worktree path
-and a random ID. The watchdog checks the exact owner identity every second. If
-the Harness dies, including by SIGKILL, the watchdog exits and systemd ends every
-command in the service: SIGTERM, then SIGKILL after two seconds. Graceful
-shutdown uses the same awaited scope finalizers as Interrupt. The empty service
-ends within about a second after the Harness exits.
+and a random ID. If the Harness dies, including by SIGKILL, the watchdog exits and
+systemd ends every command in the service: SIGTERM, then SIGKILL after two
+seconds. Graceful shutdown uses the same awaited scope finalizers as Interrupt,
+and the empty service ends when the Harness exits.
+
+The watchdog is a shell that waits for a small Perl process. Perl opens a pidfd,
+a kernel handle for one exact process, then checks that the owner's start time
+matches. It sleeps until the kernel reports that the owner exited, so an idle
+Harness causes no watchdog wakeups.
+
+If the watchdog cannot wait this way, the shell checks the owner's identity every
+second instead and starts a `sleep` process each time. Cleanup is the same but
+starts up to a second later. This fallback applies when the user manager's `PATH`
+has no `perl`, when the kernel or a security policy refuses `pidfd_open`, or when
+the Perl process fails. The harness does not report it. To see which one is
+active, look at the processes in `systemctl --user status rfa-owner-<owner>.service`:
+`perl` means that it waits for the kernel. After you install Perl, restart the
+Harness.
 
 Before launching in a worktree, the Harness looks in the cgroup filesystem for
 commands in that worktree whose owner has died, and reaps them. Live owners and
@@ -155,7 +168,9 @@ live process that runs owned commands, however many commands it runs.
 The integration tests run real processes without model/API calls. They exercise
 reparenting before timeout/Interrupt, TERM resistance, inherited pipes, normal
 exit/final output, concurrent invocation isolation, revoked admission, abrupt
-Harness death and restart recovery, services of earlier versions, real
+Harness death and restart recovery, an idle watchdog without wakeups, its
+fallback, an owner that dies during setup or whose PID was reused, services of
+earlier versions, real
 cleanup-observation failures, one service for 120 commands, and a
 Commit hook whose detached server retains a file lock. The hook tests verify
 staged contents survive and an immediate retry acquires the lock and commits.

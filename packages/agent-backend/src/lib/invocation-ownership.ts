@@ -303,16 +303,32 @@ export const stopRecordedInvocation = (receipt: InvocationReceipt) =>
 export const verifyRecordedInvocationStopped = (receipt: InvocationReceipt) =>
   checkRecordedInvocation(receipt, false)
 
+// Sleeps in the kernel until the owner exits. The pidfd is opened before the
+// identity check, so a match proves that it refers to the owner and not to a later
+// process with the same pid. Exits 0 only when it saw the owner exit. 434 is
+// pidfd_open; an architecture that numbers it differently uses the fallback.
+const awaitOwnerExit = String.raw`my ($pid, $expected) = @ARGV;
+my $fd = syscall(434, $pid + 0, 0);
+exit 1 if $fd < 0;
+open(my $file, "<", "/proc/$pid/stat") or exit 1;
+my $stat = <$file>;
+$stat =~ s/.*\) //s;
+exit 1 if (split " ", $stat)[19] ne $expected;
+my $ready = "";
+vec($ready, $fd, 1) = 1;
+exit(select($ready, undef, undef, undef) > 0 ? 0 : 1);`
+
 // The anchor is independent of the Harness. Even SIGKILL of the Harness causes
 // systemd to stop its invocations after the identity-checked owner disappears.
-const anchorScript = `while IFS= read -r stat < "/proc/$1/stat"; do
+// Without Perl or pidfds, it checks the owner every second instead.
+const anchorScript = `owner=$1; expected=$2
+perl -e "$3" "$owner" "$expected" 2>/dev/null && exit 0
+while IFS= read -r stat < "/proc/$owner/stat"; do
   fields=\${stat##*) }
-  set -- "$1" "$2" $fields
-  [ "$3" != Z ] || exit 0
-  shift 2
+  set -- $fields
+  [ "$1" != Z ] || exit 0
   shift 19
   [ "$1" = "$expected" ] || exit 0
-  set -- "$owner" "$expected"
   /bin/sleep 1
 done`
 
@@ -459,10 +475,11 @@ const startOwnerService = async (): Promise<string> => {
       "--property=OOMPolicy=continue",
       "/bin/sh",
       "-c",
-      `owner=$1; expected=$2; ${anchorScript}`,
+      anchorScript,
       "rfa-owner",
       String(process.pid),
       identity,
+      awaitOwnerExit,
     ])
     const path = await groupPath(unit)
     if (!path) throw new Error(`No cgroup was created for ${unit}`)

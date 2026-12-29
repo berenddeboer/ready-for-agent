@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto"
 import {
   chmod,
   exists,
+  mkdir,
   mkdtemp,
   readFile,
   readdir,
@@ -283,40 +284,176 @@ it.each(["next launch", "recorded recovery"] as const)(
   15_000,
 )
 
-it("automatically reaps an invocation after abrupt Harness death", async () => {
-  const cwd = await mkdtemp(join(tmpdir(), "rfa-owner-death-"))
-  let pid = 0
-  let host: ReturnType<typeof Bun.spawn> | undefined
-  try {
-    await writeFile(join(cwd, "worker.py"), worker)
-    host = Bun.spawn(
-      [
-        process.execPath,
-        join(import.meta.dir, "fixtures/ownership-host.ts"),
-        cwd,
-      ],
-      { stdout: "ignore", stderr: "inherit" },
-    )
-    const readyDeadline = Date.now() + 5_000
-    while (
-      !(await Bun.file(join(cwd, "worker.pid")).exists()) &&
-      Date.now() < readyDeadline
-    )
-      await Bun.sleep(20)
-    pid = Number(await readFile(join(cwd, "worker.pid"), "utf8"))
-    host.kill("SIGKILL")
-    await host.exited
-    // The watchdog checks every second, then allows two seconds to stop.
-    const stopDeadline = Date.now() + 5_000
-    while ((await alive(pid)) && Date.now() < stopDeadline) await Bun.sleep(20)
-    expect(await alive(pid)).toBe(false)
-  } finally {
-    host?.kill("SIGKILL")
-    await host?.exited
-    if (pid > 1 && (await alive(pid))) process.kill(pid, "SIGKILL")
-    await rm(cwd, { recursive: true, force: true })
-  }
-}, 10_000)
+const waitUntil = async (
+  condition: () => Promise<boolean>,
+  timeoutMs: number,
+) => {
+  const deadline = Date.now() + timeoutMs
+  while (!(await condition()) && Date.now() < deadline) await Bun.sleep(20)
+  return condition()
+}
+
+/** An environment that runs this script instead of `systemd-run`. */
+const replaceSystemdRun = async (bin: string, script: string) => {
+  await writeFile(
+    join(bin, "systemd-run"),
+    `#!/usr/bin/env bash\nPATH=\${PATH#*:}\n${script}\n`,
+    { mode: 0o755 },
+  )
+  return { ...process.env, PATH: `${bin}:${process.env.PATH}` }
+}
+
+// The fallback applies because the service cannot find Perl.
+const watchdogs = [
+  { watchdog: "pidfd", options: "" },
+  { watchdog: "fallback", options: "--setenv=PATH=/nonexistent" },
+] as const
+
+/** Each watchdog process, with how often the kernel has scheduled it. */
+const watchdogActivity = async (service: string) => {
+  const pids = await readFile(join(service, "cgroup.procs"), "utf8")
+  return Promise.all(
+    pids
+      .trim()
+      .split("\n")
+      .map(async (pid) => {
+        const status = await readFile(`/proc/${pid}/status`, "utf8")
+        const name = /^Name:\s+(.+)$/m.exec(status)?.[1]
+        const wakeups = /^voluntary_ctxt_switches:\s+(\d+)$/m.exec(status)?.[1]
+        return { pid, name, wakeups }
+      }),
+  )
+}
+
+it.each(watchdogs)(
+  "reaps every invocation of a killed Harness and spares a live peer ($watchdog)",
+  async ({ watchdog, options }) => {
+    const root = await mkdtemp(join(tmpdir(), "rfa-owner-death-"))
+    const hosts: ReturnType<typeof Bun.spawn>[] = []
+    const workers: number[] = []
+    try {
+      const env = await replaceSystemdRun(
+        root,
+        `exec systemd-run ${options} "$@"`,
+      )
+      for (const names of [["first", "second"], ["peer"]]) {
+        const worktrees = names.map((name) => join(root, name))
+        for (const worktree of worktrees) {
+          await mkdir(worktree)
+          await writeFile(join(worktree, "worker.py"), worker)
+        }
+        hosts.push(
+          Bun.spawn(
+            [
+              process.execPath,
+              join(import.meta.dir, "fixtures/ownership-host.ts"),
+              ...worktrees,
+            ],
+            { env, stdout: "ignore", stderr: "inherit" },
+          ),
+        )
+        for (const worktree of worktrees) {
+          const file = join(worktree, "worker.pid")
+          const started = async () =>
+            Number(await readFile(file, "utf8").catch(() => "0")) > 1
+          expect(await waitUntil(started, 5_000)).toBe(true)
+          workers.push(Number(await readFile(file, "utf8")))
+        }
+      }
+      const [first = 0, second = 0, peer = 0] = workers
+      const membership = await readFile(`/proc/${first}/cgroup`, "utf8")
+      const service = `/sys/fs/cgroup${dirname(membership.trim().slice(3))}`
+      if (watchdog === "pidfd") {
+        const before = await watchdogActivity(service)
+        expect(before.map(({ name }) => name)).toContain("perl")
+        // An idle watchdog starts nothing and does not wake up at all.
+        await Bun.sleep(3_000)
+        expect(await watchdogActivity(service)).toEqual(before)
+      }
+
+      hosts[0]?.kill("SIGKILL")
+      await hosts[0]?.exited
+      // The fallback takes up to a second to notice. Both then allow the workers,
+      // which ignore TERM, two seconds to stop.
+      const gone = async () =>
+        !(await alive(first)) &&
+        !(await alive(second)) &&
+        !(await exists(service))
+      expect(await waitUntil(gone, watchdog === "pidfd" ? 4_000 : 5_000)).toBe(
+        true,
+      )
+      expect(await alive(peer)).toBe(true)
+    } finally {
+      for (const host of hosts) {
+        host.kill("SIGKILL")
+        await host.exited
+      }
+      for (const pid of workers)
+        if (await alive(pid)) process.kill(pid, "SIGKILL")
+      await rm(root, { recursive: true, force: true })
+    }
+  },
+  20_000,
+)
+
+const ownerEndings = [
+  { ending: "exits normally", script: 'systemd-run $options "$@"' },
+  {
+    ending: "dies while its service starts",
+    script: `kill -KILL $PPID
+while [ -e /proc/$PPID ]; do sleep 0.01; done
+systemd-run $options "$@"`,
+  },
+  {
+    // The pid is alive, but it belongs to a process with another start time.
+    ending: "has a pid that was reused",
+    script: 'systemd-run $options "${@:1:$#-2}" 1 "${@:$#}"',
+  },
+]
+
+it.each(
+  ownerEndings.flatMap((ending) =>
+    watchdogs.map((watchdog) => ({ ...ending, ...watchdog })),
+  ),
+)(
+  "ends the service of an owner that $ending ($watchdog)",
+  async ({ ending, script, options }) => {
+    const bin = await mkdtemp(join(tmpdir(), "rfa-owner-ending-"))
+    try {
+      const env = await replaceSystemdRun(
+        bin,
+        `options=${options}\n${script}\necho $? >> ${bin}/started`,
+      )
+      const host = Bun.spawn(
+        [process.execPath, join(import.meta.dir, "fixtures/probe-host.ts")],
+        { env, stdout: "pipe", stderr: "inherit" },
+      )
+      const output = await new Response(host.stdout).text()
+      await host.exited
+      const started = () => exists(join(bin, "started"))
+      expect(await waitUntil(started, 5_000)).toBe(true)
+      expect(await readFile(join(bin, "started"), "utf8")).toMatch(/^(0\n)+$/)
+      if (ending === "exits normally")
+        expect(JSON.parse(output).units).toContain("rfa-owner-")
+      if (ending === "has a pid that was reused")
+        expect(JSON.parse(output)).toEqual({
+          reason: expect.any(String),
+          units: "",
+        })
+      const ended = async () =>
+        (await systemctl(
+          "list-units",
+          "--plain",
+          "--no-legend",
+          `rfa-owner-${host.pid}-*`,
+        )) === ""
+      expect(await waitUntil(ended, 3_000)).toBe(true)
+    } finally {
+      await rm(bin, { recursive: true, force: true })
+    }
+  },
+  15_000,
+)
 
 for (const ending of ["timeout", "interrupt", "success"] as const) {
   it(`reports cleanup failure separately from ${ending} and blocks reuse until verified`, async () => {
@@ -580,20 +717,16 @@ it("leaves no service running when the startup check chooses direct launch", asy
   const bin = await mkdtemp(join(tmpdir(), "rfa-probe-"))
   try {
     // Real OS failure: the service starts, but its cgroup refuses new groups.
-    await writeFile(
-      join(bin, "systemd-run"),
-      `#!/bin/sh
-PATH=\${PATH#*:}
-systemd-run "$@" || exit
+    const env = await replaceSystemdRun(
+      bin,
+      `systemd-run "$@" || exit
 for arg; do case $arg in --unit=*) unit=\${arg#--unit=};; esac; done
-chmod 555 "/sys/fs/cgroup$(systemctl --user show "$unit" -p ControlGroup --value)"
-`,
-      { mode: 0o755 },
+chmod 555 "/sys/fs/cgroup$(systemctl --user show "$unit" -p ControlGroup --value)"`,
     )
     const host = Bun.spawn(
       [process.execPath, join(import.meta.dir, "fixtures/probe-host.ts")],
       {
-        env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+        env,
         stdout: "pipe",
         stderr: "inherit",
       },
