@@ -510,7 +510,7 @@ rfa:RemoteCheckoutLostReason
   a rfa:StepRunReason ;
   skos:notation "remote_checkout_lost" ;
   skos:definition
-    "The Step Run needed the remote checkout of an Implement Remotely Work Item, but its machine has ended, so unpushed work is lost. Session history and pushed commits remain. Only an explicit Retry may replace the checkout; Autonomous Retry does not."@en .
+    "The Step Run needed the remote checkout of an Implement Remotely Work Item, but its machine has ended, so unpushed work is lost, or its machine or the deployed worker image is too old to receive the current GitHub login, so unpushed work is lost once the checkout is replaced. Session history and pushed commits remain. Only an explicit Retry may replace the checkout; Autonomous Retry does not."@en .
 
 rfa:WorkerRestartedReason
   a rfa:StepRunReason ;
@@ -853,6 +853,8 @@ rfa:InvestigatePrStatusChecksRetryLostCheckoutTransition a rfa:Transition ; rfa:
 rfa:InvestigatePrStatusChecksReplaceCheckoutTransition a rfa:Transition ; rfa:fromStep rfa:InvestigatePrStatusChecks ; rfa:toStep rfa:CreateWorktree ; rfa:guard "retried_step_needs_lost_remote_checkout" ; rfa:reasonCode rfa:RemoteCheckoutLostReason .
 rfa:DecidePrMergeRetryLostCheckoutTransition a rfa:Transition ; rfa:fromStep rfa:DecidePrMerge ; rfa:toStep rfa:WatchPrStatusChecks ; rfa:guard "retry_remote_checkout_lost_with_pr" ; rfa:reasonCode rfa:RemoteCheckoutLostReason .
 rfa:DecidePrMergeReplaceCheckoutTransition a rfa:Transition ; rfa:fromStep rfa:DecidePrMerge ; rfa:toStep rfa:CreateWorktree ; rfa:guard "retried_step_needs_lost_remote_checkout" ; rfa:reasonCode rfa:RemoteCheckoutLostReason .
+rfa:CreateWorktreeRetryLostCheckoutTransition a rfa:Transition ; rfa:fromStep rfa:CreateWorktree ; rfa:toStep rfa:CreateWorktree ; rfa:guard "retry_remote_checkout_lost_without_pr" ; rfa:reasonCode rfa:RemoteCheckoutLostReason .
+rfa:CreateWorktreeRetryLostCheckoutWithPrTransition a rfa:Transition ; rfa:fromStep rfa:CreateWorktree ; rfa:toStep rfa:WatchPrStatusChecks ; rfa:guard "retry_remote_checkout_lost_with_pr" ; rfa:reasonCode rfa:RemoteCheckoutLostReason .
 rfa:CreateWorktreeReplacedForPrTransition a rfa:Transition ; rfa:fromStep rfa:CreateWorktree ; rfa:toStep rfa:WatchPrStatusChecks ; rfa:guard "remote_checkout_replaced_with_pr" ; rfa:reasonCode rfa:RemoteCheckoutLostReason .
 
 rfa:ImplementDecisionNeededTransition a rfa:Transition ; rfa:fromStep rfa:Implement ; rfa:toStep rfa:NeedsHuman ; rfa:guard "decision_needed" ; rfa:reasonCode rfa:DecisionNeededReason .

@@ -351,7 +351,10 @@ export class LifecycleStepFailedError extends Schema.TaggedError<LifecycleStepFa
   {
     message: Schema.String,
     cause: Schema.optional(Schema.Defect()),
-    /** The remote checkout ended for good; connecting again cannot help. */
+    /**
+     * The remote checkout ended for good, or its worker image is outdated.
+     * Connecting again cannot help; only an explicit Retry may replace it.
+     */
     remoteCheckoutLost: Schema.optionalKey(Schema.Literal(true)),
   },
 ) {}

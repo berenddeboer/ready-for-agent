@@ -30,6 +30,7 @@ import {
   type makeRemoteCheckoutScope,
   reconnectRemoteCheckout,
 } from "../src/server/remote-checkout.js"
+import { sendCheckoutCredential } from "../src/server/remote-checkout-credential.js"
 import { remoteWorkItemCheckoutLayer } from "../src/server/remote-work-item-checkout.js"
 import { makeMicrovmAws } from "./microvm-aws.fixture.js"
 import { expect, spyOn, test } from "bun:test"
@@ -519,6 +520,108 @@ test("reports a MicroVM that ended early in AWS and does not replace it", () =>
       expect(yield* attempts).toHaveLength(1)
     }),
   ))
+
+test("only an outdated worker image makes a checkout replaceable", async () => {
+  const log = spyOn(console, "log").mockImplementation(() => undefined)
+  let answer: () => Promise<Response> = async () => new Response()
+  try {
+    await scenario(
+      ({ aws, connections, remote, repository }) =>
+        Effect.gen(function* () {
+          yield* remote.launch({ ...input, repository })
+          yield* TestClock.adjust("1 minute")
+          yield* eventually(state, "SUSPENDED")
+          const status = (code: number) => async () =>
+            new Response(null, { status: code })
+          for (const failing of [
+            status(422),
+            status(403),
+            status(500),
+            () => Promise.reject(new Error("offline")),
+          ]) {
+            answer = failing
+            const failure = yield* remote
+              .hold(directory, Effect.void)
+              .pipe(Effect.flip)
+            expect(failure.message).toContain("Retry connects to it again")
+            expect(failure.remoteCheckoutLost).toBeUndefined()
+          }
+          answer = status(409)
+          const outdated = yield* remote
+            .hold(directory, Effect.void)
+            .pipe(Effect.flip)
+          expect(outdated.remoteCheckoutLost).toBe(true)
+          expect(outdated.message).toMatch(
+            /sandbox deploy.*Retry replaces the MicroVM.*not pushed are lost/,
+          )
+          expect(outdated.message).not.toContain("Reset")
+
+          answer = status(202)
+          yield* remote.hold(directory, Effect.void)
+          expect(connections.opened).toHaveLength(2)
+          expect(yield* attempts).toHaveLength(1)
+          expect(
+            yield* Effect.promise(() => aws.count("terminate-microvm")),
+          ).toBe(0)
+        }),
+      {
+        connectCheckout: ({ sendCredential: _, ...connecting }) =>
+          sendCheckoutCredential({
+            token: "ghp_operator",
+            url: "https://microvm.invalid/checkout",
+            headers: {},
+            signal: connecting.signal,
+            fetch: () => answer(),
+          }),
+      },
+    )
+  } finally {
+    log.mockRestore()
+  }
+})
+
+test("keeps the checkout to replace until it is given up", () => {
+  const replaced: unknown[] = []
+  let launches = 0
+  return scenario(
+    ({ remote, repository }) =>
+      Effect.gen(function* () {
+        yield* remote.launch({ ...input, repository })
+        const next = yield* remote.launch({
+          ...input,
+          repository,
+          replaces: directory,
+        })
+        expect(replaced).toEqual([undefined, "mvm-rfa-1"])
+        yield* remote.terminate(workItemId, { except: directory })
+        expect(yield* attempts).toMatchObject([
+          { id: "rfa-1", state: "RUNNING" },
+          { id: "rfa-2", state: "TERMINATED" },
+        ])
+        yield* remote.terminate(workItemId, { except: next.directory })
+        expect((yield* attempts).map((row) => row.state)).toEqual([
+          "TERMINATED",
+          "TERMINATED",
+        ])
+        // One that has ended does not hold up its replacement.
+        yield* remote.launch({ ...input, repository, replaces: directory })
+        expect(replaced.at(-1)).toBeUndefined()
+      }),
+    {
+      launch: async (launch) => {
+        launches += 1
+        replaced.push(launch.replaces?.vmId)
+        await running(launch, `rfa-${launches}`)
+        return {
+          id: `mvm-rfa-${launches}`,
+          directory: `rfa-${launches}:~/repo`,
+          connection: makeConnections().open(),
+          dispose: async () => undefined,
+        }
+      },
+    },
+  )
+})
 
 test("interrupting a launch cancels it and waits for its MicroVM to go", () => {
   let disposed = false

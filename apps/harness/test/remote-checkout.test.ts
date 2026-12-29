@@ -39,6 +39,7 @@ async function scenario(mode: string) {
     mode === "wire-timestamps" ? Date.parse(value) / 1000 : value
   let shutdown: Promise<void> | undefined
   const terminationFails = mode === "cleanup" || mode === "shutdown-cleanup"
+  const notLaunched = mode === "missing-image" || mode === "replace-same-image"
   const launchUnconfirmed = mode === "shutdown-unconfirmed-launch"
   const host = join(root, "host")
   const guest = join(root, "guest")
@@ -155,6 +156,10 @@ printf '%s\\n' "$*" >> '${join(host, "calls")}'
 case "$*" in
   # AWS looks images up by ARN and refuses their names.
   *"--image-identifier "[!a]*) echo '{"Code":"ValidationException"}' >&2; exit 254 ;;
+esac
+case "$*" in
+  *" get-microvm --microvm-identifier mvm-old "*)
+    echo '{"state":"SUSPENDED","imageArn":"${arn}","imageVersion":"${mode === "replace-same-image" ? "1.0" : "0.9"}"}'; exit 0 ;;
 esac
 case "$2" in
   get-caller-identity) echo '{"Account":"123456789012"}' ;;
@@ -339,6 +344,9 @@ if (${mode === "relay-backpressure"}) {
           token: login,
           fetch: async (url, init) => {
             expect(new URL(url).origin).toBe(`https://${endpointHost}`)
+            // Earlier images take a login only while they are unprepared.
+            if (mode === "outdated-image" && sends > 1)
+              return new Response(null, { status: 409 })
             return fetch(vmUrl + new URL(url).pathname, init)
           },
         })
@@ -347,6 +355,9 @@ if (${mode === "relay-backpressure"}) {
       settings,
       project,
       branch,
+      ...(mode.startsWith("replace")
+        ? { replaces: { vmId: "mvm-old", settings } }
+        : {}),
       openCode: { baseUrl: api.url.origin, headers: {} },
       attemptsDirectory: join(host, "attempts"),
       network,
@@ -365,6 +376,8 @@ if (${mode === "relay-backpressure"}) {
       ["shutdown-cleanup", "Could not confirm termination"],
       ["shutdown-unconfirmed-launch", "AWS did not confirm a VM identity"],
       ["missing-image", "Provision the configured"],
+      ["outdated-image", "cannot receive your current GitHub login"],
+      ["replace-same-image", "still version 1.0, which MicroVM mvm-old"],
     ]).get(mode)
     let report = ""
     if (failure) {
@@ -383,7 +396,7 @@ if (${mode === "relay-backpressure"}) {
         await expect(shutdown).rejects.toThrow(
           "AWS did not confirm a VM identity",
         )
-      if (mode !== "missing-image" && !terminationFails && !launchUnconfirmed)
+      if (!notLaunched && !terminationFails && !launchUnconfirmed)
         expect(report).toContain("was terminated")
     } else {
       checkout = await attempt
@@ -458,7 +471,7 @@ if (${mode === "relay-backpressure"}) {
       await checkout.dispose()
     }
     const calls = await Bun.file(join(host, "calls")).text()
-    if (mode === "missing-image") {
+    if (notLaunched) {
       expect(calls).not.toContain(" run-microvm ")
       expect(sends).toBe(0)
       return
@@ -479,9 +492,11 @@ if (${mode === "relay-backpressure"}) {
     expect(sends).toBe(
       mode === "aws-auth" || mode === "untrusted-endpoint" || launchUnconfirmed
         ? 0
-        : failure
-          ? 1
-          : 3,
+        : ["connection", "cleanup", "outdated-image"].includes(mode)
+          ? 2
+          : failure
+            ? 1
+            : 4,
     )
     // A checkout that could not be prepared keeps no credential.
     if (["missing-task", "failed-bootstrap", "github-auth"].includes(mode))
@@ -533,6 +548,9 @@ for (const mode of [
   "connection",
   "cleanup",
   "missing-image",
+  "outdated-image",
+  "replace",
+  "replace-same-image",
 ])
   test(`remote checkout: ${mode}`, () => scenario(mode), 30_000)
 
@@ -540,7 +558,8 @@ test.each([
   {
     name: "an earlier worker image",
     answer: async () => new Response(null, { status: 409 }),
-    message: "Deploy the current worker image",
+    message:
+      "Deploy the current worker image with `ready-for-agent sandbox deploy`, then Retry",
     logged: "409",
   },
   {

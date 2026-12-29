@@ -193,7 +193,36 @@ and Autonomous Retry does not either. Your next Retry does:
   a new MicroVM when a repair, a review or a risk assessment needs one.
 
 Retry after any other failure uses the original MicroVM, with its uncommitted
-files.
+files. The one exception is a MicroVM with an
+[outdated worker image](#recover-after-a-worker-upgrade).
+
+### Recover after a worker upgrade
+
+A MicroVM keeps the worker image it was launched with. When that image cannot
+receive your current GitHub login, the step fails with "runs an earlier worker
+image". Do not Reset the Work Item: that closes its pull request. Instead:
+
+1. Decide whether you need anything that was not pushed. Those files and commits
+   exist only on that MicroVM and are lost when it is replaced.
+2. Run `ready-for-agent sandbox deploy`, and check with `sandbox status` that
+   the image is `ready` and `workerMatchesCli` is `true`.
+3. Use Retry. The Work Item, its history, pull request and Session are kept.
+
+With a pull request, Retry first checks it again and replaces the MicroVM only
+when a repair, a review or a risk assessment needs a checkout. The new one starts
+from the pushed branch and implementation is not repeated. Without a pull
+request, Retry replaces the MicroVM at once and implementation runs again, from
+the pushed branch if there is one.
+
+The old MicroVM is ended only once the new one works. When the active image is
+still the one the old MicroVM runs, Retry launches nothing. When it is another
+one that cannot receive the login either, the new MicroVM is terminated. In both
+cases the step fails with the same advice, the old MicroVM is kept until its
+lifetime ends, and you can Retry after deploying. If AWS does not confirm that the
+old MicroVM ended after a successful replacement, work continues on the new one
+and Local Cleanup ends the old one. Only your Retry starts a replacement;
+Autonomous Retry can at most repeat one that failed for another reason, such as
+its bootstrap. A lost connection or a rejected login never causes one.
 
 Abandon and Reset end the MicroVM first and discard unpushed changes. If AWS does
 not confirm the termination, the Work Item stays, the error names the MicroVM,
@@ -227,7 +256,8 @@ Redeploy the worker image after upgrading, with `ready-for-agent sandbox
 deploy`. Older images predate checkout
 startup, ignore a pushed implementation branch, do not give agent commands and hooks the tools installed by
 `mise install`, or refuse to reconnect after a suspension. Images from before the GitHub CLI login
-cannot receive a newer login. The Harness uses the active version of the image matching its saved
+cannot receive a newer login; the Harness refuses to launch those, and
+[Retry replaces their MicroVMs](#recover-after-a-worker-upgrade). The Harness uses the active version of the image matching its saved
 region, architecture and memory. Runtime uses the saved profile and maximum
 lifetime. A launch opens AWS HTTP ingress and internet
 egress; the Machine connection reaches the authenticated AWS endpoint from

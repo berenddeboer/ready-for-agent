@@ -17,9 +17,11 @@ work history carry over, but tokens in a vault are not read any more.
    harness after setting a variable.
 3. Remote execution: redeploy the worker image with
    `ready-for-agent sandbox deploy`, and enable
-   [Machine support in OpenCode](aws-microvm.md#opencode). Finish or Reset
-   remote Work Items that started before the upgrade; their MicroVMs cannot
-   receive your new login. **A MicroVM now gets your GitHub CLI token, with all
+   [Machine support in OpenCode](aws-microvm.md#opencode). The MicroVMs of
+   remote Work Items that started before the upgrade cannot receive your new
+   login. After deploying, use Retry to
+   [replace them](aws-microvm.md#recover-after-a-worker-upgrade); files and
+   commits that were not pushed are lost. **A MicroVM now gets your GitHub CLI token, with all
    of its permissions.**
 4. Remove `KEYMAXXER_*` variables and, if nothing else uses it, Keymaxxer
    itself. Delete tokens you created only for it on the Forge.

@@ -36,11 +36,14 @@ export interface RemoteCheckoutShape {
   /**
    * Launch a MicroVM recorded against the Work Item and bootstrap its
    * checkout. Interruption terminates the MicroVM before it returns.
+   * `replaces` is an earlier checkout, which is left alone. The launch is
+   * refused while it could only produce the same outdated worker again.
    */
   readonly launch: (input: {
     readonly workItemId: string
     readonly repository: RepositoryRecord
     readonly branch: string
+    readonly replaces?: string | undefined
   }) => Effect.Effect<{ readonly directory: string }, LifecycleStepFailedError>
   /**
    * Keep a checkout running and connected for as long as `effect` runs. A
@@ -69,9 +72,13 @@ export interface RemoteCheckoutShape {
     },
     LifecycleStepFailedError
   >
-  /** Terminate every MicroVM of the Work Item that may still be running. */
+  /**
+   * Terminate every MicroVM of the Work Item that may still be running, but
+   * not the one of the `except` directory.
+   */
   readonly terminate: (
     workItemId: string,
+    options?: { readonly except?: string | undefined },
   ) => Effect.Effect<void, LifecycleStepFailedError>
 }
 
@@ -208,14 +215,17 @@ export const createRemoteCheckout = (context: LifecycleStepContext) =>
     const repository = yield* resolveRepository(context.repositoryId)
     const identity = yield* commitIdentity(repository)
     const branch = branchFor(repository, context)
-    // A stopped Harness may have left the MicroVM of an earlier attempt running.
-    yield* remote.terminate(context.workItemId)
+    // The checkout to replace may have unpushed work, so it is only given up
+    // once another one works. A stopped Harness may have left others running.
+    const replaces = context.worktreePath ?? undefined
+    yield* remote.terminate(context.workItemId, { except: replaces })
     const { directory } = yield* withCapacity(
       HARNESS_WORK,
       remote.launch({
         workItemId: context.workItemId,
         repository,
         branch,
+        replaces,
       }),
     )
     const pushed = quoteShell(`refs/remotes/origin/${branch}`)
@@ -249,9 +259,23 @@ fi`,
             }),
         ),
         Effect.map(({ stdout }) => stdout.trim()),
-        // Without it the step fails, so do not leave the MicroVM running.
+        Effect.tap(() =>
+          remote.terminate(context.workItemId, { except: directory }).pipe(
+            // The replacement works, so keep it. The old MicroVM stays recorded
+            // and Local Cleanup, Abandon and Reset insist on ending it.
+            Effect.catch((error) =>
+              Effect.logWarning("Could not end a replaced MicroVM", {
+                workItemId: context.workItemId,
+                error,
+              }),
+            ),
+          ),
+        ),
+        // The step fails, so do not leave the new MicroVM running.
         Effect.onError(() =>
-          remote.terminate(context.workItemId).pipe(Effect.ignore),
+          remote
+            .terminate(context.workItemId, { except: replaces })
+            .pipe(Effect.ignore),
         ),
       )
     return { worktreePath: directory, startingCommitOid }
@@ -260,6 +284,9 @@ fi`,
 /** What an explicit Retry continues from once the remote checkout is lost. */
 export const describeRemoteRecovery = (context: LifecycleStepContext) =>
   Effect.gen(function* () {
+    // The first launch was refused, so there is nothing to recover.
+    if (context.worktreePath === null)
+      return "Implementation has not started, so no work is lost."
     const repository = yield* resolveRepository(context.repositoryId)
     const branch = branchFor(repository, context)
     const listed = yield* runGit(

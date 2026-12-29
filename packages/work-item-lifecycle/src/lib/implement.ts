@@ -358,6 +358,8 @@ const loadOpenDecisionRequest = (context: LifecycleStepContext) =>
 /**
  * Tell a continued Session that its files are gone. The Session remembers
  * edits that a replaced remote checkout does not have.
+ * Only a step that used the checkout can report its loss: Create Worktree
+ * reports a refused launch, which may be the first.
  */
 const checkoutReplacedNotice = (context: LifecycleStepContext) =>
   Effect.gen(function* () {
@@ -367,6 +369,7 @@ const checkoutReplacedNotice = (context: LifecycleStepContext) =>
       .unsafe(
         `SELECT 1 FROM step_run
          WHERE work_item_id = ? AND status = 'failed' AND reason_code = ?
+           AND step != 'create_worktree'
            AND rowid > COALESCE((
              SELECT MAX(rowid) FROM step_run
              WHERE work_item_id = ? AND step = 'implement'
