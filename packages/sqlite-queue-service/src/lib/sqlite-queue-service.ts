@@ -538,6 +538,21 @@ export const SqliteQueueServiceLive = Layer.effect(
             message: "Cannot postpone an unclaimed job",
           })
         }),
+      expedite: (jobId: string, within: Duration.Duration) =>
+        Effect.gen(function* () {
+          const now = yield* Clock.currentTimeMillis
+          const availableAt = now + Duration.toMillis(within)
+          yield* retrySqliteBusy(
+            sql.unsafe(
+              `UPDATE job_queue
+               SET available_at = ?, updated_at = ?
+               WHERE id = ?
+                 AND locked_until IS NULL
+                 AND available_at > ?`,
+              [availableAt, now, jobId, availableAt],
+            ),
+          ).pipe(Effect.mapError((error) => toAcknowledgeError(jobId, error)))
+        }),
       removeKeyed: (queue: string, key: string) =>
         Effect.gen(function* () {
           yield* validateQueueName(queue)

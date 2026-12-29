@@ -92,6 +92,8 @@ export type PrStatusCheckTimingEvidence = {
 export type PrStatusCheckResult =
   | ({
       readonly _tag: "pending"
+      /** The Forge is still working this out, and no event says when it has. */
+      readonly mergeabilityUnknown?: true
     } & PrStatusCheckTimingEvidence)
   | ({
       readonly _tag: "expected"
@@ -355,6 +357,7 @@ export const watchPrStatusChecks = (context: LifecycleStepContext) =>
     if (status.mergeability === "unknown") {
       return {
         _tag: "pending",
+        mergeabilityUnknown: true,
         ...evidence,
       } satisfies PrStatusCheckResult
     }

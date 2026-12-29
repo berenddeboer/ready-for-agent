@@ -239,6 +239,10 @@ import {
 import { PROVIDER_RECOVERY_CLASSIFICATION } from "./provider-recovery-policy.js"
 import { readAccountIdFromCause } from "./provider-recovery-scope.js"
 import {
+  PULL_REQUEST_EVENTS_SAFETY_INTERVAL,
+  PullRequestEvents,
+} from "./pull-request-events.js"
+import {
   type RemoteStatistics,
   type RemoteStatisticsFilter,
   type RemoteUsage,
@@ -1401,14 +1405,13 @@ const lastPrChangeMs = (input: {
 const pollDelayUntilDeadline = (
   nowMs: number,
   deadlineMs: number,
+  interval: Duration.Duration,
 ): Duration.Duration => {
   const remaining = deadlineMs - nowMs
   if (remaining <= 0) {
-    return PR_STATUS_CHECKS_POLL_DELAY
+    return interval
   }
-  return Duration.millis(
-    Math.min(Duration.toMillis(PR_STATUS_CHECKS_POLL_DELAY), remaining),
-  )
+  return Duration.millis(Math.min(Duration.toMillis(interval), remaining))
 }
 
 const nextOperationalStep = (
@@ -2151,6 +2154,7 @@ export const makeWorkItemLifecycleLive = (
       const gitlab = yield* GitLabService
       const azureDevOps = yield* AzureDevOpsService
       const linear = yield* LinearService
+      const pullRequestEvents = yield* PullRequestEvents
       /**
        * Resolve build/review models for a backend id (create: effective;
        * turns: captured). Uses repository flat columns (project effective)
@@ -4773,7 +4777,16 @@ export const makeWorkItemLifecycleLive = (
               })),
             )
           case "watch_pr_status_checks":
-            return steps.watchPrStatusChecks(context).pipe(
+            return (
+              context.pullRequestNumber === undefined
+                ? Effect.void
+                : pullRequestEvents.beforeRead({
+                    workItemId: workItem.id,
+                    repositoryId: workItem.repository_id,
+                    pullRequestNumber: context.pullRequestNumber,
+                  })
+            ).pipe(
+              Effect.andThen(steps.watchPrStatusChecks(context)),
               Effect.flatMap((status) =>
                 Effect.gen(function* () {
                   const now = yield* Clock.currentTimeMillis
@@ -4910,7 +4923,22 @@ export const makeWorkItemLifecycleLive = (
 
                   const deadlineMs = (anchorAt ?? now) + CHECK_START_DEADLINE_MS
                   const pastDeadline = now >= deadlineMs
-                  const requeueDelay = pollDelayUntilDeadline(now, deadlineMs)
+                  // GitHub sends no event when it has worked out mergeability
+                  // or draft status, so those keep the normal cadence.
+                  const eventsCoverWait =
+                    observedIsDraft !== null &&
+                    !(
+                      status._tag === "pending" &&
+                      status.mergeabilityUnknown === true
+                    ) &&
+                    (yield* pullRequestEvents.isListening(workItem.id))
+                  const requeueDelay = pollDelayUntilDeadline(
+                    now,
+                    deadlineMs,
+                    eventsCoverWait
+                      ? PULL_REQUEST_EVENTS_SAFETY_INTERVAL
+                      : PR_STATUS_CHECKS_POLL_DELAY,
+                  )
 
                   if (status._tag === "conflict") {
                     return {
@@ -4941,9 +4969,7 @@ export const makeWorkItemLifecycleLive = (
                     return {
                       transition: {
                         nextState: "watch_pr_status_checks" as const,
-                        delay: pastDeadline
-                          ? PR_STATUS_CHECKS_POLL_DELAY
-                          : requeueDelay,
+                        delay: requeueDelay,
                       },
                     }
                   }
@@ -4959,9 +4985,7 @@ export const makeWorkItemLifecycleLive = (
                     return {
                       transition: {
                         nextState: "watch_pr_status_checks" as const,
-                        delay: pastDeadline
-                          ? PR_STATUS_CHECKS_POLL_DELAY
-                          : requeueDelay,
+                        delay: requeueDelay,
                       },
                     }
                   }
@@ -4993,9 +5017,7 @@ export const makeWorkItemLifecycleLive = (
                       return {
                         transition: {
                           nextState: "watch_pr_status_checks" as const,
-                          delay: pastDeadline
-                            ? PR_STATUS_CHECKS_POLL_DELAY
-                            : requeueDelay,
+                          delay: requeueDelay,
                         },
                       }
                     }
