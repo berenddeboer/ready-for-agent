@@ -41,6 +41,14 @@ describe("isIssueProjectionStale", () => {
     expect(staleAt("2026-08-11T10:03:45.001Z")).toBe(true)
   })
 
+  test("an intentional battery delay extends the threshold by that delay", () => {
+    const refreshedAt = "2026-08-11T10:00:00.000Z"
+    const staleAt = (iso: string) =>
+      isIssueProjectionStale(refreshedAt, Date.parse(iso), 600)
+    expect(staleAt("2026-08-11T10:13:45.000Z")).toBe(false)
+    expect(staleAt("2026-08-11T10:13:45.001Z")).toBe(true)
+  })
+
   test("thirteen-hour-old projection from the #951 incident is stale", () => {
     const thirteenHoursAgo = new Date(nowMs - 13 * 60 * 60 * 1000).toISOString()
     expect(isIssueProjectionStale(thirteenHoursAgo, nowMs)).toBe(true)

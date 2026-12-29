@@ -9,7 +9,8 @@
  * Issues on screen must not be trusted as current, whether polls are delayed
  * or failing, or the Harness is not running.
  *
- * No server schema change: the client already receives `issuesReconciledAt`.
+ * On battery the Harness deliberately waits longer for quiet Repositories. The
+ * server reports that delay, and it extends the threshold (ADR 0090).
  */
 
 /** Upper bound of one healthy poll quiet period (base 30s + up to 15s jitter). */
@@ -18,7 +19,7 @@ const ISSUE_POLL_CADENCE_UPPER_MS = 45_000
 /** Keep five healthy cadence ceilings (3 min 45 sec) before marking stale. */
 const ISSUE_PROJECTION_STALE_MULTIPLE = 5
 
-/** Age after which a non-null `issuesReconciledAt` is treated as stale. */
+/** Stale age at the normal cadence, before any intentional delay. */
 export const ISSUE_PROJECTION_STALE_AFTER_MS =
   ISSUE_POLL_CADENCE_UPPER_MS * ISSUE_PROJECTION_STALE_MULTIPLE
 
@@ -29,12 +30,15 @@ export const ISSUE_PROJECTION_STALE_AFTER_MS =
 export function isIssueProjectionStale(
   issuesReconciledAt: string | null,
   nowMs: number,
-  staleAfterMs: number = ISSUE_PROJECTION_STALE_AFTER_MS,
+  discoveryDelaySeconds = 0,
 ): boolean {
   if (issuesReconciledAt === null) return false
   const reconciledAtMs = Date.parse(issuesReconciledAt)
   if (Number.isNaN(reconciledAtMs)) return false
-  return nowMs - reconciledAtMs > staleAfterMs
+  return (
+    nowMs - reconciledAtMs >
+    ISSUE_PROJECTION_STALE_AFTER_MS + discoveryDelaySeconds * 1000
+  )
 }
 
 /**

@@ -96,6 +96,7 @@ export const stubDbService = (
   listSelectedOrInUseBackendIds: Effect.succeed(["opencode"]),
   addRepository: unused,
   updateRepositorySettings: unused,
+  notifiesAboutAvailableWork: () => Effect.succeed(false),
   listCiGateDefinitions: () => Effect.succeed([]),
   loadCiGateSelection: (repositoryId) =>
     (

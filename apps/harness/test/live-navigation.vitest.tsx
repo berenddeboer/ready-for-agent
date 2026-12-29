@@ -200,6 +200,7 @@ const repositoryFixture = (id: string) => ({
   blockingUnfinishedWorkItemCount: 1,
   credential: { configured: true },
   issuesReconciledAt: new Date().toISOString(),
+  issueDiscoveryDelaySeconds: 0,
   ciGate: {
     status: "DISABLED",
     activeIncident: null,

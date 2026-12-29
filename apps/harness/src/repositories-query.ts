@@ -98,6 +98,7 @@ export type Repository = {
   linearProjectName: string | null
   linearWorkflowStatuses: readonly LinearTeamWorkflowSelection[]
   issuesReconciledAt: string | null
+  issueDiscoveryDelaySeconds: number
   savedPullRequestCount: number | null
   blockingUnfinishedWorkItemCount: number
   credential: RepositoryCredential
@@ -231,6 +232,7 @@ export const repositoriesQuery = {
           canStartCiRepair: true,
         },
         issuesReconciledAt: true,
+        issueDiscoveryDelaySeconds: true,
         savedPullRequestCount: true,
         blockingUnfinishedWorkItemCount: true,
       },

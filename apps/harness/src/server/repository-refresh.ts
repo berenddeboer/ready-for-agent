@@ -7,12 +7,17 @@ import {
 } from "@ready-for-agent/db-service"
 import type { GitHubOperationOrigin } from "@ready-for-agent/github-service"
 import { observeRepositoryCiGate } from "@ready-for-agent/graphql-api"
-import { IssueReconciler } from "@ready-for-agent/issue-reconciler"
+import {
+  IssueReconciler,
+  type ReconciliationSummary,
+} from "@ready-for-agent/issue-reconciler"
 import {
   WorkItemLifecycle,
+  type WorkItemRecord,
   forgeObservation,
   syncNeedsHumanMergeHandoffs,
 } from "@ready-for-agent/work-item-lifecycle"
+import type { IssueDiscoveryCadence } from "./issue-discovery-cadence.js"
 
 const countTimeoutMs = 10_000
 
@@ -33,12 +38,50 @@ const refreshPullRequestCount = Effect.fn("refreshPullRequestCount")(function* (
   yield* db.savePullRequestCount(attempt, count)
 })
 
+/** Parked on the operator, so a later Issue discovery holds nothing up. */
+const isParked = Effect.fn("isParked")(function* (workItem: WorkItemRecord) {
+  if (workItem.waitingForBlockers || workItem.waitingForCiRepair) return false
+  if (
+    workItem.paused ||
+    workItem.state === "needs_human" ||
+    workItem.state === "failed"
+  ) {
+    return true
+  }
+  const latestStatus = workItem.stepRuns.at(-1)?.status
+  if (latestStatus !== "failed" && latestStatus !== "interrupted") return false
+  // Waiting for Provider also ends in a failed step, but restarts by itself.
+  const db = yield* DbService
+  const recovery = yield* db.getProviderRecoveryEpisode(workItem.id)
+  return recovery?.status !== "scheduled"
+})
+
+/** Work and notifications that depend on current Issues. */
+const needsCurrentIssues = Effect.fn("needsCurrentIssues")(function* (
+  repositoryId: RepositoryId,
+) {
+  const db = yield* DbService
+  if (yield* db.notifiesAboutAvailableWork(repositoryId)) return true
+  const lifecycle = yield* WorkItemLifecycle
+  const workItems = yield* lifecycle.listWorkItemsForRepository(
+    repositoryId,
+    "unfinished",
+  )
+  for (const workItem of workItems) {
+    if (!(yield* isParked(workItem))) return true
+  }
+  return false
+})
+
 export const refreshRepository = Effect.fn("refreshRepository")(function* ({
   repositoryId,
   githubOperationOrigin,
+  cadence,
 }: {
   readonly repositoryId: RepositoryId
   readonly githubOperationOrigin: GitHubOperationOrigin
+  /** Omitted means every refresh discovers Issues. */
+  readonly cadence?: IssueDiscoveryCadence
 }) {
   const db = yield* DbService
   const repositories = yield* db.listRepositories
@@ -48,12 +91,41 @@ export const refreshRepository = Effect.fn("refreshRepository")(function* ({
     return yield* new RepositoryNotFoundError({ repositoryId })
   }
 
+  const scheduled = githubOperationOrigin === "polling"
+  const plan =
+    cadence === undefined || !scheduled
+      ? "normal"
+      : yield* cadence.plan(
+          repository,
+          needsCurrentIssues(repositoryId).pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("Could not check for active work", {
+                repositoryId,
+                error,
+              }).pipe(Effect.as(true)),
+            ),
+          ),
+        )
   const result = yield* Effect.result(
     refreshLoadedRepository({
       repository,
       githubOperationOrigin,
+      discoverIssues: plan !== "skip",
+      onReconciled: (summary) => {
+        if (cadence === undefined) return Effect.void
+        const changed = summary.inserted + summary.updated + summary.deleted > 0
+        if (changed) return cadence.restore(repositoryId)
+        return plan === "reduced"
+          ? cadence.recordUnchanged(repository)
+          : Effect.void
+      },
     }),
   )
+  // Failure backoff and provider deadlines decide when to try everything again.
+  if (scheduled && Result.isFailure(result)) {
+    yield* cadence?.restore(repositoryId) ?? Effect.void
+  }
+  if (plan === "skip") return yield* Effect.fromResult(result)
   // The polling worker owns this child until it settles or the worker
   // stops. It can finalize this job and claim the next one immediately.
   yield* refreshPullRequestCount(repository).pipe(
@@ -72,9 +144,17 @@ export const refreshLoadedRepository = Effect.fn("refreshLoadedRepository")(
   function* ({
     repository,
     githubOperationOrigin,
+    discoverIssues = true,
+    onReconciled = () => Effect.void,
   }: {
     readonly repository: RepositoryRecord
     readonly githubOperationOrigin: GitHubOperationOrigin
+    /** False leaves only merge handoffs and the CI Gate. */
+    readonly discoverIssues?: boolean
+    /** Runs before pages are told to read the new Issues. */
+    readonly onReconciled?: (
+      summary: ReconciliationSummary,
+    ) => Effect.Effect<void>
   }) {
     const db = yield* DbService
     const reconciler = yield* IssueReconciler
@@ -82,9 +162,14 @@ export const refreshLoadedRepository = Effect.fn("refreshLoadedRepository")(
 
     const issueResult = yield* Effect.result(
       Effect.gen(function* () {
+        if (!discoverIssues) {
+          yield* syncNeedsHumanMergeHandoffs(repository.id)
+          return
+        }
         const summary = yield* reconciler.reconcile(repository, {
           githubOperation: { origin: githubOperationOrigin },
         })
+        yield* onReconciled(summary)
         for (const observation of summary.linearSpecObservations ?? []) {
           yield* lifecycle.considerSpecValidation(repository, {
             ...observation,
@@ -109,7 +194,6 @@ export const refreshLoadedRepository = Effect.fn("refreshLoadedRepository")(
         // Lifecycle owns Work Item mutations; reconciler only updates Issues.
         yield* lifecycle.releaseWaitingForBlockers(repository.id)
         yield* db.notifyIssuesChanged(repository.id)
-        return summary
       }),
     )
     const ciResult = yield* Effect.result(
@@ -133,6 +217,5 @@ export const refreshLoadedRepository = Effect.fn("refreshLoadedRepository")(
     if (Result.isFailure(ciResult)) {
       return yield* Effect.fail(ciResult.failure)
     }
-    return issueResult.success
   },
 )

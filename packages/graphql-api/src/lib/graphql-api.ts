@@ -777,6 +777,8 @@ export const createGraphqlApi = <R>(
      * in-memory coordinator. Null when not throttled.
      */
     readonly githubThrottleRetryAt?: () => number | null
+    /** Current battery-saving Issue discovery delay. Omitted means none. */
+    readonly issueDiscoveryDelaySeconds?: (repositoryId: string) => number
     /**
      * Direct OpenCode Session URL on the resolved agent server.
      * Must not mint a pairing grant. Omitted means the action is unavailable.
@@ -1747,6 +1749,8 @@ export const createGraphqlApi = <R>(
           issuesReconciledAt: (repository: {
             issuesReconciledAt: Date | null
           }) => repository.issuesReconciledAt?.toISOString() ?? null,
+          issueDiscoveryDelaySeconds: (repository: { id: string }) =>
+            options.issueDiscoveryDelaySeconds?.(repository.id) ?? 0,
           effectiveAgentBackend: async (
             repository: {
               selectedAgentBackend: string | null
