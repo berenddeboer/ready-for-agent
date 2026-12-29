@@ -66,63 +66,97 @@ into the user's cgroups. The sections below describe this method only.
 
 ## Cgroup launch and release
 
-The Harness creates a transient delegated `rfa-inv-*.service` with a small owner
-watchdog. A shell launcher writes its own PID to that invocation's payload
-`cgroup.procs` **before** `exec`. The shell uses positional arguments, preserving
-arguments, environment, cwd, and stdio. It refuses to exec if admission fails.
-The kernel inherits membership through fork/exec, double-fork, setsid and
-reparenting; cleanup does not need the original agent or wrapper to remain alive.
-The ownership mechanism is process lifecycle management, not a security sandbox
-against code deliberately manipulating the user's cgroups or external daemons.
+The first command a Harness process runs starts one transient delegated
+`rfa-owner-*.service` with a small owner watchdog. Every later command of that
+process, including the startup check, uses the same service. Test workers and
+other processes that run owned commands each have their own service. Launching
+and cleaning up a command does not call systemd.
+
+Each command gets a private `rfa-inv-*` child cgroup in that service. A shell
+launcher writes its own PID to that cgroup's `cgroup.procs` **before** `exec`.
+The shell uses positional arguments, preserving arguments, environment, cwd, and
+stdio. It refuses to exec if admission fails. The kernel inherits membership
+through fork/exec, double-fork, setsid and reparenting; cleanup does not need the
+original agent or wrapper to remain alive. The ownership mechanism is process
+lifecycle management, not a security sandbox against code deliberately
+manipulating the user's cgroups or external daemons.
 
 Timeout, Interrupt, scope release, normal process exit, and final agent output
-all release the same boundary. systemd sends SIGTERM to the entire cgroup,
-waits the configured grace period (two seconds by default), then sends SIGKILL.
-The Harness checks recursive `cgroup.events` population and uses `cgroup.kill`
-if necessary, with a further one-second drain bound. Empty cgroups are then
-removed, revoking even previously opened admission descriptors; a late join
-makes removal fail rather than allowing unverified reuse. Control commands themselves
-have bounded timeouts. Descendants holding stdout/stderr open are killed on
-main-process exit, so inherited pipes cannot prevent normal release.
+all release the same boundary. The Harness sends SIGTERM to every process in the
+command's cgroup, waits the configured grace period (two seconds by default),
+then uses the kernel's `cgroup.kill` on what remains, with a further one-second
+drain bound. It checks recursive `cgroup.events` population and removes the empty
+cgroup, revoking even previously opened admission descriptors. A process that
+joins late is killed, and a cgroup that cannot be removed counts as failed
+cleanup. Other commands in the same service are not affected. Descendants holding
+stdout/stderr open are killed on main-process exit, so inherited pipes cannot
+prevent normal release.
 
 Finalizers are awaited before returning to lifecycle scheduling. If emptiness
 cannot be verified, structured error diagnostics include the worktree and exact
-unit; the worktree is blocked from launching another invocation until that
-boundary can be reaped. Timeout and Interrupt remain the initiating outcomes,
-with cleanup errors logged separately. Cleanup failure on a successful attempt
-fails the attempt. No new Step Run reason vocabulary is introduced.
+service and cgroup; the worktree is blocked from launching another invocation
+until that boundary can be reaped. Timeout and Interrupt remain the initiating
+outcomes, with cleanup errors logged separately. Cleanup failure on a successful
+attempt fails the attempt. No new Step Run reason vocabulary is introduced.
+
+If something else stops the shared service, for example a restart of the user
+manager, the commands running in it end. The next command starts a new service.
+For the same reason, `systemd-oomd` can end all commands of one Harness together
+when it selects the service. The kernel's own out-of-memory killer still ends
+single processes.
 
 ## Harness crash and restart with cgroups
 
-Unit names contain a hash of the canonical worktree path, the Harness PID and
-Linux process start time, and a random invocation ID. Each watchdog checks that
-exact owner identity every second. If the Harness dies, including SIGKILL,
-the watchdog exits and systemd terminates the entire boundary. Graceful shutdown
-uses the same awaited scope finalizers as Interrupt.
+A service name contains the Harness PID, its Linux process start time and a
+random ID. A command's cgroup name contains a hash of the canonical worktree path
+and a random ID. The watchdog checks the exact owner identity every second. If
+the Harness dies, including by SIGKILL, the watchdog exits and systemd ends every
+command in the service: SIGTERM, then SIGKILL after two seconds. Graceful
+shutdown uses the same awaited scope finalizers as Interrupt. The empty service
+ends within about a second after the Harness exits.
 
-Before launching in a worktree, the Harness lists only its invocation units for
-that canonical path, verifies owner identities, and reaps units whose owners
-have died. Live owners and other worktrees are untouched. PID reuse cannot make
-a dead owner appear live. A fresh boundary is allocated on every retry.
+Before launching in a worktree, the Harness looks in the cgroup filesystem for
+commands in that worktree whose owner has died, and reaps them. Live owners and
+other worktrees are untouched. PID reuse cannot make a dead owner appear live. A
+fresh boundary is allocated on every retry.
 
-For a reported cleanup failure, inspect the **exact** unit from the diagnostic:
+Earlier versions started one `rfa-inv-*.service` for each command. After an
+upgrade, the Harness still recognizes these services and their saved records, and
+cleans them up in the same way.
+
+## Troubleshooting cgroup cleanup
+
+The diagnostic for a cleanup failure names the service and the command's cgroup,
+as `rfa-owner-<owner>.service/rfa-inv-<command>`. Inspect that **exact** command:
 
 ```sh
-systemctl --user status rfa-inv-<reported-identity>.service
-systemctl --user show rfa-inv-<reported-identity>.service -p ControlGroup
-systemctl --user stop rfa-inv-<reported-identity>.service
+systemctl --user status rfa-owner-<owner>.service
+group="/sys/fs/cgroup$(systemctl --user show rfa-owner-<owner>.service \
+  --property=ControlGroup --value)/rfa-inv-<command>"
+cat "$group/cgroup.events" "$group/cgroup.procs"
 ```
+
+`populated 1` means that processes remain, and `cgroup.procs` lists their IDs. To
+end only this command, run `echo 1 > "$group/cgroup.kill"`. Do not stop the
+service while its Harness runs, because that ends all its local commands. If the
+diagnostic names an `rfa-inv-*.service` from an earlier version, stop that service
+with `systemctl --user stop`.
 
 Resolve the reported manager/delegation/permission failure, then Retry. Retry
 verifies cleanup again before allowing repository execution. Do not kill by
 process name or reap all units with a shared prefix while another Harness lives.
+
+To see the services that are running, use
+`systemctl --user list-units 'rfa-*'`. Expect one `rfa-owner-*` service for each
+live process that runs owned commands, however many commands it runs.
 
 ## Verification
 
 The integration tests run real processes without model/API calls. They exercise
 reparenting before timeout/Interrupt, TERM resistance, inherited pipes, normal
 exit/final output, concurrent invocation isolation, revoked admission, abrupt
-Harness death and restart recovery, real cleanup-observation failures, and a
+Harness death and restart recovery, services of earlier versions, real
+cleanup-observation failures, one service for 120 commands, and a
 Commit hook whose detached server retains a file lock. The hook tests verify
 staged contents survive and an immediate retry acquires the lock and commits.
 Grok ACP continuation has its own detached-wrapper regression tests.

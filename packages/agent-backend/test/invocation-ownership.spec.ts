@@ -1,8 +1,18 @@
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { randomUUID } from "node:crypto"
+import {
+  chmod,
+  exists,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { BunServices } from "@effect/platform-bun"
-import { Cause, Effect, Exit, Fiber } from "effect"
+import { Cause, Effect, Exit, Fiber, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import {
   type InvocationReceipt,
@@ -211,11 +221,12 @@ it.each(["next launch", "recorded recovery"] as const)(
       const [orphan, peer] = workers
       if (!orphan || !peer) throw new Error("fixture did not start")
       const membership = await readFile(`/proc/${orphan}/cgroup`, "utf8")
-      unit =
-        membership
-          .split("/")
-          .find((segment) => segment.startsWith("rfa-inv-")) ?? ""
-      expect(unit.endsWith(".service")).toBe(true)
+      const [, slice, service = "", group] =
+        /^0::(\/.+)\/(rfa-owner-[^/]+\.service)\/(rfa-inv-[^/\n]+)$/m.exec(
+          membership,
+        ) ?? []
+      unit = service
+      expect(unit).not.toBe("")
       // Pause the watchdog so this specifically exercises restart recovery, not
       // its automatic owner-death detection (covered by the next test).
       const show = Bun.spawn(
@@ -229,9 +240,10 @@ it.each(["next launch", "recorded recovery"] as const)(
       await hosts[0]?.exited
       expect(await alive(orphan)).toBe(true)
       if (mode === "recorded recovery") {
-        const path = membership.trim().split("::")[1]?.split(`/${unit}`)[0]
-        if (path === undefined) throw new Error("fixture has no cgroup path")
-        const receipt = { unit, cgroupPath: `/sys/fs/cgroup${path}/${unit}` }
+        const receipt = {
+          unit: `${unit}/${group}`,
+          cgroupPath: `/sys/fs/cgroup${slice}/${unit}/${group}`,
+        }
         await expect(
           Effect.runPromise(verifyRecordedInvocationStopped(receipt)),
         ).rejects.toThrow("has not stopped")
@@ -247,7 +259,7 @@ it.each(["next launch", "recorded recovery"] as const)(
                 cwd,
                 forceKillAfter: "100 millis",
               })
-              expect(boundary.unit).not.toBe(unit)
+              expect(boundary.unit).not.toContain(unit)
             }),
           ),
         )
@@ -294,7 +306,8 @@ it("automatically reaps an invocation after abrupt Harness death", async () => {
     pid = Number(await readFile(join(cwd, "worker.pid"), "utf8"))
     host.kill("SIGKILL")
     await host.exited
-    const stopDeadline = Date.now() + 3_000
+    // The watchdog checks every second, then allows two seconds to stop.
+    const stopDeadline = Date.now() + 5_000
     while ((await alive(pid)) && Date.now() < stopDeadline) await Bun.sleep(20)
     expect(await alive(pid)).toBe(false)
   } finally {
@@ -332,7 +345,7 @@ for (const ending of ["timeout", "interrupt", "success"] as const) {
           })
           if (boundary.membership === undefined)
             throw new Error("fixture requires cgroups")
-          events = join(boundary.membership, "../../cgroup.events")
+          events = join(boundary.membership, "../cgroup.events")
           // Real OS failure: deny observation of this invocation and disconnect
           // only this test process's manager client. No kill function is mocked.
           yield* Effect.promise(() => chmod(events, 0))
@@ -389,3 +402,206 @@ for (const ending of ["timeout", "interrupt", "success"] as const) {
     }
   }, 10_000)
 }
+
+const ownedBoundary = (cwd: string) =>
+  Effect.gen(function* () {
+    const boundary = yield* acquireInvocation({
+      cwd,
+      forceKillAfter: "100 millis",
+    })
+    if (boundary.membership === undefined)
+      throw new Error("fixture requires cgroups")
+    const [service = "", group = ""] = boundary.unit.split("/")
+    return { ...boundary, path: dirname(boundary.membership), service, group }
+  })
+
+const systemctl = async (...args: string[]) => {
+  const child = Bun.spawn(["systemctl", "--user", ...args], { stdout: "pipe" })
+  const output = await new Response(child.stdout).text()
+  expect(await child.exited).toBe(0)
+  return output.trim()
+}
+
+it("runs 100 sequential and 20 concurrent commands in one service", async () => {
+  const run = Effect.gen(function* () {
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+    const handle = yield* spawnOwned(
+      spawner,
+      ChildProcess.make("/bin/cat", ["/proc/self/cgroup"], { cwd: tmpdir() }),
+    )
+    const output = yield* handle.stdout.pipe(
+      Stream.decodeText(),
+      Stream.mkString,
+    )
+    expect(Number(yield* handle.exitCode)).toBe(0)
+    return output.trim()
+  }).pipe(Effect.scoped)
+  const program = Effect.gen(function* () {
+    const sequential = yield* Effect.forEach(
+      Array.from({ length: 100 }),
+      () => run,
+    )
+    const concurrent = yield* Effect.all(
+      Array.from({ length: 20 }, () => run),
+      { concurrency: "unbounded" },
+    )
+    return [...sequential, ...concurrent]
+  }).pipe(Effect.provide(BunServices.layer))
+  const groups = await Effect.runPromise(program)
+  // Each command had its own group, and all groups were in one service.
+  expect(new Set(groups).size).toBe(120)
+  const services = new Set(groups.map((group) => dirname(group.slice(3))))
+  expect(services.size).toBe(1)
+  // The groups are gone, while the service waits for the next command.
+  const [service = ""] = services
+  const left = await readdir(`/sys/fs/cgroup${service}`)
+  expect(left.filter((name) => name.startsWith("rfa-inv-"))).toEqual([])
+  expect(await systemctl("is-active", basename(service))).toBe("active")
+}, 30_000)
+
+it("lets a command finish its own cleanup before it is killed", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "rfa-graceful-"))
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+          yield* spawnOwned(
+            spawner,
+            ChildProcess.make(
+              "/bin/sh",
+              [
+                "-c",
+                "trap 'sleep 0.2; touch cleaned; exit' TERM; touch ready; while :; do sleep 0.05; done",
+              ],
+              { cwd },
+            ),
+          )
+          while (!(yield* Effect.promise(() => exists(join(cwd, "ready")))))
+            yield* Effect.sleep("10 millis")
+        }),
+      ).pipe(Effect.provide(BunServices.layer)),
+    )
+    expect(await exists(join(cwd, "cleaned"))).toBe(true)
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+}, 10_000)
+
+it("starts a new service after something else stopped the shared one", async () => {
+  const unitOf = () =>
+    Effect.runPromise(
+      Effect.scoped(
+        ownedBoundary(tmpdir()).pipe(Effect.map(({ service }) => service)),
+      ),
+    )
+  const first = await unitOf()
+  await systemctl("stop", first)
+  const second = await unitOf()
+  expect(second).not.toBe(first)
+  expect(await unitOf()).toBe(second)
+}, 10_000)
+
+it.each(["next launch", "recorded recovery"] as const)(
+  "stops an invocation of an earlier version on %s",
+  async (mode) => {
+    const cwd = await realpath(await mkdtemp(join(tmpdir(), "rfa-legacy-")))
+    const { path, group } = await Effect.runPromise(
+      Effect.scoped(ownedBoundary(cwd)),
+    )
+    // Earlier versions named the service of each launch after its worktree and
+    // owner. No process has start time 1, so this owner is dead.
+    const worktree = group.split("-").slice(0, 3).join("-")
+    const unit = `${worktree}-${process.pid}-1-${randomUUID()}.service`
+    const receipt = { unit, cgroupPath: join(path, "../..", unit) }
+    try {
+      const start = Bun.spawn([
+        "systemd-run",
+        "--user",
+        "--quiet",
+        "--collect",
+        `--unit=${unit}`,
+        "--property=Delegate=yes",
+        "/bin/sleep",
+        "100",
+      ])
+      expect(await start.exited).toBe(0)
+      await expect(
+        Effect.runPromise(verifyRecordedInvocationStopped(receipt)),
+      ).rejects.toThrow("has not stopped")
+      await Effect.runPromise(
+        mode === "recorded recovery"
+          ? stopRecordedInvocation(receipt)
+          : Effect.scoped(acquireInvocation({ cwd })),
+      )
+      await Effect.runPromise(verifyRecordedInvocationStopped(receipt))
+    } finally {
+      await Bun.spawn(["systemctl", "--user", "stop", unit], {
+        stderr: "ignore",
+      }).exited
+      await rm(cwd, { recursive: true, force: true })
+    }
+  },
+  10_000,
+)
+
+it("kills a command that ignores TERM and keeps starting processes", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "rfa-forking-"))
+  let path = ""
+  try {
+    const attempt = Effect.scoped(
+      Effect.gen(function* () {
+        const boundary = yield* ownedBoundary(cwd)
+        path = boundary.path
+        const loop = "while :; do /bin/true; done"
+        const launch = invocationCommand(boundary, "/bin/sh", [
+          "-c",
+          `trap '' TERM; touch ready; ${`${loop} & `.repeat(4)}wait`,
+        ])
+        Bun.spawn([launch.command, ...launch.args], { cwd })
+        while (!(yield* Effect.promise(() => exists(join(cwd, "ready")))))
+          yield* Effect.sleep("10 millis")
+        yield* Effect.sleep("100 millis")
+      }),
+    )
+    const finished = await Promise.race([
+      Effect.runPromise(attempt).then(() => true),
+      Bun.sleep(4_000).then(() => false),
+    ])
+    expect(finished).toBe(true)
+    expect(await exists(path)).toBe(false)
+  } finally {
+    await writeFile(join(path, "cgroup.kill"), "1").catch(() => {})
+    await rm(cwd, { recursive: true, force: true })
+  }
+}, 10_000)
+
+it("leaves no service running when the startup check chooses direct launch", async () => {
+  const bin = await mkdtemp(join(tmpdir(), "rfa-probe-"))
+  try {
+    // Real OS failure: the service starts, but its cgroup refuses new groups.
+    await writeFile(
+      join(bin, "systemd-run"),
+      `#!/bin/sh
+PATH=\${PATH#*:}
+systemd-run "$@" || exit
+for arg; do case $arg in --unit=*) unit=\${arg#--unit=};; esac; done
+chmod 555 "/sys/fs/cgroup$(systemctl --user show "$unit" -p ControlGroup --value)"
+`,
+      { mode: 0o755 },
+    )
+    const host = Bun.spawn(
+      [process.execPath, join(import.meta.dir, "fixtures/probe-host.ts")],
+      {
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+        stdout: "pipe",
+        stderr: "inherit",
+      },
+    )
+    const { reason, units } = await new Response(host.stdout).json()
+    expect(reason).toContain("EACCES")
+    expect(units).toBe("")
+  } finally {
+    await rm(bin, { recursive: true, force: true })
+  }
+}, 15_000)

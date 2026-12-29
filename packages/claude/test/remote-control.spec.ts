@@ -442,7 +442,7 @@ interactive("Claude interactive turns", () => {
       const pid = Number(await readFile(join(dir, "child"), "utf8"))
       const membership = await readFile(`/proc/${pid}/cgroup`, "utf8")
       const group =
-        /^0::(\/[^\n]+\/rfa-inv-[a-f0-9-]+\.service)\/payload$/m.exec(
+        /^0::(\/[^\n]+\/rfa-owner-[a-f0-9-]+\.service\/rfa-inv-[a-f0-9-]+)$/m.exec(
           membership,
         )?.[1]
       if (!group) throw new Error("Missing test invocation boundary")
