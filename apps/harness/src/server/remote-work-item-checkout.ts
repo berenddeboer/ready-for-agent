@@ -31,7 +31,11 @@ import {
   suspendRecordedMicrovm,
   terminateRecordedMicrovm,
 } from "./remote-checkout.js"
-import { sendCheckoutCredential } from "./remote-checkout-credential.js"
+import {
+  DEPLOY_WORKER_IMAGE,
+  WorkerImageOutdated,
+  sendCheckoutCredential,
+} from "./remote-checkout-credential.js"
 
 const Settings = Schema.fromJsonString(RemoteExecution)
 
@@ -54,6 +58,10 @@ const stepFailure = (error: unknown) =>
     : new LifecycleStepFailedError({
         message:
           error instanceof Error ? error.message : "Remote checkout failed.",
+        // Launching again cannot help until the operator deploys an image.
+        ...(error instanceof WorkerImageOutdated
+          ? { remoteCheckoutLost: true as const }
+          : {}),
       })
 
 /**
@@ -319,6 +327,17 @@ export const remoteWorkItemCheckoutLayer = (options: {
           return true
         })
 
+      /** The MicroVM of a checkout to replace, unless it has ended. */
+      const replaceable = (directory: string | undefined) =>
+        Effect.gen(function* () {
+          const [row] = yield* sql.unsafe<AttemptRow>(
+            `${surviving} AND id = ?`,
+            [machineOfDirectory(directory ?? "") ?? null],
+          )
+          if (row === undefined || (yield* recordExpiry(row))) return undefined
+          return (yield* microvmOf(row)).microvm.attempt
+        })
+
       const disconnect = (checkout: Checkout) => {
         checkout.connection?.close()
         checkout.connection = undefined
@@ -432,13 +451,17 @@ export const remoteWorkItemCheckoutLayer = (options: {
               signal,
             }),
           ).pipe(
-            Effect.mapError((error) =>
-              error instanceof MicrovmEnded
-                ? ended
-                : new Error(
-                    `The remote checkout is not connected: ${error instanceof Error ? error.message : "unknown failure."} Retry connects to it again.`,
-                  ),
-            ),
+            Effect.mapError((error) => {
+              if (error instanceof MicrovmEnded) return ended
+              if (error instanceof WorkerImageOutdated)
+                return new LifecycleStepFailedError({
+                  message: `MicroVM ${row.vm_id} runs an earlier worker image that cannot receive your current GitHub login. ${DEPLOY_WORKER_IMAGE} When this work needs a checkout, Retry replaces the MicroVM, and files and commits on it that were not pushed are lost. It is kept until the replacement works. The Session history and pushed commits are kept.`,
+                  remoteCheckoutLost: true,
+                })
+              return new Error(
+                `The remote checkout is not connected: ${error instanceof Error ? error.message : "unknown failure."} Retry connects to it again.`,
+              )
+            }),
           )
           checkout.login = login
         }).pipe(Effect.mapError(stepFailure))
@@ -530,10 +553,10 @@ export const remoteWorkItemCheckoutLayer = (options: {
                 }),
               ),
         requireReady: (repository) => Effect.asVoid(prerequisites(repository)),
-        launch: ({ workItemId, repository, branch }) =>
-          prerequisites(repository).pipe(
+        launch: ({ workItemId, repository, branch, replaces }) =>
+          Effect.all([prerequisites(repository), replaceable(replaces)]).pipe(
             Effect.mapError(stepFailure),
-            Effect.flatMap(({ settings, openCode, token }) =>
+            Effect.flatMap(([{ settings, openCode, token }, replaced]) =>
               Effect.callback<{ directory: string }, LifecycleStepFailedError>(
                 (resume) => {
                   const interrupted = new AbortController()
@@ -542,6 +565,7 @@ export const remoteWorkItemCheckoutLayer = (options: {
                       settings,
                       project: repository.projectPath,
                       branch,
+                      replaces: replaced,
                       openCode,
                       attemptsDirectory,
                       awsBinary,
@@ -594,11 +618,11 @@ export const remoteWorkItemCheckoutLayer = (options: {
               Effect.mapError(stepFailure),
             ),
           ),
-        terminate: (workItemId) =>
+        terminate: (workItemId, options) =>
           Effect.gen(function* () {
             const attempts = yield* sql.unsafe<AttemptRow>(
-              `${surviving} AND work_item_id = ?`,
-              [workItemId],
+              `${surviving} AND work_item_id = ? AND id IS NOT ?`,
+              [workItemId, machineOfDirectory(options?.except ?? "") ?? null],
             )
             // One that cannot be terminated must not keep the others running.
             const [, failures] = yield* Effect.partition(attempts, (row) => {

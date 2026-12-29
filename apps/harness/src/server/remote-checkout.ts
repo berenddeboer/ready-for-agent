@@ -2,6 +2,10 @@ import { appendFile, mkdir } from "node:fs/promises"
 import { join } from "node:path"
 import { Clock, Effect } from "effect"
 import type { RemoteExecution } from "@ready-for-agent/db-service"
+import {
+  DEPLOY_WORKER_IMAGE,
+  WorkerImageOutdated,
+} from "./remote-checkout-credential.js"
 
 type Fields = Record<string, unknown>
 const object = (value: unknown): Fields =>
@@ -626,6 +630,7 @@ export async function launchRemoteCheckout({
   settings,
   project,
   branch,
+  replaces,
   openCode,
   attemptsDirectory,
   saveAttempt,
@@ -640,6 +645,11 @@ export async function launchRemoteCheckout({
   settings: RemoteExecution
   project: string
   branch: string
+  /**
+   * The outdated MicroVM that this one takes over from. It is only read here:
+   * the caller ends it once the replacement works.
+   */
+  replaces?: { vmId: string; settings: RemoteExecution }
   openCode: OpenCodeApi
   attemptsDirectory: string
   saveAttempt?: SaveAttempt
@@ -697,6 +707,24 @@ export async function launchRemoteCheckout({
     throw new Error(
       "The provisioned MicroVM image does not match the configured size and architecture.",
     )
+  if (replaces) {
+    const old = await aws(
+      awsBinary,
+      replaces.settings,
+      "lambda-microvms",
+      "get-microvm",
+      "--microvm-identifier",
+      replaces.vmId,
+    )
+    if (
+      !hasEnded(String(old.state)) &&
+      old.imageArn === imageArn &&
+      old.imageVersion === version
+    )
+      throw new WorkerImageOutdated(
+        `The active worker image is still version ${version}, which MicroVM ${replaces.vmId} already runs and which cannot receive your current GitHub login. ${DEPLOY_WORKER_IMAGE} MicroVM ${replaces.vmId} was kept. Replacing it discards files and commits that were not pushed.`,
+      )
+  }
 
   signal?.throwIfAborted()
   const attempt = { id: name, settings }
@@ -807,6 +835,13 @@ export async function launchRemoteCheckout({
         setupFailures.get(value) ?? "Unexpected MicroVM bootstrap status.",
       )
     })
+    // Every reconnection sends the login again. An image that cannot receive
+    // it would strand the work at the first suspension, so refuse it now.
+    await sendCredential({
+      url: checkoutUrl,
+      signal,
+      headers: { ...headers, "X-RFA-Project": project },
+    })
 
     const invitation = await fetchLocal({
       method: "POST",
@@ -853,7 +888,10 @@ export async function launchRemoteCheckout({
         `${cause} AWS did not confirm a VM identity for attempt ${name}; a VM may still be running until its configured expiry.`,
       )
     }
-    throw new Error(`${cause} MicroVM ${id} was terminated.`)
+    const message = `${cause} MicroVM ${id} was terminated.`
+    throw error instanceof WorkerImageOutdated
+      ? new WorkerImageOutdated(message)
+      : new Error(message)
   }
 }
 

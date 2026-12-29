@@ -421,6 +421,7 @@ describe("runMigrations", () => {
           { name: "20261224120000_remote_checkout_interval" },
           { name: "20261225120000_remote_checkout_usage_after_reset" },
           { name: "20261225150000_remote_checkout_rates" },
+          { name: "20261229120000_recoverable_outdated_microvm" },
         ])
       }).pipe(Effect.provide(SqliteTest)),
     )

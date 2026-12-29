@@ -15,6 +15,8 @@ import { TestClock } from "effect/testing"
 import {
   AgentBackend,
   AgentBackendExitError,
+  getBuiltInAgentBackend,
+  unsupportedSessionTelemetry,
 } from "@ready-for-agent/agent-backend"
 import { DatabaseTest } from "@ready-for-agent/db/test"
 import { DbService, DbServiceLive } from "@ready-for-agent/db-service"
@@ -43,6 +45,10 @@ import {
   stubLinearServiceLayer,
 } from "@ready-for-agent/work-item-lifecycle"
 import { reconnectRemoteCheckout } from "../src/server/remote-checkout.js"
+import {
+  WorkerImageOutdated,
+  sendCheckoutCredential,
+} from "../src/server/remote-checkout-credential.js"
 import { remoteWorkItemCheckoutLayer } from "../src/server/remote-work-item-checkout.js"
 import { makeMicrovmAws } from "./microvm-aws.fixture.js"
 import { expect, setDefaultTimeout, test } from "bun:test"
@@ -79,6 +85,10 @@ type World = {
   bootstrapFailure: { message: string; startedAt: Date; endedAt: Date } | null
   /** The MicroVM's Machine is connected. */
   online: boolean
+  /** The MicroVM's worker refuses a newer GitHub login. */
+  outdated: boolean
+  /** The active worker image can receive one. */
+  imageDeployed: boolean
   launches: number
   /** GitHub is still running checks. */
   pending: boolean
@@ -137,6 +147,8 @@ const withWorld = async (test: (world: World) => Promise<void>) => {
       createFailure: null,
       bootstrapFailure: null,
       online: true,
+      outdated: false,
+      imageDeployed: true,
       launches: 0,
       review: null,
       unfinishedRun: null,
@@ -263,7 +275,14 @@ const makeLayer = (world: World, baseUrl: string) => {
     Layer.provide(
       remoteWorkItemCheckoutLayer({
         checkouts: {
-          launch: async ({ settings, branch, saveAttempt }) => {
+          launch: async ({ settings, branch, replaces, saveAttempt }) => {
+            if (!world.imageDeployed) {
+              expect(replaces?.vmId).toBe(
+                world.launches === 0 ? undefined : vmId,
+              )
+              throw new WorkerImageOutdated("The image is still outdated.")
+            }
+            world.outdated = false
             world.launches += 1
             const failure = world.bootstrapFailure
             if (failure) {
@@ -316,7 +335,16 @@ const makeLayer = (world: World, baseUrl: string) => {
         reconnect: (microvm) =>
           reconnectRemoteCheckout({
             ...microvm,
-            connectCheckout: async () => connect(),
+            connectCheckout: async () => {
+              await sendCheckoutCredential({
+                token: "ghp_operator",
+                url: "https://microvm.invalid/checkout",
+                headers: {},
+                fetch: async () =>
+                  new Response(null, { status: world.outdated ? 409 : 202 }),
+              })
+              return connect()
+            },
           }),
       }),
     ),
@@ -335,6 +363,16 @@ const makeLayer = (world: World, baseUrl: string) => {
         models: [{ id: "build-model", thinkingLevels: ["low"] }],
         startTurn: (_, input) => act(input),
         continueTurn: (_, input) => act(input),
+        // Not known to be missing, so Retry continues the Session.
+        getSessionTelemetry: ({ backendId, sessionId }) =>
+          Effect.sync(() => {
+            const backend = getBuiltInAgentBackend(backendId)
+            if (!backend) throw new Error(`Unknown backend ${backendId}`)
+            return unsupportedSessionTelemetry(
+              sessionId ?? "",
+              backend.descriptor,
+            )
+          }),
       }),
     ),
     Layer.provideMerge(
@@ -1861,6 +1899,245 @@ test("replaces the MicroVM of a pull request only to repair it", () =>
             `main..${pushedBranch(world)}`,
           ),
         ).toBe("fix: answer\nfeat: answer")
+      }),
+    )
+  }))
+
+/** The Harness was upgraded, and the MicroVM still has the earlier image. */
+const outdate = (world: World) =>
+  Effect.gen(function* () {
+    yield* waitUntilSuspended
+    world.outdated = true
+    world.imageDeployed = false
+  })
+
+/** As recorded before Retry could replace an outdated MicroVM. */
+const parkAsBefore = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient
+  yield* sql.unsafe(
+    `UPDATE step_run SET reason_code = 'handler_failed', reason_message = ?
+     WHERE reason_code = 'remote_checkout_lost'`,
+    [
+      "The remote checkout is not connected: The MicroVM runs an earlier worker image that cannot receive your current GitHub login. Deploy the current worker image, then Reset the Work Item. Retry connects to it again.",
+    ],
+  )
+  const migration = join(
+    import.meta.dir,
+    "../../../packages/db-schema/drizzle/20261229120000_recoverable_outdated_microvm/migration.sql",
+  )
+  yield* sql.unsafe(yield* Effect.promise(() => Bun.file(migration).text()))
+})
+
+for (const pending of ["a failed check", "an automated review"] as const)
+  for (const parked of [false, true])
+    test(`replaces an outdated MicroVM to handle ${pending}${parked ? ", parked before the upgrade" : ""}`, () =>
+      withWorld((world) => {
+        const review = pending === "an automated review"
+        world.checks = [review ? reviewCheck : red]
+        if (review) world.review = reviewed("The answer is wrong.")
+        world.agent.unshift([
+          review ? assessment : "failing checks",
+          async () => {
+            if (world.review && world.checks[0]?.externalId !== "actions-job:1")
+              return reply("PROCESSED")
+            await commitInCheckout(world, "repaired\n")
+            world.checks = [
+              review ? { ...reviewCheck, externalId: "actions-job:2" } : green,
+            ]
+            if (review) world.review = reviewed("All good now.")
+            return reply(review ? "CHECKS_TRIGGERED" : "PROCESSED")
+          },
+        ])
+        return runWorkItem(world, "always", (id) =>
+          Effect.gen(function* () {
+            const lifecycle = yield* WorkItemLifecycle
+            yield* drainTo(id, "investigate_pr_status_checks")
+            const branch = pushedBranch(world)
+            yield* outdate(world)
+            yield* drain(id)
+            if (parked) yield* parkAsBefore
+            const lost = yield* lifecycle.getWorkItem(id)
+            const turns = world.prompts.length
+            expect(lost).toMatchObject({
+              state: "investigate_pr_status_checks",
+              sessionId: "ses_remote",
+            })
+            const { reasonCode, reasonMessage } = lost.stepRuns.at(-1) ?? {}
+            expect(reasonCode).toBe(STEP_RUN_REASON.remoteCheckoutLost)
+            expect(reasonMessage).toMatch(
+              /sandbox deploy.*Retry replaces the MicroVM.*not pushed are.* lost/,
+            )
+            expect(reasonMessage).not.toContain("Reset")
+            yield* expectNoAutonomousReplacement(world, id)
+
+            // Without a compatible image nothing is given up, however often.
+            for (let tries = 0; tries < 2; tries++) {
+              yield* lifecycle.retry(id)
+              const refused = yield* drain(id)
+              expect(refused.state).toBe("create_worktree")
+              expect(refused.stepRuns.at(-1)).toMatchObject({
+                status: "failed",
+                reasonCode: STEP_RUN_REASON.remoteCheckoutLost,
+                reasonMessage: expect.stringContaining(branch),
+              })
+              yield* expectNoAutonomousReplacement(world, id)
+            }
+            expect(world.launches).toBe(1)
+            expect(yield* awsCount(world, "terminate-microvm")).toBe(0)
+            expect(world.prompts).toHaveLength(turns)
+
+            world.imageDeployed = true
+            const retried = yield* lifecycle.retry(id)
+            expect(retried.state).toBe("watch_pr_status_checks")
+            const completed = yield* drain(id)
+            expect(completed).toMatchObject({
+              id,
+              state: "complete",
+              pullRequestNumber: 7,
+              sessionId: "ses_remote",
+            })
+            expect(world.launches).toBe(2)
+            expect(world.github).toEqual([
+              "create draft",
+              "mark ready",
+              "merge",
+            ])
+            expect(pushedBranch(world)).toBe(branch)
+            expect(git(world.remote, "show", `${branch}:answer`)).toBe(
+              "repaired",
+            )
+            expect(
+              completed.stepRuns.filter(({ step }) => step === "implement"),
+            ).toHaveLength(1)
+            expect(
+              completed.stepRuns
+                .slice(0, lost.stepRuns.length)
+                .map(({ id }) => id),
+            ).toEqual(lost.stepRuns.map(({ id }) => id))
+            expect(yield* vmState).toEqual(["TERMINATED", "TERMINATED"])
+          }),
+        )
+      }))
+
+test("finishes without replacing an outdated MicroVM once the pull request is green", () =>
+  withWorld((world) => {
+    world.checks = [red]
+    return runWorkItem(world, "always", (id) =>
+      Effect.gen(function* () {
+        const lifecycle = yield* WorkItemLifecycle
+        yield* drainTo(id, "investigate_pr_status_checks")
+        yield* outdate(world)
+        yield* drain(id)
+        world.checks = [green]
+        yield* lifecycle.retry(id)
+        expect((yield* drain(id)).state).toBe("complete")
+        expect(world.launches).toBe(1)
+        expect(yield* vmState).toEqual(["TERMINATED"])
+      }),
+    )
+  }))
+
+test("keeps a working replacement when the outdated MicroVM cannot be ended", () =>
+  withWorld((world) => {
+    world.checks = [red]
+    world.agent.unshift([
+      "failing checks",
+      async () => {
+        await commitInCheckout(world, "repaired\n")
+        world.checks = [green]
+        return reply("PROCESSED")
+      },
+    ])
+    return runWorkItem(world, "always", (id) =>
+      Effect.gen(function* () {
+        const lifecycle = yield* WorkItemLifecycle
+        yield* drainTo(id, "investigate_pr_status_checks")
+        yield* outdate(world)
+        yield* drain(id)
+        world.imageDeployed = true
+        yield* Effect.promise(() => world.aws.stuck(true))
+        yield* lifecycle.retry(id)
+        // It is not forgotten: the Work Item cannot complete before it ends.
+        const uncleaned = yield* drain(id)
+        expect(uncleaned.state).toBe("local_cleanup")
+        expect(uncleaned.stepRuns.at(-1)?.reasonMessage).toContain(
+          "Could not confirm termination",
+        )
+        expect(world.launches).toBe(2)
+        expect(world.github).toEqual(["create draft", "mark ready", "merge"])
+
+        yield* Effect.promise(() => world.aws.stuck(false))
+        yield* lifecycle.retry(id)
+        expect((yield* drain(id)).state).toBe("complete")
+        expect(yield* vmState).toEqual(["TERMINATED", "TERMINATED"])
+      }),
+    )
+  }))
+
+test("does not claim lost work when the first launch has an outdated image", () =>
+  withWorld((world) => {
+    world.checks = [green]
+    world.imageDeployed = false
+    return runWorkItem(world, "always", (id) =>
+      Effect.gen(function* () {
+        const lifecycle = yield* WorkItemLifecycle
+        const { reasonMessage } = (yield* drain(id)).stepRuns.at(-1) ?? {}
+        expect(reasonMessage).toContain("Implementation has not started")
+        expect(reasonMessage).not.toMatch(/start over|Session/)
+        yield* expectNoAutonomousReplacement(world, id)
+
+        world.imageDeployed = true
+        world.agentFailure = agentFailure()
+        yield* lifecycle.retry(id)
+        expect((yield* drain(id)).state).toBe("implement")
+        // A real backend reports the Session before its turn fails.
+        const sql = yield* SqlClient.SqlClient
+        yield* sql.unsafe("UPDATE work_item SET session_id = 'ses_remote'")
+        // The Session continues in the only checkout it ever had.
+        world.agentFailure = null
+        world.agent.unshift([
+          "Continue only unfinished implementation",
+          () => "Implemented.",
+        ])
+        yield* lifecycle.retry(id)
+        expect((yield* drain(id)).state).toBe("complete")
+        expect(world.launches).toBe(1)
+        expect(world.prompts.map(({ prompt }) => prompt).join()).not.toContain(
+          "was lost and replaced with a fresh clone",
+        )
+      }),
+    )
+  }))
+
+test("keeps unpublished work on an outdated MicroVM until an image is deployed", () =>
+  withWorld((world) => {
+    world.checks = [green]
+    return runWorkItem(world, "always", (id) =>
+      Effect.gen(function* () {
+        const lifecycle = yield* WorkItemLifecycle
+        yield* drainTo(id, "assess_changes")
+        yield* outdate(world)
+        expect((yield* drain(id)).stepRuns.at(-1)?.reasonMessage).toContain(
+          "never pushed, so implementation must start over",
+        )
+        for (let tries = 0; tries < 2; tries++) {
+          yield* lifecycle.retry(id)
+          expect((yield* drain(id)).state).toBe("create_worktree")
+        }
+        expect(yield* awsCount(world, "terminate-microvm")).toBe(0)
+        expect(
+          yield* Effect.promise(() =>
+            Bun.file(join(world.repo, "answer")).text(),
+          ),
+        ).toBe("right\n")
+
+        world.imageDeployed = true
+        yield* lifecycle.retry(id)
+        expect(yield* drain(id)).toMatchObject({
+          state: "complete",
+          sessionId: "ses_remote",
+        })
+        expect(world.launches).toBe(2)
       }),
     )
   }))

@@ -5,6 +5,12 @@ const logFailure = (details: Record<string, unknown>) =>
     Effect.logWarning("Could not send the GitHub login to a MicroVM", details),
   )
 
+/** The worker cannot receive a newer login; only another image can. */
+export class WorkerImageOutdated extends Error {}
+
+export const DEPLOY_WORKER_IMAGE =
+  "Deploy the current worker image with `ready-for-agent sandbox deploy`, then Retry."
+
 /**
  * Send the operator's GitHub token to the checkout service of one MicroVM.
  * The token is only ever the body of this HTTPS request: errors and logs hold
@@ -42,8 +48,8 @@ export async function sendCheckoutCredential({
   if (status === 202) return
   await logFailure({ httpStatus: status })
   if (status === 409)
-    throw new Error(
-      "The MicroVM runs an earlier worker image that cannot receive your current GitHub login. Deploy the current worker image, then Reset the Work Item.",
+    throw new WorkerImageOutdated(
+      `The MicroVM runs an earlier worker image that cannot receive your current GitHub login. ${DEPLOY_WORKER_IMAGE}`,
     )
   if (status === 422)
     throw new Error(

@@ -131,6 +131,10 @@ must start over. Only an explicit Retry provisions a replacement, clones
 the repository, checks out the selected revision, runs bootstrap and
 continues the existing local OpenCode session.
 
+A MicroVM whose worker image cannot receive the current GitHub login is
+recovered the same way once the operator has deployed another image. It
+still exists, so it is terminated only after its replacement works.
+
 On successful completion the Harness terminates the MicroVM immediately
 and keeps the local session history, logs and statistics.
 

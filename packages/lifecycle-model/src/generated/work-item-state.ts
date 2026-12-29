@@ -150,7 +150,7 @@ export const STEP_RUN_REASON = {
   prStatusChecksUnresolved: "pr_status_checks_unresolved",
   /** Automatic Provider Recovery stopped because elapsed waiting from the episode start exceeded the configured maximum. The Session and worktree are retained for explicit Retry. */
   providerRecoveryExhausted: "provider_recovery_exhausted",
-  /** The Step Run needed the remote checkout of an Implement Remotely Work Item, but its machine has ended, so unpushed work is lost. Session history and pushed commits remain. Only an explicit Retry may replace the checkout; Autonomous Retry does not. */
+  /** The Step Run needed the remote checkout of an Implement Remotely Work Item, but its machine has ended, so unpushed work is lost, or its machine or the deployed worker image is too old to receive the current GitHub login, so unpushed work is lost once the checkout is replaced. Session history and pushed commits remain. Only an explicit Retry may replace the checkout; Autonomous Retry does not. */
   remoteCheckoutLost: "remote_checkout_lost",
   /** The Step Run was cancelled because the operator reset the Work Item. */
   reset: "reset",
@@ -213,7 +213,7 @@ export const STEP_RUN_REASON_DEFINITIONS = {
   pr_merged: "Confirmed Work Item PR merge outcome, used when a Step Run is cancelled because the PR merged before it finished, or a successful Step Run advances to local cleanup after Issue revalidation finds the Issue closed or missing and the owned PR already merged.",
   pr_status_checks_unresolved: "Watch PR Status Checks stopped because the status-check observation did not resolve.",
   provider_recovery_exhausted: "Automatic Provider Recovery stopped because elapsed waiting from the episode start exceeded the configured maximum. The Session and worktree are retained for explicit Retry.",
-  remote_checkout_lost: "The Step Run needed the remote checkout of an Implement Remotely Work Item, but its machine has ended, so unpushed work is lost. Session history and pushed commits remain. Only an explicit Retry may replace the checkout; Autonomous Retry does not.",
+  remote_checkout_lost: "The Step Run needed the remote checkout of an Implement Remotely Work Item, but its machine has ended, so unpushed work is lost, or its machine or the deployed worker image is too old to receive the current GitHub login, so unpushed work is lost once the checkout is replaced. Session history and pushed commits remain. Only an explicit Retry may replace the checkout; Autonomous Retry does not.",
   reset: "The Step Run was cancelled because the operator reset the Work Item.",
   review_accepted: "A successful Review that accepted low-severity remediation without a full rerun.",
   review_applying_findings: "Mid-run: Review is applying findings with the build model.",
@@ -585,6 +585,12 @@ export const LIFECYCLE_TRANSITIONS = [
   },
   {
     from: "create_worktree",
+    to: "create_worktree",
+    guard: "retry_remote_checkout_lost_without_pr",
+    reasonCode: "remote_checkout_lost",
+  },
+  {
+    from: "create_worktree",
     to: "failed",
     guard: "blocked_issue_became_invalid",
     reasonCode: "handler_failed",
@@ -629,6 +635,12 @@ export const LIFECYCLE_TRANSITIONS = [
     from: "create_worktree",
     to: "watch_pr_status_checks",
     guard: "remote_checkout_replaced_with_pr",
+    reasonCode: "remote_checkout_lost",
+  },
+  {
+    from: "create_worktree",
+    to: "watch_pr_status_checks",
+    guard: "retry_remote_checkout_lost_with_pr",
     reasonCode: "remote_checkout_lost",
   },
   {
