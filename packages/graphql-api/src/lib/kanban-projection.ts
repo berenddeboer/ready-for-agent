@@ -1,23 +1,22 @@
 /**
- * Server-owned Kanban projection: lane membership, source windows, and
- * per-lane ordering. Shared by GraphQL `kanbanStatus`, the visual board, and
- * CLI status so lane meaning cannot drift between clients.
+ * Server-owned Kanban projection: lane membership and per-lane ordering of
+ * the Work Items selected by WorkItemLifecycle.listKanbanWorkItems. Shared by
+ * GraphQL `kanbanStatus`, the visual board, and CLI status so lane meaning
+ * cannot drift between clients.
  *
  * Lane rules match `docs/kanban.md`. Status and state comparisons are
  * case-insensitive so domain (lowercase) and GraphQL (uppercase) shapes both
  * classify correctly. Waiting for CI Repair holds a merge, so it stays in PR.
  */
 import {
-  JOBS_COMPLETED_WINDOW_MS,
   type WorkItemRecord,
   type WorkItemState,
   isJobsCompletedWorkItemState,
-  isJobsFailedWorkItem,
   isJobsWorkingWorkItem,
 } from "@ready-for-agent/work-item-lifecycle"
 
 /**
- * Board and Jobs membership. A CI Repair Work Item is not an Issue, so it is
+ * Jobs membership. A CI Repair Work Item is not an Issue, so it is
  * presented on its own rather than matched through Issue native identity.
  * Issue-origin rows keep the existing relevance rule.
  */
@@ -29,9 +28,6 @@ export const includeWorkItemOnIssueBoard = (
   isJobsCompletedWorkItemState(workItem.state) ||
   isJobsWorkingWorkItem(workItem) ||
   relevantNativeIds.has(workItem.issueSource.nativeId)
-
-/** Globally newest terminal failures included in the Kanban source set. */
-export const KANBAN_FAILED_LIMIT = 15
 
 const KANBAN_LANE_IDS = [
   "QUEUE",
@@ -138,14 +134,6 @@ export function kanbanLaneFor(workItem: {
   return "PR"
 }
 
-type SourceMembershipItem = {
-  readonly id: string
-  readonly state: WorkItemState
-  readonly failureCode?: string | null
-  readonly createdAt: Date
-  readonly stateReadyAt: Date
-}
-
 const newestCreatedFirst = <T extends { readonly createdAt: Date }>(
   items: readonly T[],
 ): T[] =>
@@ -163,38 +151,13 @@ const newestStateReadyFirst = <T extends { readonly stateReadyAt: Date }>(
         right.stateReadyAt.getTime() - left.stateReadyAt.getTime(),
     )
 
-/**
- * Shared Kanban source set: all working Work Items, the globally newest
- * {@link KANBAN_FAILED_LIMIT} terminal failures, and Complete/Abandoned items
- * with stateReadyAt in the rolling previous 24 hours. Deduplicated by id.
- * {@link nowMs} is the observation instant, in epoch milliseconds.
- * Callers apply an optional Repository filter after this set is built.
- */
-export function buildKanbanSourceSet<T extends SourceMembershipItem>(
-  workItems: readonly T[],
-  nowMs: number,
-): readonly T[] {
-  const working = workItems.filter(isJobsWorkingWorkItem)
-  const failed = newestCreatedFirst(
-    workItems.filter(isJobsFailedWorkItem),
-  ).slice(0, KANBAN_FAILED_LIMIT)
-  const windowStartMs = nowMs - JOBS_COMPLETED_WINDOW_MS
-  const completed = workItems.filter(
-    (item) =>
-      isJobsCompletedWorkItemState(item.state) &&
-      item.stateReadyAt.getTime() >= windowStartMs,
-  )
-
-  const byId = new Map<string, T>()
-  for (const item of [...working, ...failed, ...completed]) {
-    byId.set(item.id, item)
-  }
-  return [...byId.values()]
-}
-
-export type KanbanProjectableItem = SourceMembershipItem & {
+export type KanbanProjectableItem = {
+  readonly id: string
   readonly repositoryId: string
+  readonly state: WorkItemState
   readonly status: string
+  readonly createdAt: Date
+  readonly stateReadyAt: Date
 }
 
 export type ProjectedKanbanLane<T extends KanbanProjectableItem> = {

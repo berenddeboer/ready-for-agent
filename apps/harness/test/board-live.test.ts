@@ -3,7 +3,7 @@ import {
   QueryObserver,
   environmentManager,
 } from "@tanstack/react-query"
-import { buildKanbanSourceSet } from "../../../packages/graphql-api/src/lib/kanban-projection.js"
+import { KANBAN_FAILED_LIMIT } from "@ready-for-agent/work-item-lifecycle/jobs-completed-window"
 import { committedPullRequestsCountQuery } from "../src/committed-pr-dashboard.js"
 import { createConfigQuery } from "../src/config-query.js"
 import {
@@ -156,9 +156,12 @@ test("a filtered lane reflects the server's global failure window and count", as
   const fetchSpy = spyOn(globalThis, "fetch")
   try {
     for (const size of [15, 16]) {
-      const workItems = buildKanbanSourceSet(failures.slice(0, size), 16).map(
-        (workItem) => ({ workItem }),
-      )
+      // The server sends its globally newest failures, newest first.
+      const workItems = failures
+        .slice(0, size)
+        .reverse()
+        .slice(0, KANBAN_FAILED_LIMIT)
+        .map((workItem) => ({ workItem }))
       fetchSpy.mockResolvedValueOnce(
         Response.json({
           data: {

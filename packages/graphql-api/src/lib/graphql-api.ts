@@ -91,7 +91,6 @@ import {
   suspendRepositoryPolling,
 } from "./issue-polling.js"
 import {
-  buildKanbanSourceSet,
   includeWorkItemOnIssueBoard,
   projectKanbanLanes,
 } from "./kanban-projection.js"
@@ -1632,40 +1631,10 @@ export const createGraphqlApi = <R>(
                   })
                 }
 
-                // Shared global source set first; optional Repository filter
-                // applies after failed/completed windows are built.
-                const perRepository = yield* Effect.forEach(
-                  repositories,
-                  (repository) =>
-                    Effect.gen(function* () {
-                      const [workItems, issues] = yield* Effect.all([
-                        lifecycle.listWorkItemsForRepository(repository.id),
-                        db.listIssues(repository.id, { includeBacklog: true }),
-                      ])
-                      const relevantNativeIds = new Set(
-                        issues.map(
-                          (issue) => persistedIssueIdentity(issue).nativeId,
-                        ),
-                      )
-                      return workItems.filter((workItem) =>
-                        includeWorkItemOnIssueBoard(
-                          workItem,
-                          relevantNativeIds,
-                        ),
-                      )
-                    }),
-                  { concurrency: "unbounded" },
+                const visible = yield* lifecycle.listKanbanWorkItems(
+                  filterRepositoryId ?? undefined,
                 )
-                const nowMs = yield* Clock.currentTimeMillis
                 const episodes = yield* db.listProviderRecoveryEpisodes
-                const source = buildKanbanSourceSet(perRepository.flat(), nowMs)
-                const visible =
-                  filterRepositoryId === null
-                    ? source
-                    : source.filter(
-                        (workItem) =>
-                          workItem.repositoryId === filterRepositoryId,
-                      )
                 const repositoryById = new Map<
                   string,
                   (typeof repositories)[number]
@@ -1692,7 +1661,6 @@ export const createGraphqlApi = <R>(
                         workItem,
                         toProviderRecoverySnapshot(episode),
                       ),
-                      failureCode: workItem.failureCode,
                       createdAt: workItem.createdAt,
                       stateReadyAt: workItem.stateReadyAt,
                       repository,

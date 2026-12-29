@@ -19,6 +19,7 @@ import {
   COMPLETED_WORK_ITEMS_MAX_PAGE_SIZE,
   JOBS_COMPLETED_WINDOW_HOURS,
   JOBS_COMPLETED_WINDOW_MS,
+  KANBAN_FAILED_LIMIT,
 } from "./jobs-completed-window.js"
 
 export type {
@@ -42,6 +43,7 @@ export {
   DEFAULT_LIFECYCLE_MAX_DURATIONS,
   JOBS_COMPLETED_WINDOW_HOURS,
   JOBS_COMPLETED_WINDOW_MS,
+  KANBAN_FAILED_LIMIT,
   type LifecycleMaxDurations,
   OperationalLifecycleStep,
   TERMINAL_WORK_ITEM_STATES,

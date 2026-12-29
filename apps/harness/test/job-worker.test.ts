@@ -407,6 +407,7 @@ const queueLayer = (
       getWorkItem: unused,
       listWorkItemsForIssue: unused,
       listWorkItemsForRepository: () => Effect.succeed([]),
+      listKanbanWorkItems: () => Effect.succeed([]),
       listCompletedWorkItems: () =>
         Effect.succeed({ items: [], page: 1, pageSize: 20, totalCount: 0 }),
       ownsSessionId: () => Effect.succeed(false),
@@ -2474,6 +2475,7 @@ describe("Job worker", () => {
           getWorkItem: unused,
           listWorkItemsForIssue: unused,
           listWorkItemsForRepository: () => Effect.succeed([]),
+          listKanbanWorkItems: () => Effect.succeed([]),
           listCompletedWorkItems: () =>
             Effect.succeed({ items: [], page: 1, pageSize: 20, totalCount: 0 }),
           ownsSessionId: () => Effect.succeed(false),
@@ -2742,6 +2744,7 @@ describe("Job worker", () => {
           getWorkItem: unused,
           listWorkItemsForIssue: unused,
           listWorkItemsForRepository: () => Effect.succeed([]),
+          listKanbanWorkItems: () => Effect.succeed([]),
           listCompletedWorkItems: () =>
             Effect.succeed({ items: [], page: 1, pageSize: 20, totalCount: 0 }),
           ownsSessionId: () => Effect.succeed(false),
@@ -2838,6 +2841,7 @@ describe("Job worker", () => {
           getWorkItem: unused,
           listWorkItemsForIssue: unused,
           listWorkItemsForRepository: () => Effect.succeed([]),
+          listKanbanWorkItems: () => Effect.succeed([]),
           listCompletedWorkItems: () =>
             Effect.succeed({ items: [], page: 1, pageSize: 20, totalCount: 0 }),
           ownsSessionId: () => Effect.succeed(false),
@@ -3003,6 +3007,7 @@ describe("Job worker", () => {
           getWorkItem: unused,
           listWorkItemsForIssue: unused,
           listWorkItemsForRepository: () => Effect.succeed([]),
+          listKanbanWorkItems: () => Effect.succeed([]),
           listCompletedWorkItems: () =>
             Effect.succeed({ items: [], page: 1, pageSize: 20, totalCount: 0 }),
           ownsSessionId: () => Effect.succeed(false),
@@ -3213,6 +3218,7 @@ describe("Job worker", () => {
           getWorkItem: unused,
           listWorkItemsForIssue: unused,
           listWorkItemsForRepository: () => Effect.succeed([]),
+          listKanbanWorkItems: () => Effect.succeed([]),
           listCompletedWorkItems: () =>
             Effect.succeed({ items: [], page: 1, pageSize: 20, totalCount: 0 }),
           ownsSessionId: () => Effect.succeed(false),

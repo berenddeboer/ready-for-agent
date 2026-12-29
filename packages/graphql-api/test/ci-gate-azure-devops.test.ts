@@ -325,6 +325,7 @@ describe("Azure DevOps Repository CI Gate", () => {
       getWorkItem: unused,
       listWorkItemsForIssue: unused,
       listWorkItemsForRepository: () => Effect.succeed([]),
+      listKanbanWorkItems: () => Effect.succeed([]),
       listCompletedWorkItems: unused,
       ownsSessionId: () => Effect.succeed(false),
       findWorkItemBySessionId: unused,
