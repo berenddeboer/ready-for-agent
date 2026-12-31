@@ -24,6 +24,7 @@ import {
   githubCliLoginRemedy,
   isGitHubThrottledError,
   makeGitHubServiceFromToken,
+  makeWorkflowRunPageCache,
   resolveGitHubCliToken,
 } from "@ready-for-agent/github-service"
 import {
@@ -94,6 +95,8 @@ export const ambientGitHubLayer = (options: {
       const db = yield* DbService
       const layerScope = yield* Effect.scope
       const clock = yield* Clock.Clock
+      // Each operation builds its own service, so the pages must outlive them.
+      const workflowRunPages = makeWorkflowRunPageCache()
       const makeService =
         options.makeService ??
         ((
@@ -106,6 +109,7 @@ export const ambientGitHubLayer = (options: {
             undefined,
             observeThrottle,
             () => clock.currentTimeMillisUnsafe(),
+            workflowRunPages,
           ))
 
       const injectedResolveToken = options.resolveToken

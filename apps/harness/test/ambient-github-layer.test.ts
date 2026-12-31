@@ -1,7 +1,7 @@
 import * as BunChildProcessSpawner from "@effect/platform-bun/BunChildProcessSpawner"
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import * as BunPath from "@effect/platform-bun/BunPath"
-import { expect, it } from "@effect/vitest"
+import { expect, it, vi } from "@effect/vitest"
 import {
   Clock,
   Deferred,
@@ -160,6 +160,46 @@ const listReadyIssues = Effect.gen(function* () {
   const github = yield* GitHubService
   return yield* github.listReadyIssues(repository)
 })
+
+it.effect("revalidates CI Gate workflow runs across operations", () =>
+  Effect.gen(function* () {
+    const validators: Array<string | null> = []
+    yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        vi
+          .spyOn(globalThis, "fetch")
+          .mockImplementation(async (input, init) => {
+            if (!String(input).includes("/actions/workflows/")) {
+              return Response.json({ default_branch: "main" })
+            }
+            const validator = new Headers(init?.headers).get("if-none-match")
+            validators.push(validator)
+            return validator === null
+              ? Response.json({ workflow_runs: [] }, { headers: { etag: "a" } })
+              : new Response(null, { status: 304 })
+          }),
+      ),
+      (spy) => Effect.sync(() => spy.mockRestore()),
+    )
+    yield* Effect.gen(function* () {
+      const github = yield* GitHubService
+      const observe = github.observeCiGate(repository, {
+        definitionIdentities: ["1"],
+        lastRunIdentities: {},
+      })
+      yield* observe
+      yield* observe
+    }).pipe(
+      Effect.provide(
+        ambientGitHubLayer({
+          workspaceRoot: "/workspace",
+          resolveToken: async () => "token",
+        }).pipe(Layer.provide(processLayer)),
+      ),
+    )
+    expect(validators).toEqual([null, "a"])
+  }),
+)
 
 it.effect(
   "probes a terminal ambient outage and wakes GitHub repositories on recovery",
