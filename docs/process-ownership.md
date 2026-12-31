@@ -94,6 +94,11 @@ cleanup. Other commands in the same service are not affected. Descendants
 holding stdout/stderr open are killed on main-process exit, so inherited pipes
 cannot prevent normal release.
 
+A process blocked in the kernel can delay freezing. The Harness waits at most a
+quarter of the grace period for it, then signals without a complete freeze. A
+process forked at that moment can miss SIGTERM and be killed when the grace
+period ends, or a new helper can still receive SIGTERM.
+
 Finalizers are awaited before returning to lifecycle scheduling. If emptiness
 cannot be verified, structured error diagnostics include the worktree and exact
 service and cgroup; the worktree is blocked from launching another invocation
