@@ -33,9 +33,25 @@ import {
   type PowerSource,
   readPowerSource,
 } from "../src/server/power-source.js"
-import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  setDefaultTimeout,
+  test,
+} from "bun:test"
+
+// Up to an hour of simulated polling uses real database work, which takes
+// several times longer when CI runs other test files on the same cores.
+setDefaultTimeout(20_000)
 
 const minutes = (count: number) => count * 60_000
+/**
+ * Discoveries at 0, 2, 6 and 14 minutes reach the longest delay. Each waits for
+ * the next poll, so the last one can be two minutes later.
+ */
+const untilQuiet = minutes(17)
 const start = Date.parse("2026-12-29T08:00:00Z")
 
 let dispose: (() => Promise<void>) | undefined
@@ -168,7 +184,9 @@ const harness = async (
   )
   const worker = runtime.runFork(
     runJobWorker({
-      idlePollInterval: Duration.seconds(2),
+      // Idle polls are most of the work. With 20% jitter this still polls
+      // within every 5-second step.
+      idlePollInterval: Duration.seconds(4),
       samplePollingDelay: Effect.succeed(Duration.seconds(37)),
       cadence,
     }),
@@ -254,7 +272,7 @@ describe("the normal cadence returns", () => {
   }
   const quietHarness = async () => {
     const quiet = await harness()
-    await quiet.during(minutes(30))
+    await quiet.during(untilQuiet)
     expect((await quiet.during(45_000)).discoveries).toBe(0)
     return quiet
   }
@@ -353,6 +371,13 @@ describe("the normal cadence returns", () => {
 
   test("after a manual refresh finds changed Issues, which always runs at once", async () => {
     const quiet = await quietHarness()
+    // Keep the scheduled poll out of both 5-second windows below.
+    const now = await quiet.runtime.runPromise(
+      TestClock.testClockWith((clock) => clock.currentTimeMillis),
+    )
+    await quiet.runtime.runPromise(
+      quiet.sql`UPDATE job_queue SET available_at=${now + 30_000}`,
+    )
     const refresh = () =>
       quiet.runtime.runPromise(enqueueRefreshRepositoryJob(quiet.id))
     await refresh()
@@ -417,7 +442,7 @@ test("failures keep their backoff and throttling keeps the provider deadline", a
 
 test("removing the credential stops polling and adding it starts at once", async () => {
   const quiet = await harness()
-  await quiet.during(minutes(30))
+  await quiet.during(untilQuiet)
   await quiet.runtime.runPromise(suspendRepositoryPolling(quiet.id))
   expect(await quiet.during(minutes(15))).toMatchObject({
     discoveries: 0,
