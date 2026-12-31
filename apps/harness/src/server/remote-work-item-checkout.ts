@@ -22,6 +22,7 @@ import {
   RemoteExecutionUnavailableError,
   microvmRates,
 } from "@ready-for-agent/work-item-lifecycle"
+import type { ConnectAws } from "./microvm-aws.js"
 import {
   type MachineConnection,
   MicrovmEnded,
@@ -128,7 +129,7 @@ export const remoteWorkItemCheckoutLayer = (options: {
   /** The operator's current GitHub CLI token for github.com. */
   readonly githubToken: Effect.Effect<string, GitHubRequestError>
   readonly attemptsDirectory: string
-  readonly awsBinary?: string
+  readonly aws?: ConnectAws
   readonly reconnect?: typeof reconnectRemoteCheckout
   /** False when another Harness may be using the recorded MicroVMs. */
   readonly reconcile?: boolean
@@ -138,7 +139,7 @@ export const remoteWorkItemCheckoutLayer = (options: {
     Effect.gen(function* () {
       const db = yield* DbService
       const sql = yield* SqlClient.SqlClient
-      const { attemptsDirectory, awsBinary } = options
+      const { attemptsDirectory, aws } = options
       const reconnect = options.reconnect ?? reconnectRemoteCheckout
       const scope = yield* Effect.scope
       const runPromise = Effect.runPromiseWith(yield* Effect.context<never>())
@@ -307,7 +308,7 @@ export const remoteWorkItemCheckoutLayer = (options: {
             microvm: {
               attempt: { id: row.id, settings, vmId: row.vm_id },
               attemptsDirectory,
-              awsBinary,
+              aws,
               saveAttempt: saveAttempt(),
             },
           }
@@ -568,7 +569,7 @@ export const remoteWorkItemCheckoutLayer = (options: {
                       replaces: replaced,
                       openCode,
                       attemptsDirectory,
-                      awsBinary,
+                      aws,
                       signal: interrupted.signal,
                       saveAttempt: saveAttempt(workItemId),
                       sendCredential: (request) =>

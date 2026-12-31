@@ -10,6 +10,12 @@ import {
   suspendRecordedMicrovm,
 } from "../src/server/remote-checkout.js"
 import { sendCheckoutCredential } from "../src/server/remote-checkout-credential.js"
+import {
+  AwsFailure,
+  type AwsRequest,
+  fakeAws,
+  seconds,
+} from "./microvm-aws.fixture.js"
 import { expect, spyOn, test } from "bun:test"
 
 const token = "synthetic_github_token"
@@ -35,8 +41,6 @@ async function scenario(mode: string) {
   const root = await mkdtemp(join(tmpdir(), "rfa-microvm-test-"))
   const originalPath = process.env.PATH ?? ""
   const scope = makeRemoteCheckoutScope()
-  const timestamp = (value: string) =>
-    mode === "wire-timestamps" ? Date.parse(value) / 1000 : value
   let shutdown: Promise<void> | undefined
   const terminationFails = mode === "cleanup" || mode === "shutdown-cleanup"
   const notLaunched = mode === "missing-image" || mode === "replace-same-image"
@@ -57,16 +61,79 @@ async function scenario(mode: string) {
     shutdown = scope.dispose()
     void shutdown.catch(() => undefined)
   }
+  const calls: AwsRequest[] = []
+  const called = (action: string) =>
+    calls.filter((call) => call.action === action)
+  let vmState = "RUNNING"
+  const aws = fakeAws((request) => {
+    calls.push(request)
+    const { action, resource, body } = request
+    const image = { imageArn: arn }
+    if (action === "GetMicrovm" && resource === "mvm-old")
+      return {
+        ...image,
+        state: "SUSPENDED",
+        imageVersion: mode === "replace-same-image" ? "1.0" : "0.9",
+      }
+    switch (action) {
+      case "GetCallerIdentity":
+        return "123456789012"
+      case "GetMicrovmImage":
+        // AWS looks images up by ARN and refuses their names.
+        if (resource !== arn) throw new AwsFailure("ValidationException")
+        return mode === "missing-image"
+          ? {}
+          : { ...image, latestActiveImageVersion: "1.0" }
+      case "GetMicrovmImageVersion":
+        return {
+          cpuConfigurations: [{ architecture: "ARM_64" }],
+          resources: [{ minimumMemoryInMiB: 4096 }],
+        }
+      case "RunMicrovm": {
+        const [first] = called(action)
+        if (mode === "recover-launch" || launchUnconfirmed) {
+          if (first === request) throw new Error("connection lost")
+          expect(body).toBe(first?.body ?? "")
+          if (launchUnconfirmed) {
+            startShutdown()
+            throw new Error("connection lost")
+          }
+        }
+        return { microvmId: id, state: "PENDING" }
+      }
+      case "GetMicrovm":
+        return vmState === "TERMINATED"
+          ? {
+              state: vmState,
+              terminatedAt: seconds(new Date("2026-12-23T00:01:00Z")),
+            }
+          : {
+              state: vmState,
+              startedAt: seconds(new Date("2026-12-23T00:00:00Z")),
+              endpoint: `${endpointHost}${mode === "untrusted-endpoint" ? ".example.com" : ""}`,
+            }
+      case "CreateMicrovmAuthToken":
+        return { authToken: { "X-aws-proxy-auth": "synthetic.aws.token" } }
+      case "SuspendMicrovm":
+        vmState = "SUSPENDED"
+        return {}
+      case "ResumeMicrovm":
+        vmState = "RUNNING"
+        return {}
+      case "TerminateMicrovm":
+        if (terminationFails) throw new AwsFailure(token, 500)
+        vmState = "TERMINATED"
+        return {}
+      default:
+        throw new AwsFailure("ValidationException")
+    }
+  })
   let machine = ""
   let paired = false
   const api = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(request, server) {
-      if (launchUnconfirmed && new URL(request.url).pathname === "/shutdown") {
-        startShutdown()
-        return new Response(null, { status: 204 })
-      }
       if (request.headers.has("upgrade") && server.upgrade(request)) return
       if (request.method === "POST") {
         const body = await request.json()
@@ -149,51 +216,6 @@ ${mode === "failed-bootstrap" ? `cat "$HOME/../.github-token" >&2; exit 27` : "t
       )
       runGit(source, "switch", "-q", "integration")
     }
-    await script(
-      join(host, "aws"),
-      `#!/bin/sh
-printf '%s\\n' "$*" >> '${join(host, "calls")}'
-case "$*" in
-  # AWS looks images up by ARN and refuses their names.
-  *"--image-identifier "[!a]*) echo '{"Code":"ValidationException"}' >&2; exit 254 ;;
-esac
-case "$*" in
-  *" get-microvm --microvm-identifier mvm-old "*)
-    echo '{"state":"SUSPENDED","imageArn":"${arn}","imageVersion":"${mode === "replace-same-image" ? "1.0" : "0.9"}"}'; exit 0 ;;
-esac
-case "$2" in
-  get-caller-identity) echo '{"Account":"123456789012"}' ;;
-  get-microvm-image) ${mode === "missing-image" ? "echo '{}' ;; #" : ""} echo '{"imageArn":"${arn}","latestActiveImageVersion":"1.0"}' ;;
-  get-microvm-image-version) echo '{"cpuConfigurations":[{"architecture":"ARM_64"}],"resources":[{"minimumMemoryInMiB":4096}]}' ;;
-  run-microvm)
-    if [ '${mode}' = recover-launch ] || [ '${mode}' = shutdown-unconfirmed-launch ]; then
-      previous='${join(host, "launch-request")}'
-      if [ ! -f "$previous" ]; then
-        printf '%s' "$*" > "$previous"
-        exit 1
-      fi
-      [ "$(cat "$previous")" = "$*" ] || exit 9
-      if [ '${mode}' = shutdown-unconfirmed-launch ]; then
-        '${process.execPath}' -e 'await fetch("${api.url.origin}/shutdown")'
-        exit 1
-      fi
-    fi
-    echo '{"microvmId":"${id}","state":"PENDING"}' ;;
-  get-microvm)
-    if test -f '${join(host, "terminated")}'; then
-      echo '{"state":"TERMINATED","terminatedAt":${JSON.stringify(timestamp("2026-12-23T00:01:00Z"))}}'
-    else
-      state=$(cat '${join(host, "vm-state")}' 2>/dev/null || echo RUNNING)
-      echo '{"state":"'$state'","startedAt":${JSON.stringify(timestamp("2026-12-23T00:00:00Z"))},"endpoint":"${endpointHost}${mode === "untrusted-endpoint" ? ".example.com" : ""}"}'
-    fi ;;
-  create-microvm-auth-token) echo '{"authToken":{"X-aws-proxy-auth":"synthetic.aws.token"}}' ;;
-  suspend-microvm) echo SUSPENDED > '${join(host, "vm-state")}' ;;
-  resume-microvm) echo RUNNING > '${join(host, "vm-state")}' ;;
-  terminate-microvm) ${terminationFails ? "echo '\"synthetic_github_token\"' >&2; exit 1 ;; #" : ""} touch '${join(host, "terminated")}' ;;
-  *) exit 8 ;;
-esac
-`,
-    )
     await script(
       join(guest, "git"),
       `#!/bin/sh
@@ -361,7 +383,7 @@ if (${mode === "relay-backpressure"}) {
       openCode: { baseUrl: api.url.origin, headers: {} },
       attemptsDirectory: join(host, "attempts"),
       network,
-      awsBinary: join(host, "aws"),
+      aws,
       sendCredential: send(token),
     })
     const failure = new Map([
@@ -421,7 +443,7 @@ if (${mode === "relay-backpressure"}) {
         attempt: { id: checkout.directory.split(":")[0], settings, vmId: id },
         attemptsDirectory: join(host, "attempts"),
         saveAttempt: async () => undefined,
-        awsBinary: join(host, "aws"),
+        aws,
       }
       const reconnect = () =>
         reconnectRemoteCheckout({
@@ -470,25 +492,42 @@ if (${mode === "relay-backpressure"}) {
       replacement.close()
       await checkout.dispose()
     }
-    const calls = await Bun.file(join(host, "calls")).text()
+    for (const { profile, region } of calls)
+      expect({ profile, region }).toEqual({
+        profile: "runtime",
+        region: "ap-southeast-2",
+      })
     if (notLaunched) {
-      expect(calls).not.toContain(" run-microvm ")
+      expect(called("RunMicrovm")).toEqual([])
       expect(sends).toBe(0)
       return
     }
-    expect(calls.match(/ run-microvm /g)).toHaveLength(
+    const runs = called("RunMicrovm")
+    expect(runs).toHaveLength(
       mode === "recover-launch" || launchUnconfirmed ? 2 : 1,
     )
-    expect(calls.match(/ terminate-microvm /g) ?? []).toHaveLength(
-      launchUnconfirmed ? 0 : 1,
-    )
-    expect(calls).toContain("--maximum-duration-in-seconds 1234")
-    expect(calls).toContain(`--image-identifier ${arn} --image-version 1.0`)
-    expect(calls).toContain("--profile=runtime --region ap-southeast-2")
-    if (mode === "untrusted-endpoint")
-      expect(calls).not.toContain("create-microvm-auth-token")
-    else if (!launchUnconfirmed)
-      expect(calls).toContain("--expiration-in-minutes 20 --allowed-ports")
+    expect(JSON.parse(runs[0]?.body ?? "")).toEqual({
+      clientToken: expect.stringMatching(/^rfa-/),
+      imageIdentifier: arn,
+      imageVersion: "1.0",
+      maximumDurationInSeconds: 1234,
+      ingressNetworkConnectors: [
+        "arn:aws:lambda:ap-southeast-2:aws:network-connector:aws-network-connector:HTTP_INGRESS",
+      ],
+      egressNetworkConnectors: [
+        "arn:aws:lambda:ap-southeast-2:aws:network-connector:aws-network-connector:INTERNET_EGRESS",
+      ],
+      logging: { disabled: {} },
+    })
+    expect(called("TerminateMicrovm")).toHaveLength(launchUnconfirmed ? 0 : 1)
+    const tokens = called("CreateMicrovmAuthToken")
+    if (mode === "untrusted-endpoint" || launchUnconfirmed)
+      expect(tokens).toEqual([])
+    else
+      expect(JSON.parse(tokens[0]?.body ?? "")).toEqual({
+        expirationInMinutes: 20,
+        allowedPorts: [{ port: 8080 }],
+      })
     expect(sends).toBe(
       mode === "aws-auth" || mode === "untrusted-endpoint" || launchUnconfirmed
         ? 0
@@ -501,7 +540,7 @@ if (${mode === "relay-backpressure"}) {
     // A checkout that could not be prepared keeps no credential.
     if (["missing-task", "failed-bootstrap", "github-auth"].includes(mode))
       expect(await Bun.file(join(root, ".github-token")).exists()).toBe(false)
-    expect(await Bun.file(join(host, "terminated")).exists()).toBe(
+    expect(vmState === "TERMINATED").toBe(
       !terminationFails && !launchUnconfirmed,
     )
     const journals = await readdir(join(host, "attempts"))
@@ -519,7 +558,12 @@ if (${mode === "relay-backpressure"}) {
     }
     worker.kill()
     await worker.exited
-    const diagnostics = [journal, calls, report, ...(await workerOutput)]
+    const diagnostics = [
+      journal,
+      JSON.stringify(calls),
+      report,
+      ...(await workerOutput),
+    ]
     for (const secret of [token, nextToken])
       expect(diagnostics.join("")).not.toContain(secret)
   } finally {
@@ -535,7 +579,6 @@ for (const mode of [
   "success",
   "pushed-branch",
   "relay-backpressure",
-  "wire-timestamps",
   "recover-launch",
   "shutdown",
   "shutdown-cleanup",

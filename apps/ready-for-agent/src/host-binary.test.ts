@@ -179,7 +179,7 @@ describe("compiled host binary ambient-auth smoke", () => {
     }
   })
 
-  test("bundles AWS SDK Bedrock discovery without requiring the AWS CLI (issue #822)", async () => {
+  test("bundles the AWS SDK clients without requiring the AWS CLI (issue #822)", async () => {
     const binary = Bun.file(binaryPath)
     expect(await binary.exists()).toBe(true)
     // In-process binary scan — no host `rg`/`strings` dependency. Assert on
@@ -192,6 +192,8 @@ describe("compiled host binary ambient-auth smoke", () => {
       haystack.includes("Could not list Amazon Bedrock inference profiles"),
     ).toBe(true)
     expect(haystack.includes("@aws-sdk/client-bedrock")).toBe(true)
+    // Remote checkouts call AWS in this process too.
+    expect(haystack.includes("@aws-sdk/client-lambda-microvms")).toBe(true)
     // No host-tool preflight string should invent an AWS CLI requirement.
     expect(haystack.includes("Install AWS CLI")).toBe(false)
   })

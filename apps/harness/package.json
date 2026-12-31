@@ -11,6 +11,12 @@
     "typecheck": "tsc --noEmit -p tsconfig.app.json"
   },
   "dependencies": {
+    "@aws-sdk/client-lambda-microvms": "3.1194.0",
+    "@aws-sdk/client-sts": "3.1194.0",
+    "@aws-sdk/credential-provider-ini": "3.974.2",
+    "@aws-sdk/credential-provider-node": "3.973.2",
+    "@smithy/core": "3.43.3",
+    "@smithy/fetch-http-handler": "5.8.1",
     "@modelcontextprotocol/sdk": "^1.32.3",
     "zod": "^4.6.7",
     "@effect/platform-bun": "4.2.1",

@@ -97,7 +97,7 @@ type World = {
   /** The run whose review the Harness itself sees is unfinished. */
   unfinishedRun: number | null
   readonly reviewRequests: AutomatedReviewFeedbackRequest[]
-  readonly aws: Awaited<ReturnType<typeof makeMicrovmAws>>
+  readonly aws: ReturnType<typeof makeMicrovmAws>
 }
 
 const withWorld = async (test: (world: World) => Promise<void>) => {
@@ -117,7 +117,7 @@ const withWorld = async (test: (world: World) => Promise<void>) => {
     git(host, "add", ".")
     git(host, "commit", "-qm", "base")
     git(host, "push", "-q", "-u", "origin", "main")
-    const aws = await makeMicrovmAws(root)
+    const aws = makeMicrovmAws()
     await test({
       host,
       remote,
@@ -331,7 +331,7 @@ const makeLayer = (world: World, baseUrl: string) => {
         }),
         githubToken: Effect.succeed("ghp_operator"),
         attemptsDirectory: world.attempts,
-        awsBinary: world.aws.binary,
+        aws: world.aws.aws,
         reconnect: (microvm) =>
           reconnectRemoteCheckout({
             ...microvm,
@@ -798,7 +798,7 @@ test("leaves the merge to a person when the Merge Policy says so", () =>
 
         yield* lifecycle.continueAfterHumanPrOutcome(id, "merged")
         expect((yield* drain(id)).state).toBe("complete")
-        expect(yield* awsCount(world, "resume-microvm")).toBe(0)
+        expect(yield* awsCount(world, "ResumeMicrovm")).toBe(0)
         expect(yield* vmState).toEqual(["TERMINATED"])
       }),
     ),
@@ -1562,7 +1562,7 @@ test("closes the Issue without a pull request when nothing changed", () =>
           "main",
         )
         expect(yield* vmState).toEqual(["TERMINATED"])
-        expect(yield* awsCount(world, "terminate-microvm")).toBe(1)
+        expect(yield* awsCount(world, "TerminateMicrovm")).toBe(1)
       }),
     )
   }))
@@ -1610,7 +1610,7 @@ test("waits for checks with a suspended MicroVM and wakes it only to repair", ()
         expect(yield* Effect.promise(world.aws.calls)).toBe(calls)
         yield* drainToWatch(id)
         expect(unpushed).toBe("kept")
-        expect(yield* awsCount(world, "resume-microvm")).toBe(1)
+        expect(yield* awsCount(world, "ResumeMicrovm")).toBe(1)
         yield* waitUntilSuspended
 
         // A repeated delivery of a finished step does nothing.
@@ -1619,14 +1619,14 @@ test("waits for checks with a suspended MicroVM and wakes it only to repair", ()
         for (const { id: stepRunId, status } of stepRuns)
           if (status === "succeeded") yield* lifecycle.runStep(stepRunId)
         expect(world.prompts).toHaveLength(turns)
-        expect(yield* awsCount(world, "resume-microvm")).toBe(1)
+        expect(yield* awsCount(world, "ResumeMicrovm")).toBe(1)
 
         world.pending = false
         world.checks = [green]
         expect((yield* drain(id)).state).toBe("complete")
         expect(world.github).toEqual(["create draft", "mark ready", "merge"])
-        expect(yield* awsCount(world, "resume-microvm")).toBe(1)
-        expect(yield* awsCount(world, "terminate-microvm")).toBe(1)
+        expect(yield* awsCount(world, "ResumeMicrovm")).toBe(1)
+        expect(yield* awsCount(world, "TerminateMicrovm")).toBe(1)
         expect(yield* intervals).toEqual([
           ["running", 0, 1],
           ["suspended", 1, 5],
@@ -1725,7 +1725,7 @@ for (const [name, { begin, enter, leave }] of Object.entries(waits))
           const { state, stepRuns } = yield* drain(id)
           expect(stepRuns.at(-1)?.reasonMessage).toBeNull()
           expect(state).toBe("complete")
-          expect(yield* awsCount(world, "resume-microvm")).toBe(1)
+          expect(yield* awsCount(world, "ResumeMicrovm")).toBe(1)
           expect(yield* vmState).toEqual(["TERMINATED"])
           expect(count(world.github, "create draft")).toBe(1)
         }),
@@ -1983,7 +1983,7 @@ for (const pending of ["a failed check", "an automated review"] as const)
               yield* expectNoAutonomousReplacement(world, id)
             }
             expect(world.launches).toBe(1)
-            expect(yield* awsCount(world, "terminate-microvm")).toBe(0)
+            expect(yield* awsCount(world, "TerminateMicrovm")).toBe(0)
             expect(world.prompts).toHaveLength(turns)
 
             world.imageDeployed = true
@@ -2124,7 +2124,7 @@ test("keeps unpublished work on an outdated MicroVM until an image is deployed",
           yield* lifecycle.retry(id)
           expect((yield* drain(id)).state).toBe("create_worktree")
         }
-        expect(yield* awsCount(world, "terminate-microvm")).toBe(0)
+        expect(yield* awsCount(world, "TerminateMicrovm")).toBe(0)
         expect(
           yield* Effect.promise(() =>
             Bun.file(join(world.repo, "answer")).text(),
@@ -2307,11 +2307,11 @@ test("delivers one pull request through every setback on a full machine, and pri
         )
         yield* waitUntilSuspended
         yield* pollFor(10)
-        expect(yield* awsCount(world, "resume-microvm")).toBe(0)
+        expect(yield* awsCount(world, "ResumeMicrovm")).toBe(0)
         checksFinish(red)
         yield* lifecycle.runStep(yield* drainToWatch(id))
         yield* drainToWatch(id)
-        expect(yield* awsCount(world, "resume-microvm")).toBe(1)
+        expect(yield* awsCount(world, "ResumeMicrovm")).toBe(1)
         yield* waitUntilSuspended
 
         // 14-62: its lifetime ends while the checks still run.

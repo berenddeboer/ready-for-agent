@@ -3,6 +3,12 @@ import { join } from "node:path"
 import { Clock, Effect } from "effect"
 import type { RemoteExecution } from "@ready-for-agent/db-service"
 import {
+  type AwsCall,
+  AwsRequestRejected,
+  type ConnectAws,
+  connectAws,
+} from "./microvm-aws.js"
+import {
   DEPLOY_WORKER_IMAGE,
   WorkerImageOutdated,
 } from "./remote-checkout-credential.js"
@@ -13,7 +19,7 @@ const object = (value: unknown): Fields =>
     ? { ...value }
     : {}
 
-const port = "8080"
+const port = 8080
 const machineApi = "/api/experimental/machine"
 const workerAddress = "ws://127.0.0.1:8081"
 const states = new Set([
@@ -25,75 +31,14 @@ const states = new Set([
   "TERMINATED",
 ])
 
-class AwsRequestRejected extends Error {}
 class MicrovmTerminationUnconfirmed extends Error {}
 /** AWS has ended the MicroVM, so its checkout is gone. */
 export class MicrovmEnded extends Error {}
 
-async function aws(
-  binary: string,
-  settings: RemoteExecution,
-  service: "lambda-microvms" | "sts",
-  action: string,
-  ...args: string[]
-) {
-  try {
-    const cli = Bun.spawn(
-      [
-        binary,
-        service,
-        action,
-        ...args,
-        `--profile=${settings.profile}`,
-        "--region",
-        settings.region,
-        "--no-cli-pager",
-        "--no-cli-auto-prompt",
-        "--output",
-        "json",
-        "--cli-error-format",
-        "json",
-      ],
-      {
-        stdin: "ignore",
-        stdout: "pipe",
-        stderr: "pipe",
-        signal: AbortSignal.timeout(60_000),
-      },
-    )
-    const [exit, stdout, stderr] = await Promise.all([
-      cli.exited,
-      new Response(cli.stdout).text(),
-      new Response(cli.stderr).text(),
-    ])
-    if (exit === 0) return stdout.trim() ? object(JSON.parse(stdout)) : {}
-    const { Code } = object(JSON.parse(stderr))
-    if (
-      Code === "AccessDeniedException" ||
-      Code === "UnauthorizedException" ||
-      Code === "ExpiredTokenException" ||
-      Code === "UnrecognizedClientException"
-    )
-      throw new AwsRequestRejected(
-        `AWS rejected ${action}. Check profile sign-in and permissions.`,
-      )
-  } catch (error) {
-    if (error instanceof AwsRequestRejected) throw error
-  }
-  throw new Error(
-    `AWS ${action} failed. Check AWS CLI v2, profile, region and image.`,
-  )
-}
-
 function awsTimestamp(value: unknown) {
-  const milliseconds =
-    typeof value === "number"
-      ? value * 1000
-      : typeof value === "string"
-        ? Date.parse(value)
-        : Number.NaN
-  const date = new Date(milliseconds)
-  return Number.isFinite(date.getTime()) ? date.toISOString() : undefined
+  return value instanceof Date && Number.isFinite(value.getTime())
+    ? value.toISOString()
+    : undefined
 }
 
 /**
@@ -228,18 +173,16 @@ async function attemptRecorder(
 /** Terminate a MicroVM and wait until AWS confirms it. */
 async function terminateMicrovm(
   id: string,
-  call: (action: string, ...args: string[]) => Promise<Fields>,
+  call: AwsCall,
   { record, observe }: Awaited<ReturnType<typeof attemptRecorder>>,
 ) {
   const terminated = async () =>
-    (await observe(
-      id,
-      await call("get-microvm", "--microvm-identifier", id),
-    )) === "TERMINATED"
+    (await observe(id, await call("GetMicrovm", { microvmIdentifier: id }))) ===
+    "TERMINATED"
       ? true
       : undefined
   try {
-    await call("terminate-microvm", "--microvm-identifier", id).catch(
+    await call("TerminateMicrovm", { microvmIdentifier: id }).catch(
       async (error: unknown) => {
         // It may have expired or been terminated in AWS already.
         if (!(await terminated().catch(() => undefined))) throw error
@@ -261,24 +204,23 @@ type RecordedMicrovm = {
   attempt: RemoteAttempt & { vmId: string }
   attemptsDirectory: string
   saveAttempt: SaveAttempt
-  awsBinary?: string
+  aws?: ConnectAws
 }
 
 async function openRecorded({
   attempt,
   attemptsDirectory,
   saveAttempt,
-  awsBinary = "aws",
+  aws = connectAws,
 }: RecordedMicrovm) {
   const recorder = await attemptRecorder(
     attemptsDirectory,
     { id: attempt.id, settings: attempt.settings },
     saveAttempt,
   )
-  const call = (action: string, ...args: string[]) =>
-    aws(awsBinary, attempt.settings, "lambda-microvms", action, ...args)
+  const call = aws(attempt.settings)
   const get = async () => {
-    const vm = await call("get-microvm", "--microvm-identifier", attempt.vmId)
+    const vm = await call("GetMicrovm", { microvmIdentifier: attempt.vmId })
     return { vm, state: await recorder.observe(attempt.vmId, vm) }
   }
   return { call, get, recorder }
@@ -303,7 +245,7 @@ export async function suspendRecordedMicrovm(microvm: RecordedMicrovm) {
     // Not at TERMINATING: only TERMINATED tells when it ended.
     if (state === "SUSPENDED" || state === "TERMINATED") return true
     if (state === "RUNNING" && !requested) {
-      await call("suspend-microvm", "--microvm-identifier", id)
+      await call("SuspendMicrovm", { microvmIdentifier: id })
       requested = true
       await recorder.record({ id, event: "suspension-requested" })
     }
@@ -356,7 +298,7 @@ async function openIngress(
   id: string,
   vm: Fields,
   region: string,
-  call: (action: string, ...args: string[]) => Promise<Fields>,
+  call: AwsCall,
   network: Network,
 ) {
   if (typeof vm.endpoint !== "string")
@@ -375,20 +317,19 @@ async function openIngress(
     )
   )
     throw new Error("AWS did not return a trusted HTTPS MicroVM endpoint.")
-  const auth = await call(
-    "create-microvm-auth-token",
-    "--microvm-identifier",
-    id,
-    "--expiration-in-minutes",
+  const auth = await call("CreateMicrovmAuthToken", {
+    microvmIdentifier: id,
     // Covers checkout readiness, bootstrap and pairing.
-    "20",
-    "--allowed-ports",
-    `[{"port":${port}}]`,
-  )
+    expirationInMinutes: 20,
+    allowedPorts: [{ port }],
+  })
   const token = object(auth.authToken)["X-aws-proxy-auth"]
   if (typeof token !== "string" || !/^[a-z0-9_.-]+$/i.test(token))
     throw new Error("AWS did not return a valid MicroVM ingress token.")
-  const headers = { "X-aws-proxy-auth": token, "X-aws-proxy-port": port }
+  const headers = {
+    "X-aws-proxy-auth": token,
+    "X-aws-proxy-port": String(port),
+  }
   const checkoutUrl = new URL("/checkout", endpoint).href
   /** The checkout service's status, or undefined while it is not up. */
   const status = async () => {
@@ -550,7 +491,7 @@ export async function connectRecordedCheckout({
 }: {
   attempt: RecordedMicrovm["attempt"]
   vm: Fields
-  call: (action: string, ...args: string[]) => Promise<Fields>
+  call: AwsCall
   openCode: OpenCodeApi
   project: string
   sendCredential: SendCredential
@@ -607,7 +548,7 @@ export async function reconnectRemoteCheckout({
     if (hasEnded(state)) throw new MicrovmEnded(`MicroVM ${id} has ended.`)
     if (state === "RUNNING") return vm
     if (state === "SUSPENDED" && !requested) {
-      await call("resume-microvm", "--microvm-identifier", id)
+      await call("ResumeMicrovm", { microvmIdentifier: id })
       requested = true
       await recorder.record({ id, event: "resume-requested" })
     }
@@ -636,10 +577,10 @@ export async function launchRemoteCheckout({
   saveAttempt,
   sendCredential,
   network = { fetch, connect },
-  awsBinary = "aws",
+  aws = connectAws,
   signal,
 }: {
-  awsBinary?: string
+  aws?: ConnectAws
   signal?: AbortSignal
   network?: Network
   settings: RemoteExecution
@@ -670,18 +611,12 @@ export async function launchRemoteCheckout({
   await listMachines()
 
   const imageName = `ready-for-agent-${settings.architecture.toLowerCase().replace("_", "-")}-${settings.memoryMiB}`
-  const call = (action: string, ...args: string[]) =>
-    aws(awsBinary, settings, "lambda-microvms", action, ...args)
+  const call = aws(settings)
   const prefix = `arn:aws:lambda:${settings.region}:`
-  const { Account } = await aws(
-    awsBinary,
-    settings,
-    "sts",
-    "get-caller-identity",
-  )
+  const { Account } = await call("GetCallerIdentity", {})
   // AWS only finds an image by its ARN, not by its name.
   const imageArn = `${prefix}${Account}:microvm-image:${imageName}`
-  const image = await call("get-microvm-image", "--image-identifier", imageArn)
+  const image = await call("GetMicrovmImage", { imageIdentifier: imageArn })
   const version = image.latestActiveImageVersion
   if (
     image.imageArn !== imageArn ||
@@ -691,8 +626,8 @@ export async function launchRemoteCheckout({
     throw new Error(
       "Provision the configured Ready for Agent MicroVM image first.",
     )
-  const imageArgs = ["--image-identifier", imageArn, "--image-version", version]
-  const details = await call("get-microvm-image-version", ...imageArgs)
+  const imageVersion = { imageIdentifier: imageArn, imageVersion: version }
+  const details = await call("GetMicrovmImageVersion", imageVersion)
   if (
     !Array.isArray(details.cpuConfigurations) ||
     !details.cpuConfigurations.some(
@@ -708,14 +643,9 @@ export async function launchRemoteCheckout({
       "The provisioned MicroVM image does not match the configured size and architecture.",
     )
   if (replaces) {
-    const old = await aws(
-      awsBinary,
-      replaces.settings,
-      "lambda-microvms",
-      "get-microvm",
-      "--microvm-identifier",
-      replaces.vmId,
-    )
+    const old = await aws(replaces.settings)("GetMicrovm", {
+      microvmIdentifier: replaces.vmId,
+    })
     if (
       !hasEnded(String(old.state)) &&
       old.imageArn === imageArn &&
@@ -745,7 +675,7 @@ export async function launchRemoteCheckout({
   // Save before launching, so a MicroVM never exists without a saved attempt.
   await saveAttempt?.(attempt)
 
-  const get = () => call("get-microvm", "--microvm-identifier", id ?? "")
+  const get = () => call("GetMicrovm", { microvmIdentifier: id })
   let termination: Promise<void> | undefined
   const dispose = () => {
     connection?.close()
@@ -765,27 +695,25 @@ export async function launchRemoteCheckout({
       return value
     })
   const run = async () => {
-    const vm = await call(
-      "run-microvm",
-      ...imageArgs,
-      "--client-token",
-      name,
-      "--maximum-duration-in-seconds",
-      String(settings.lifetimeSeconds),
-      "--ingress-network-connectors",
-      `${prefix}aws:network-connector:aws-network-connector:HTTP_INGRESS`,
-      "--egress-network-connectors",
-      `${prefix}aws:network-connector:aws-network-connector:INTERNET_EGRESS`,
-      "--logging",
-      '{"disabled":{}}',
-    )
+    const vm = await call("RunMicrovm", {
+      ...imageVersion,
+      clientToken: name,
+      maximumDurationInSeconds: settings.lifetimeSeconds,
+      ingressNetworkConnectors: [
+        `${prefix}aws:network-connector:aws-network-connector:HTTP_INGRESS`,
+      ],
+      egressNetworkConnectors: [
+        `${prefix}aws:network-connector:aws-network-connector:INTERNET_EGRESS`,
+      ],
+      logging: { disabled: {} },
+    })
     if (typeof vm.microvmId !== "string" || !/^[a-z0-9-]+$/i.test(vm.microvmId))
       throw new Error("AWS did not return a MicroVM identity.")
     return { vm, id: vm.microvmId }
   }
   try {
     signal?.throwIfAborted()
-    // The first request may have reached AWS before the CLI lost its response.
+    // The first request may have reached AWS before its response was lost.
     // Replay the same request once, even during shutdown, to recover its ID.
     const launch = await run().catch((error: unknown) => {
       if (error instanceof AwsRequestRejected) throw error

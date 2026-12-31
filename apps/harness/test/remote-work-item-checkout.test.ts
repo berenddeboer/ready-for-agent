@@ -91,7 +91,7 @@ const makeConnections = () => {
 }
 
 type Fixture = {
-  aws: Awaited<ReturnType<typeof makeMicrovmAws>>
+  aws: ReturnType<typeof makeMicrovmAws>
   connections: ReturnType<typeof makeConnections>
   remote: typeof RemoteCheckout.Service
   repository: Parameters<(typeof RemoteCheckout.Service)["requireReady"]>[0]
@@ -114,7 +114,7 @@ const scenario = async (
   } = {},
 ) => {
   const root = await mkdtemp(join(tmpdir(), "rfa-remote-layer-"))
-  const aws = await makeMicrovmAws(root)
+  const aws = makeMicrovmAws()
   const connections = makeConnections()
   const layer = (reconcile = true) =>
     remoteWorkItemCheckoutLayer({
@@ -140,7 +140,7 @@ const scenario = async (
       }),
       githubToken: options.githubToken ?? Effect.succeed("ghp_operator"),
       attemptsDirectory: join(root, "attempts"),
-      awsBinary: aws.binary,
+      aws: aws.aws,
       reconnect: (microvm) =>
         reconnectRemoteCheckout({
           ...microvm,
@@ -278,8 +278,9 @@ test("records a launch against the Work Item and terminates it after a restart",
       ])
       expect(yield* intervals).toEqual([["running", 0, 60]])
       const once = yield* Effect.promise(aws.calls)
-      expect(once.match(/ terminate-microvm /g)).toHaveLength(1)
-      expect(once).toContain("--profile=runtime --region ap-southeast-2")
+      expect(
+        once.match(/^TerminateMicrovm runtime ap-southeast-2$/gm),
+      ).toHaveLength(1)
       yield* restarted.terminate(workItemId)
       expect(yield* Effect.promise(aws.calls)).toBe(once)
     }),
@@ -303,9 +304,7 @@ test("terminates the other MicroVMs when one cannot be terminated", () =>
           { id: "rfa-1", state: "TERMINATED" },
         ])
       }
-      expect(yield* Effect.promise(() => aws.count("terminate-microvm"))).toBe(
-        1,
-      )
+      expect(yield* Effect.promise(() => aws.count("TerminateMicrovm"))).toBe(1)
     }),
   ))
 
@@ -318,7 +317,7 @@ test("closes the connection of a MicroVM it terminates", () =>
       expect(yield* state).toBe("TERMINATED")
       yield* TestClock.adjust("5 minutes")
       yield* quiet
-      expect(yield* Effect.promise(() => aws.count("suspend-microvm"))).toBe(0)
+      expect(yield* Effect.promise(() => aws.count("SuspendMicrovm"))).toBe(0)
     }),
   ))
 
@@ -353,7 +352,7 @@ test("suspends an unused checkout and resumes it once for the next uses", () =>
         [1, 2, 3].map(() => remote.hold(directory, Effect.void)),
         { concurrency: "unbounded" },
       )
-      expect(yield* Effect.promise(() => aws.count("resume-microvm"))).toBe(1)
+      expect(yield* Effect.promise(() => aws.count("ResumeMicrovm"))).toBe(1)
       expect(connections.opened).toEqual([{ alive: false }, { alive: true }])
 
       yield* TestClock.adjust("1 minute")
@@ -365,7 +364,7 @@ test("suspends an unused checkout and resumes it once for the next uses", () =>
         ["running", first + 20, first + 21],
         ["suspended", first + 21, null],
       ])
-      expect(yield* Effect.promise(() => aws.count("suspend-microvm"))).toBe(2)
+      expect(yield* Effect.promise(() => aws.count("SuspendMicrovm"))).toBe(2)
     }),
   ))
 
@@ -384,7 +383,7 @@ test("reconnects a lost connection for the next use, not during the current one"
       )
       yield* remote.hold(directory, Effect.void)
       expect(connections.opened).toEqual([{ alive: false }, { alive: true }])
-      expect(yield* Effect.promise(() => aws.count("resume-microvm"))).toBe(0)
+      expect(yield* Effect.promise(() => aws.count("ResumeMicrovm"))).toBe(0)
       expect(yield* intervals).toEqual([["running", 0, null]])
     }),
   ))
@@ -416,9 +415,7 @@ test("suspends ready MicroVMs when the Harness stops, and resumes them after", (
       yield* stop
       expect(yield* state).toBe("SUSPENDED")
       expect(connections.opened).toEqual([{ alive: false }])
-      expect(yield* Effect.promise(() => aws.count("terminate-microvm"))).toBe(
-        0,
-      )
+      expect(yield* Effect.promise(() => aws.count("TerminateMicrovm"))).toBe(0)
       const restarted = yield* start
       yield* restarted.hold(directory, Effect.void)
       expect(yield* state).toBe("RUNNING")
@@ -436,7 +433,7 @@ test("reconciles a MicroVM that an abrupt stop left running", () =>
       const restarted = yield* start
       yield* restarted.hold(directory, Effect.void)
       expect(connections.opened).toHaveLength(2)
-      expect(yield* Effect.promise(() => aws.count("resume-microvm"))).toBe(0)
+      expect(yield* Effect.promise(() => aws.count("ResumeMicrovm"))).toBe(0)
       expect(yield* state).toBe("RUNNING")
       yield* TestClock.adjust("1 minute")
       yield* eventually(state, "SUSPENDED")
@@ -500,7 +497,7 @@ test("detects the end of a suspended MicroVM's lifetime without waking it", () =
       expect(failure.message).toContain("not pushed are lost")
       yield* remote.terminate(workItemId)
       expect(yield* Effect.promise(aws.calls)).toBe(calls)
-      expect(calls).not.toContain("resume-microvm")
+      expect(calls).not.toContain("ResumeMicrovm")
       expect(connections.opened).toHaveLength(1)
     }),
   ))
@@ -561,7 +558,7 @@ test("only an outdated worker image makes a checkout replaceable", async () => {
           expect(connections.opened).toHaveLength(2)
           expect(yield* attempts).toHaveLength(1)
           expect(
-            yield* Effect.promise(() => aws.count("terminate-microvm")),
+            yield* Effect.promise(() => aws.count("TerminateMicrovm")),
           ).toBe(0)
         }),
       {

@@ -62,7 +62,7 @@ test("times out when its budget is spent, without another read", () =>
   ))
 
 test("a failed read ends the wait with that failure", () => {
-  const failure = new Error("AWS get-microvm failed.")
+  const failure = new Error("AWS GetMicrovm failed.")
   return polling(
     () => Effect.fail(failure),
     (poll, reads) =>
