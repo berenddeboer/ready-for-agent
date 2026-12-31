@@ -133,6 +133,7 @@ interface DbFixtureOptions {
     readonly workItemId: string
     readonly issueNumber: number
   }[]
+  readonly activeWorkItemIssueNumbers?: readonly number[]
   readonly failStoreNumber?: number
   readonly listError?: DatabaseError
   readonly markError?: DatabaseError
@@ -152,6 +153,8 @@ const makeDbFixture = (options: DbFixtureOptions) => {
     },
     listWorkItemPullRequests: () =>
       Effect.succeed(options.workItemPullRequests ?? []),
+    listActiveWorkItemIssueNumbers: () =>
+      Effect.succeed(options.activeWorkItemIssueNumbers ?? []),
     listUnfinishedCreatePrWorkItems: () =>
       Effect.succeed(options.unfinishedCreatePrWorkItems ?? []),
     storeIssue: (input) => {
@@ -219,6 +222,7 @@ const makeGitHubLayer = (
     readonly operatorLogin?: string
     readonly identityError?: GitHubRequestError
     readonly observeSpecs?: GitHubServiceShape["observeSpecs"]
+    readonly listReadyIssues?: GitHubServiceShape["listReadyIssues"]
   } = {},
 ) =>
   Layer.succeed(GitHubService, {
@@ -265,10 +269,14 @@ const makeGitHubLayer = (
       Effect.succeed({ defaultBranch: "main", observations: [] }),
     observeSpecs: options.observeSpecs ?? (() => Effect.succeed([])),
     publishSpecFollowUps: () => Effect.die("not used"),
-    listReadyIssues: ({ projectPath }) => {
-      actions.push(`github:${projectPath}`)
-      return options.error ? Effect.fail(options.error) : Effect.succeed(issues)
-    },
+    listReadyIssues:
+      options.listReadyIssues ??
+      (({ projectPath }) => {
+        actions.push(`github:${projectPath}`)
+        return options.error
+          ? Effect.fail(options.error)
+          : Effect.succeed(issues)
+      }),
   } satisfies GitHubServiceShape)
 
 const defaultGitLabShape = {
@@ -1040,6 +1048,50 @@ describe("IssueReconciler", () => {
                 issue.parent.issueUrl === parent.url,
             ),
         ).toBe(true)
+      }),
+      db.layer,
+      github,
+    )
+  })
+
+  it("still reports the merged PR that closed an active Work Item's Issue", () => {
+    const db = makeDbFixture({
+      issues: [localIssue(1)],
+      activeWorkItemIssueNumbers: [1],
+    })
+    const closed = remoteIssue(1, {
+      state: "CLOSED",
+      closingPullRequests: [
+        {
+          number: 101,
+          repository: "acme/widgets",
+          state: "MERGED",
+          isDraft: false,
+        },
+      ],
+    })
+    const github = makeGitHubLayer([], db.actions, {
+      listReadyIssues: (_, options) => {
+        expect(options?.origin).toBe("operator")
+        return Effect.succeed(
+          options?.trackedIssueNumbers?.includes(1) ? [closed] : [],
+        )
+      },
+    })
+
+    return runReconciliation(
+      Effect.gen(function* () {
+        const reconciler = yield* IssueReconciler
+        const summary = yield* reconciler.reconcile(repository, {
+          githubOperation: { origin: "operator" },
+        })
+        expect(summary.deleted).toBe(1)
+        expect(summary.competingObservations).toEqual([
+          {
+            issueNumber: 1,
+            identities: [{ repository: "acme/widgets", number: 101 }],
+          },
+        ])
       }),
       db.layer,
       github,

@@ -52,6 +52,12 @@ export type GitHubOperationOrigin = ForgeOperationOrigin
 
 export type GitHubOperationOptions = ForgeOperationOptions
 
+export interface GitHubIssueDiscoveryOptions
+  extends Partial<GitHubOperationOptions> {
+  /** Issues of active Work Items, read even when they are no longer open. */
+  readonly trackedIssueNumbers?: readonly number[]
+}
+
 export const GitHubCiRepairRun = Schema.Struct({
   attempt: Schema.Number.pipe(
     Schema.check(Schema.isInt(), Schema.isGreaterThan(0)),
@@ -81,9 +87,14 @@ export interface GitHubServiceShape
     repository: GitHubRepository,
     options?: GitHubOperationOptions,
   ) => Effect.Effect<string, GitHubServiceError>
+  /**
+   * Every Issue that can be Relevant, not every Ready-labeled one: open
+   * Ready-labeled Issues, the Ready-labeled direct children of supported open
+   * roots, and Ready-labeled `trackedIssueNumbers`.
+   */
   readonly listReadyIssues: (
     repository: GitHubRepository,
-    options?: GitHubOperationOptions,
+    options?: GitHubIssueDiscoveryOptions,
   ) => Effect.Effect<readonly ReadyLabeledIssue[], GitHubServiceError>
   /** Move an open Issue from native Todo to In progress, if available. */
   readonly advanceTodoIssueToInProgress?: (

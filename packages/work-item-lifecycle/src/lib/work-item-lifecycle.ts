@@ -54,6 +54,7 @@ import {
 } from "@ready-for-agent/github-service"
 import { GitLabService } from "@ready-for-agent/gitlab-service"
 import {
+  COMPETING_PULL_REQUEST_EXEMPT_STATES,
   type CompetingIssueClosingPullRequestObservation,
   type IssueSource,
   type IssueTracker,
@@ -9711,13 +9712,7 @@ export const makeWorkItemLifecycleLive = (
           if (!workItem) {
             return false
           }
-          if (
-            workItem.state === "complete" ||
-            workItem.state === "failed" ||
-            workItem.state === "abandoned" ||
-            workItem.state === "needs_human" ||
-            workItem.state === "local_cleanup"
-          ) {
+          if (COMPETING_PULL_REQUEST_EXEMPT_STATES.includes(workItem.state)) {
             return false
           }
 
@@ -9764,11 +9759,7 @@ export const makeWorkItemLifecycleLive = (
                     return false
                   }
                   if (
-                    current.state === "complete" ||
-                    current.state === "failed" ||
-                    current.state === "abandoned" ||
-                    current.state === "needs_human" ||
-                    current.state === "local_cleanup"
+                    COMPETING_PULL_REQUEST_EXEMPT_STATES.includes(current.state)
                   ) {
                     return false
                   }
@@ -9944,21 +9935,22 @@ export const makeWorkItemLifecycleLive = (
         )
         const issueNumbers = [...byIssue.keys()]
         const placeholders = issueNumbers.map(() => "?").join(", ")
+        const exemptStates = COMPETING_PULL_REQUEST_EXEMPT_STATES.map(
+          () => "?",
+        ).join(", ")
         const rows = (yield* sql
           .unsafe(
             `SELECT id, issue_number FROM work_item
              WHERE repository_id = ?
                AND origin = 'issue'
                AND issue_number IN (${placeholders})
-               AND state NOT IN (
-                 'complete',
-                 'failed',
-                 'abandoned',
-                 'needs_human',
-                 'local_cleanup'
-               )
+               AND state NOT IN (${exemptStates})
              ORDER BY issue_number ASC, id ASC`,
-            [repositoryId, ...issueNumbers],
+            [
+              repositoryId,
+              ...issueNumbers,
+              ...COMPETING_PULL_REQUEST_EXEMPT_STATES,
+            ],
           )
           .pipe(Effect.mapError(toDatabaseError))) as readonly {
           readonly id: string

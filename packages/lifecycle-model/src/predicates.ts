@@ -433,6 +433,15 @@ export const classifyActiveClosingPullRequests = (
   }
 }
 
+/**
+ * A competing pull request does not stop a Work Item in these states. Issue
+ * discovery uses the same list to decide which closed Issues to still read.
+ */
+export const COMPETING_PULL_REQUEST_EXEMPT_STATES: readonly WorkItemState[] = [
+  ...TERMINAL_WORK_ITEM_STATES,
+  "local_cleanup",
+]
+
 export const competingPullRequestIdentity = (
   pullRequest: Pick<ClassifiedClosingPullRequest, "repository" | "number">,
 ): string => `${pullRequest.repository}#${pullRequest.number}`

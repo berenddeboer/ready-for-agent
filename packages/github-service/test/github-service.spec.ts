@@ -4691,7 +4691,6 @@ describe("GitHubService live implementation", () => {
         repository: {
           issues: {
             nodes: [
-              null,
               {
                 number: 2,
                 title: "Earlier issue",
@@ -4778,7 +4777,12 @@ describe("GitHubService live implementation", () => {
       repository: {
         __args: { owner: string; name: string }
         issues: {
-          __args: { first: number; after: string | null; labels: string[] }
+          __args: {
+            first: number
+            after: string | null
+            labels: string[]
+            states: string[]
+          }
           nodes: Record<string, boolean>
         }
       }
@@ -4788,6 +4792,7 @@ describe("GitHubService live implementation", () => {
       first: 100,
       after: null,
       labels: ["ready-for-agent"],
+      states: ["OPEN"],
     })
     expect(firstRequest.repository.issues.nodes).toEqual({
       number: true,
@@ -4820,6 +4825,7 @@ describe("GitHubService live implementation", () => {
       subIssues: {
         __args: { first: 100 },
         nodes: {
+          id: true,
           number: true,
           url: true,
           repository: { nameWithOwner: true },
