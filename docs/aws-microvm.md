@@ -269,8 +269,10 @@ need the CLI for `ready-for-agent sandbox` and to sign in with `aws sso login`. 
 uses the credentials of the saved profile, follows `HTTPS_PROXY` and `NO_PROXY`,
 and notices a new sign-in or a changed profile without a restart. A
 `source_profile` or `sso-session` that the profile refers to must have a name
-without spaces. The GitHub default branch must contain a root `mise.toml` with a
-`bootstrap` task. The Harness clones that branch's commit into a fresh
+without spaces. If your network needs its own certificate authority, start the
+Harness with `NODE_EXTRA_CA_CERTS` set to the certificate file; it ignores
+`AWS_CA_BUNDLE` and `ca_bundle`. The GitHub default branch must contain a root
+`mise.toml` with a `bootstrap` task. The Harness clones that branch's commit into a fresh
 checkout, creates the ordinary implementation branch or continues the pushed one,
 and runs `mise bootstrap`. That installs the system packages, then the tools,
 then runs the `bootstrap` task.
