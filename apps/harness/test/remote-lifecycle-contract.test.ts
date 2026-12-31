@@ -264,7 +264,7 @@ const openFixture = async () => {
     isAlive: async () => worker.exitCode === null && worker.signalCode === null,
     close: () => worker.kill(),
   })
-  const aws = await makeMicrovmAws(root, new Date())
+  const aws = makeMicrovmAws(new Date())
   let launches = 0
   const replacementHome = join(root, "replacement")
   /** Another MicroVM: a new Machine with a fresh clone. */
@@ -308,7 +308,7 @@ const openFixture = async () => {
             }
           },
         },
-        awsBinary: aws.binary,
+        aws: aws.aws,
         reconnect: (microvm) =>
           reconnectRemoteCheckout({
             ...microvm,

@@ -79,7 +79,8 @@ See [Azure DevOps](../../docs/azure-devops.md). Selected Agent
 Backend executables are inspected after start; a missing or broken CLI marks
 that backend Unavailable and opens Settings, but never blocks the process or UI
 from starting. The AWS CLI is **not** required for Claude Code Bedrock profile
-discovery (bundled AWS SDK). Missing required base or Forge tools fail
+discovery or remote Work Items (bundled AWS SDK), only for
+`ready-for-agent sandbox`. Missing required base or Forge tools fail
 immediately with install hints.
 
 On successful start the default browser opens to the local UI
