@@ -5,6 +5,7 @@ import {
   Deferred,
   Duration,
   Effect,
+  Latch,
   Layer,
   Option,
   Schema,
@@ -429,8 +430,16 @@ export const makeCapacityGate = (
       ),
     )
 
+    // Only blocked requests need to notice a change to the configured limits.
+    // An arrival or release already runs a scheduling pass synchronously.
+    const waiting = yield* Latch.make()
     yield* Effect.gen(function* () {
       for (;;) {
+        if (!scheduler.hasWaiting()) {
+          waiting.closeUnsafe()
+          yield* waiting.await
+          continue
+        }
         yield* Effect.sleep(CONFIG_RECHECK_INTERVAL)
         if (scheduler.hasWaiting()) {
           yield* refreshLimits
@@ -640,6 +649,7 @@ export const makeCapacityGate = (
             } else {
               if (prior !== undefined) yield* prior.release
               const entry = scheduler.submit(demand, stepRun)
+              if (entry.status === "waiting") waiting.openUnsafe()
               request = toRequest(entry)
               granted = entry.status === "granted"
             }

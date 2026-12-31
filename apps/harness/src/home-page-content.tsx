@@ -1828,7 +1828,7 @@ function RepositoryCard({
     repository.issuesReconciledAt !== null && cards.data?.issues.length === 0
   // Wall-clock tick so a previously-fresh projection can cross the stale
   // threshold while this card stays mounted (failed polls never invalidate).
-  const nowMs = useNowMs(repository.issuesReconciledAt !== null, 30_000)
+  const nowMs = useNowMs(repository.issuesReconciledAt !== null && 30_000)
   const issuesProjectionStale = isIssueProjectionStale(
     repository.issuesReconciledAt,
     nowMs,
@@ -4072,7 +4072,13 @@ export function WorkItemLifecycleStatus({
     ? kanbanStatusQueryKeyPrefix
     : repositoryIssueCardsQuery(workItem.repositoryId).queryKey
   const dataUpdatedAt = queryClient.getQueryState(sourceKey)?.dataUpdatedAt ?? 0
-  const nowMs = useNowMs(true)
+  const liveClock =
+    workItem.lifecycleLabels.some(
+      (label) =>
+        isLiveDurationStatus(label.status) && label.durationMs !== null,
+    ) ||
+    (!workItem.paused && workItem.providerRecovery?.status === "SCHEDULED")
+  const nowMs = useNowMs(liveClock ? 1000 : { relativeTo: workItem.createdAt })
   const [expandedEarlierLanes, setExpandedEarlierLanes] = useState(
     () => new Set<LifecyclePipelineLaneId>(),
   )

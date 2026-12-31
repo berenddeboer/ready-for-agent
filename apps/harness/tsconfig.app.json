@@ -53,6 +53,9 @@
       "path": "../../packages/lifecycle-model/tsconfig.lib.json"
     },
     {
+      "path": "../../packages/layer-turso-local/tsconfig.lib.json"
+    },
+    {
       "path": "../../packages/issue-reconciler/tsconfig.lib.json"
     },
     {

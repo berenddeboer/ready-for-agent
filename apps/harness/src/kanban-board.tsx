@@ -80,7 +80,7 @@ function PipelineCompleteSummary({
   readonly workItem: WorkItem
   readonly pullRequestUrl: string | null
 }) {
-  const nowMs = useNowMs(true)
+  const nowMs = useNowMs({ relativeTo: workItem.createdAt })
   const elapsedMs = totalElapsedMs(workItem.createdAt, workItem.stateReadyAt)
   const elapsedLabel = `Elapsed ${formatDuration(elapsedMs)}`
   const prNumber = workItem.pullRequestNumber

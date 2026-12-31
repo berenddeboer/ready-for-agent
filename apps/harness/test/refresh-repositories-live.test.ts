@@ -657,14 +657,16 @@ describe("followRepositoryMembershipLive", () => {
     await live
   })
 
-  test("visibility catch-up does not mark transport unavailable on failure", async () => {
+  test("a hidden tab defers repository reads until visible and keeps transport healthy on read failure", async () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     })
     let failVisibility = false
+    let reads = 0
     const repositoriesQuery = {
       queryKey: ["repositories"] as const,
       queryFn: async () => {
+        reads++
         if (failVisibility) throw new Error("visibility refresh failed")
         return []
       },
@@ -673,7 +675,7 @@ describe("followRepositoryMembershipLive", () => {
     let unavailable = false
     const listeners = new Map<string, EventListener>()
     const documentRef = {
-      visibilityState: "visible" as DocumentVisibilityState,
+      visibilityState: "hidden" as DocumentVisibilityState,
       addEventListener: (type: string, listener: EventListener) => {
         listeners.set(type, listener)
       },
@@ -694,8 +696,10 @@ describe("followRepositoryMembershipLive", () => {
       onLiveUpdatesUnavailable: (next) => {
         unavailable = next
       },
-      stream: async ({ onConnected, signal }) => {
+      stream: async ({ onConnected, onChange, signal }) => {
         await onConnected()
+        await onChange()
+        await onChange()
         connected.resolve()
         await new Promise<void>((resolve) => {
           if (signal.aborted) {
@@ -708,10 +712,12 @@ describe("followRepositoryMembershipLive", () => {
     })
 
     await connected.promise
+    expect(reads).toBe(0)
     failVisibility = true
     documentRef.visibilityState = "visible"
     listeners.get("visibilitychange")?.(new Event("visibilitychange"))
     await wait(60)
+    expect(reads).toBeGreaterThan(0)
     expect(unavailable).toBe(false)
 
     controller.abort()

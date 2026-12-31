@@ -171,11 +171,14 @@ platform packages. Users who do not install Usage keep
 ## Running the harness
 
 ```bash
-bunx nx run harness:dev
+bun run dev
 ```
 
-That boots the full Harness (UI + backend) on the monorepo dev path
-(`harness:dev`).
+This runs the same migrations, code generation and preflight as
+`bunx nx run harness:dev`, then serves the full Harness with Vite hot reload.
+Nx exits after setup so its terminal UI doesn't keep waking the CPU between
+jobs. Use `bunx nx run harness:dev` if you want the interactive task display.
+The installed `ready-for-agent start` runs the embedded server without Nx or Vite.
 
 - UI: `http://127.0.0.1:6056`
 - GraphQL: `http://127.0.0.1:6056/graphql`
@@ -184,9 +187,9 @@ Or with non-standard ports / bind host (`HOST` / `--host`, same semantics as
 Vite `server.host`):
 
 ```
-PORT=4021 bunx nx run harness:dev
-HOST=0.0.0.0 bunx nx run harness:dev
-bunx nx run harness:dev --host
+PORT=4021 bun run dev
+HOST=0.0.0.0 bun run dev
+bun run dev --host
 bun run ready-for-agent start --host
 ```
 
@@ -201,7 +204,7 @@ bunx nx run harness:start
 | How you start | Default DB when `SQLITE_DATABASE_PATH` is unset |
 | --- | --- |
 | Operator binary (`bun run ready-for-agent`) | Platform data dir (`~/.local/share/ready-for-agent/` on Linux, Application Support on macOS), file `ready-for-agent.db` |
-| `bunx nx run harness:dev` / `harness:start` | `tmp/ready-for-agent.db` |
+| `bun run dev` / `bunx nx run harness:dev` / `harness:start` | `tmp/ready-for-agent.db` |
 
 `SQLITE_DATABASE_PATH` always overrides. Fully stop the harness before opening
 the file with external write tooling (single-process WAL).
