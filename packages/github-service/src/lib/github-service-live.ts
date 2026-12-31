@@ -3741,7 +3741,7 @@ const makeGitHubApiService = (
     function* (repository, options) {
       const issues: InternalReadyLabeledIssue[] = []
       const subIssuePositions = new Map<string, number>()
-      const childIds = new Map<number, unknown>()
+      const childNodeIdsByNumber = new Map<number, unknown>()
       const seenIssueNumbers = new Set<number>()
       const repositoryName = `${repository.owner}/${repository.name}`
 
@@ -3988,7 +3988,8 @@ const makeGitHubApiService = (
           !hasUnsupportedDescendants
         ) {
           for (const child of children) {
-            if (child !== null) childIds.set(Number(child.number), child.id)
+            if (child !== null)
+              childNodeIdsByNumber.set(Number(child.number), child.id)
           }
         }
 
@@ -4099,7 +4100,7 @@ const makeGitHubApiService = (
       // are read too when the listing lacks them: they may be unlabeled, or have
       // closed since their parent was read.
       const missingChildIds: string[] = []
-      for (const [number, id] of childIds) {
+      for (const [number, id] of childNodeIdsByNumber) {
         if (seenIssueNumbers.has(number)) continue
         missingChildIds.push(
           yield* decodeGitHubResponse(

@@ -14,6 +14,7 @@ import type { SqlError } from "effect/sql/SqlError"
 import { ulid } from "ulidx"
 import { isSelectableAgentBackendId } from "@ready-for-agent/agent-backend"
 import {
+  COMPETING_PULL_REQUEST_EXEMPT_STATES,
   isForge,
   isIssueTracker,
   persistedIssueIdentity,
@@ -3030,21 +3031,18 @@ export const DbServiceLive = Layer.effect(
       "DbService.listActiveWorkItemIssueNumbers",
     )(function* (repositoryId: string) {
       yield* ensureRepositoryExists(repositoryId)
+      const exemptStates = COMPETING_PULL_REQUEST_EXEMPT_STATES.map(
+        () => "?",
+      ).join(", ")
       const rows = yield* sql
         .unsafe(
           `SELECT DISTINCT issue_number AS issueNumber
              FROM work_item
              WHERE repository_id = ?
                AND origin = 'issue'
-               AND state NOT IN (
-                 'complete',
-                 'failed',
-                 'abandoned',
-                 'needs_human',
-                 'local_cleanup'
-               )
+               AND state NOT IN (${exemptStates})
              ORDER BY issue_number ASC`,
-          [repositoryId],
+          [repositoryId, ...COMPETING_PULL_REQUEST_EXEMPT_STATES],
         )
         .pipe(Effect.mapError(toDatabaseError))
       const decoded = yield* Schema.decodeUnknownEffect(
