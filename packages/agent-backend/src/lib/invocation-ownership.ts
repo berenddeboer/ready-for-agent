@@ -141,37 +141,61 @@ const removeEmptyGroup = async (
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
-/** Send SIGTERM once to every process in the group, like systemd does. */
-const terminateGroup = async (path: string, deadline: number) => {
-  const signalled = new Set<number>()
-  const sweep = async (group: string): Promise<boolean> => {
-    let found = false
-    try {
-      const members = await readFile(join(group, "cgroup.procs"), "utf8")
-      for (const pid of members.split("\n").map(Number)) {
-        // The kernel lists processes outside our pid namespace as 0.
-        if (pid <= 1 || signalled.has(pid)) continue
-        signalled.add(pid)
-        found = true
-        try {
-          process.kill(pid, "SIGTERM")
-          // A stopped process only handles SIGTERM once it continues.
-          process.kill(pid, "SIGCONT")
-        } catch {
-          // Already gone, or not ours to signal. The forced kill covers it.
-        }
-      }
-      for (const entry of await readdir(group, { withFileTypes: true }))
-        if (entry.isDirectory() && (await sweep(join(group, entry.name))))
-          found = true
-    } catch (error) {
-      if (!missing(error)) throw error
-    }
-    return found
+const setFrozen = async (path: string, frozen: boolean) => {
+  try {
+    await writeFile(join(path, "cgroup.freeze"), frozen ? "1" : "0")
+  } catch (error) {
+    if (!missing(error)) throw error
   }
-  // Repeat for processes that were forked during the sweep. A command that
-  // ignores SIGTERM can keep forking, so leave it to the forced kill in time.
-  while ((await sweep(path)) && Date.now() < deadline);
+}
+
+const isFrozen = async (path: string) => {
+  try {
+    const events = await readFile(join(path, "cgroup.events"), "utf8")
+    return /^frozen 1$/m.test(events)
+  } catch (error) {
+    if (missing(error)) return true
+    throw error
+  }
+}
+
+const signalMembers = async (group: string): Promise<void> => {
+  try {
+    const members = await readFile(join(group, "cgroup.procs"), "utf8")
+    for (const pid of members.split("\n").map(Number)) {
+      // The kernel lists processes outside our pid namespace as 0.
+      if (pid <= 1) continue
+      try {
+        process.kill(pid, "SIGTERM")
+        // A stopped process only handles SIGTERM once it continues.
+        process.kill(pid, "SIGCONT")
+      } catch {
+        // Already gone, or not ours to signal. The forced kill covers it.
+      }
+    }
+    for (const entry of await readdir(group, { withFileTypes: true }))
+      if (entry.isDirectory()) await signalMembers(join(group, entry.name))
+  } catch (error) {
+    if (!missing(error)) throw error
+  }
+}
+
+/**
+ * Send SIGTERM once to every process that is in the group now. Freezing the
+ * group stops forks meanwhile, so none is missed, and a helper that a SIGTERM
+ * handler starts comes later and can finish within the grace period.
+ */
+const terminateGroup = async (path: string, graceMs: number) => {
+  try {
+    await setFrozen(path, true)
+    // A process blocked in the kernel can delay freezing. Leave most of the
+    // grace period to the others; the forced kill covers what we then miss.
+    const deadline = Date.now() + graceMs / 4
+    while (!(await isFrozen(path)) && Date.now() < deadline) await sleep(1)
+    await signalMembers(path)
+  } finally {
+    await setFrozen(path, false)
+  }
 }
 
 // Kernel cgroup.kill is recursive and atomic with respect to concurrent forks.
@@ -207,7 +231,7 @@ const stopGroup = async (path: string, graceMs: number) => {
   try {
     if (await populated(path)) {
       const deadline = Date.now() + graceMs
-      await terminateGroup(path, deadline)
+      await terminateGroup(path, graceMs)
       while ((await populated(path)) && Date.now() < deadline) await sleep(10)
     }
   } catch (error) {

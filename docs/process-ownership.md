@@ -82,15 +82,17 @@ lifecycle management, not a security sandbox against code deliberately
 manipulating the user's cgroups or external daemons.
 
 Timeout, Interrupt, scope release, normal process exit, and final agent output
-all release the same boundary. The Harness sends SIGTERM to every process in the
-command's cgroup, waits the configured grace period (two seconds by default),
-then uses the kernel's `cgroup.kill` on what remains, with a further one-second
-drain bound. It checks recursive `cgroup.events` population and removes the empty
+all release the same boundary. The Harness briefly freezes the command's cgroup,
+sends SIGTERM once to every process in it, and thaws it. Helpers that a
+command's own SIGTERM handler then starts are not signalled, so they can finish.
+The Harness waits the configured grace period (two seconds by default), then
+uses the kernel's `cgroup.kill` on what remains, with a further one-second drain
+bound. It checks recursive `cgroup.events` population and removes the empty
 cgroup, revoking even previously opened admission descriptors. A process that
 joins late is killed, and a cgroup that cannot be removed counts as failed
-cleanup. Other commands in the same service are not affected. Descendants holding
-stdout/stderr open are killed on main-process exit, so inherited pipes cannot
-prevent normal release.
+cleanup. Other commands in the same service are not affected. Descendants
+holding stdout/stderr open are killed on main-process exit, so inherited pipes
+cannot prevent normal release.
 
 Finalizers are awaited before returning to lifecycle scheduling. If emptiness
 cannot be verified, structured error diagnostics include the worktree and exact
