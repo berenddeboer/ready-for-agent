@@ -26,6 +26,7 @@ import { RemoteBadge } from "./remote-badge.js"
 import { sessionWorktreeParts } from "./session-worktree-line.js"
 import { cx, ui } from "./ui.js"
 import { workItemIssueUrl } from "./work-item-issue-url.js"
+import { SpecValidationSummary } from "./work-item-outcome-presentation.js"
 import { lifecycleStepChipClassNameForStatus } from "./work-item-progress-chrome.js"
 import { workItemPullRequestUrl } from "./work-item-pull-request-url.js"
 
@@ -215,12 +216,7 @@ export function CompletedWorkItemRow({
       </p>
 
       {isSpecValidation && summary !== "" ? (
-        <section
-          className={ui.completionSummary}
-          aria-label="Spec validation findings"
-        >
-          <p className={ui.completionSummaryP}>{summary}</p>
-        </section>
+        <SpecValidationSummary summary={summary} />
       ) : noChange && summary !== "" ? (
         <p className={ui.archiveSummary}>“{summary}”</p>
       ) : null}
