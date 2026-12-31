@@ -112,6 +112,8 @@ describe("CompletedWorkItemRow Spec Validation", () => {
     expect(disclosed).toContain("Requirement 29")
     // Opening it must not stretch the row either.
     expect(disclosed).toMatch(/max-h-\S+ overflow-y-auto/)
+    // Keyboard users can focus the box to scroll it.
+    expect(disclosed).toMatch(/<section[^>]*tabindex="0"/i)
   })
 
   test("clamps a report with neither a link nor counts", () => {

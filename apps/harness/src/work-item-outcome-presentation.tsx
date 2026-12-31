@@ -95,14 +95,16 @@ export function SpecValidationSummary({
             <summary className="cursor-pointer font-mono text-xs font-semibold text-ink-2 hover:text-ink">
               Full findings
             </summary>
-            <p
-              className={cx(
-                ui.completionSummaryP,
-                "mt-1 max-h-80 overflow-y-auto break-words",
-              )}
+            <section
+              className="mt-1 max-h-80 overflow-y-auto"
+              aria-label="Full findings"
+              // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard users must be able to scroll this region
+              tabIndex={0}
             >
-              {summary}
-            </p>
+              <p className={cx(ui.completionSummaryP, "break-words")}>
+                {summary}
+              </p>
+            </section>
           </details>
         )}
       </div>
