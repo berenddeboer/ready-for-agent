@@ -102,6 +102,11 @@ import {
   type GitHubSpecObservation,
   isGitHubUserAttachmentUrl,
 } from "./types.js"
+import {
+  type WorkflowRunPageCache,
+  makeWorkflowRunPageCache,
+  workflowRunPageCacheKey,
+} from "./workflow-run-page-cache.js"
 
 const GITHUB_GRAPHQL_URL = "https://api.github.com/graphql"
 const GITHUB_API_URL = "https://api.github.com"
@@ -4967,8 +4972,9 @@ const fetchWorkflowRunPage = async (
   defaultBranch: string,
   signal: AbortSignal | undefined,
   now: ReadNow,
+  cache: WorkflowRunPageCache,
 ): Promise<{
-  readonly workflowRuns: readonly unknown[]
+  readonly runs: readonly CiGateObservedRun[]
   readonly notFound: boolean
 }> => {
   const url = new URL(
@@ -4978,13 +4984,24 @@ const fetchWorkflowRunPage = async (
   url.searchParams.set("exclude_pull_requests", "true")
   url.searchParams.set("per_page", String(PAGE_SIZE))
   url.searchParams.set("page", "1")
+  const headers = githubRestHeaders(token)
+  const cacheKey = workflowRunPageCacheKey(url, headers)
+  // Held across the request, so eviction cannot separate the validator we send
+  // from the page a 304 confirms.
+  const cached = cache.get(cacheKey)
   const response = await fetchImpl(url, {
-    headers: githubRestHeaders(token),
+    headers:
+      cached === undefined
+        ? headers
+        : { ...headers, "If-None-Match": cached.etag },
     signal,
   })
+  if (response.status === 304 && cached !== undefined) {
+    return { runs: cached.runs, notFound: false }
+  }
   if (!response.ok) {
     if (response.status === 404) {
-      return { workflowRuns: [], notFound: true }
+      return { runs: [], notFound: true }
     }
     const body = await response.text()
     const throttle = githubThrottleFromResponse({
@@ -5009,11 +5026,19 @@ const fetchWorkflowRunPage = async (
   const workflowRuns =
     isRecord(payload) && Array.isArray(payload.workflow_runs)
       ? payload.workflow_runs
-      : []
-  return {
-    workflowRuns,
-    notFound: false,
+      : undefined
+  const runs: CiGateObservedRun[] = []
+  for (const workflowRun of workflowRuns ?? []) {
+    const mapped = mapObservedWorkflowRun(workflowRun, defaultBranch)
+    if (mapped !== null) runs.push(mapped)
   }
+  const etag = response.headers.get("etag")
+  if (etag === null || workflowRuns === undefined) {
+    cache.delete(cacheKey)
+  } else {
+    cache.set(cacheKey, { etag, runs })
+  }
+  return { runs, notFound: false }
 }
 
 const newestPendingRun = (
@@ -5046,7 +5071,8 @@ const makeObserveCiGate =
     token: string,
     fetchImpl: GitHubFetch,
     now: ReadNow,
-    observeThrottle?: GitHubThrottleObserver,
+    observeThrottle: GitHubThrottleObserver | undefined,
+    workflowRunPages: WorkflowRunPageCache,
   ): ObserveCiGate =>
   async (repository, input, signal) => {
     const repoResponse = await fetchImpl(
@@ -5104,6 +5130,7 @@ const makeObserveCiGate =
         defaultBranch,
         signal,
         now,
+        workflowRunPages,
       )
       if (page.notFound) {
         observations.push({
@@ -5114,14 +5141,9 @@ const makeObserveCiGate =
         })
         continue
       }
-      const runs: CiGateObservedRun[] = []
-      for (const workflowRun of page.workflowRuns) {
-        const mapped = mapObservedWorkflowRun(workflowRun, defaultBranch)
-        if (mapped === null) {
-          continue
-        }
-        runs.push(mapped)
-      }
+      // Copied because job details below replace entries for this observation
+      // only; the page may be reused by a later one.
+      const runs = [...page.runs]
       const newestPending = newestPendingRun(runs)
       const newest = runs.reduce<CiGateObservedRun | undefined>((best, run) => {
         if (best === undefined) {
@@ -6199,10 +6221,11 @@ export const makeGitHubServiceFromToken = (
   fs?: FileSystem.FileSystem,
   observeThrottle?: GitHubThrottleObserver,
   now: ReadNow = Date.now,
+  workflowRunPages: WorkflowRunPageCache = makeWorkflowRunPageCache(),
 ): GitHubServiceShape => {
   const observingFetch: GitHubFetch = async (input, init) => {
     const response = await fetchImpl(input, init)
-    if (response.ok) {
+    if (response.ok || response.status === 304) {
       const throttle = githubThrottleFromSuccessfulResponse({
         headers: response.headers,
         now: now(),
@@ -6219,7 +6242,13 @@ export const makeGitHubServiceFromToken = (
     makeObserveAutomatedReviewEvidence(token, observingFetch),
     makeUploadUserAttachment(token, observingFetch),
     makeListCiGateCatalog(token, observingFetch, now),
-    makeObserveCiGate(token, observingFetch, now, observeThrottle),
+    makeObserveCiGate(
+      token,
+      observingFetch,
+      now,
+      observeThrottle,
+      workflowRunPages,
+    ),
   )
   return Object.assign(service, {
     advanceTodoIssueToInProgress: makeAdvanceTodoIssueToInProgress(
