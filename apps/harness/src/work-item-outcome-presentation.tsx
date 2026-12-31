@@ -1,4 +1,4 @@
-import { ui } from "./ui.js"
+import { cx, ui } from "./ui.js"
 import { prBadgeClassName } from "./work-item-progress-chrome.js"
 
 function summarizeSpecValidation(summary: string): {
@@ -48,6 +48,71 @@ function summarizeSpecValidation(summary: string): {
 }
 
 /**
+ * Compact Spec Validation findings, shared by the Pipeline and Completed cards:
+ * counts and a link to the full report. Without a link the stored findings stay
+ * collapsed behind a disclosure, and scroll once open so they never stretch
+ * neighboring cards.
+ */
+export function SpecValidationSummary({
+  summary,
+}: {
+  readonly summary: string
+}) {
+  const rollup = summarizeSpecValidation(summary)
+  const counts = rollup?.counts ?? []
+  const reportUrl = rollup?.reportUrl ?? null
+
+  return (
+    <section
+      className={cx("group w-full min-w-0", ui.completionSummary)}
+      aria-label="Spec validation findings"
+    >
+      <div className="grid gap-1">
+        {counts.length > 0 && (
+          <p className="m-0 font-mono text-xs text-ink">{counts.join(" · ")}</p>
+        )}
+        {rollup === null && (
+          <p
+            className={cx(
+              ui.completionSummaryP,
+              "line-clamp-3 break-words group-has-[[open]]:hidden",
+            )}
+          >
+            {summary}
+          </p>
+        )}
+        {reportUrl !== null ? (
+          <a
+            className="font-mono text-xs font-semibold text-ink-2 underline decoration-signal underline-offset-4 hover:text-ink"
+            href={reportUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            View full report on {rollup?.trackerLabel} ↗
+          </a>
+        ) : (
+          <details className="min-w-0">
+            <summary className="cursor-pointer font-mono text-xs font-semibold text-ink-2 hover:text-ink">
+              Full findings
+            </summary>
+            <section
+              className="mt-1 max-h-80 overflow-y-auto"
+              aria-label="Full findings"
+              // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard users must be able to scroll this region
+              tabIndex={0}
+            >
+              <p className={cx(ui.completionSummaryP, "break-words")}>
+                {summary}
+              </p>
+            </section>
+          </details>
+        )}
+      </div>
+    </section>
+  )
+}
+
+/**
  * Presentational outcome chrome for a Work Item: PR links for changed work, or
  * the distinct No-Change Outcome message, Issue link, and completion summary.
  *
@@ -86,8 +151,6 @@ export function WorkItemOutcomePresentation({
   const openPullRequestLabel =
     prNumber === null ? null : `Open pull request #${prNumber}`
   const summary = completionSummary?.trim() ?? ""
-  const specRollup =
-    isSpecValidation && summary !== "" ? summarizeSpecValidation(summary) : null
 
   return (
     <>
@@ -123,34 +186,7 @@ export function WorkItemOutcomePresentation({
         )}
       </span>
       {isSpecValidation && summary !== "" && (
-        <section
-          className={`w-full min-w-0 ${ui.completionSummary}`}
-          aria-label="Spec validation findings"
-        >
-          {specRollup !== null ? (
-            <div className="grid gap-1">
-              {specRollup.counts.length > 0 && (
-                <p className="m-0 font-mono text-xs text-ink">
-                  {specRollup.counts.join(" · ")}
-                </p>
-              )}
-              {specRollup.reportUrl !== null && (
-                <a
-                  className="font-mono text-xs font-semibold text-ink-2 underline decoration-signal underline-offset-4 hover:text-ink"
-                  href={specRollup.reportUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  View full report on {specRollup.trackerLabel} ↗
-                </a>
-              )}
-            </div>
-          ) : (
-            <p className={`${ui.completionSummaryP} line-clamp-3 break-words`}>
-              {summary}
-            </p>
-          )}
-        </section>
+        <SpecValidationSummary summary={summary} />
       )}
       {isNoChangeComplete && (
         <div className="mt-1.5 w-full basis-full">
