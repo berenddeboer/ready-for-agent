@@ -1180,6 +1180,36 @@ describe("DbService", () => {
         }),
       ))
 
+    it("lists the Issues of Work Items that are still active", () =>
+      runTest(
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const sql = yield* SqlClient.SqlClient
+          const repo = yield* db.addRepository(sampleInput)
+          const states = [
+            "watch_pr_status_checks",
+            "implement",
+            "needs_human",
+            "local_cleanup",
+            "complete",
+            "failed",
+            "abandoned",
+          ]
+          for (const [index, state] of states.entries()) {
+            yield* insertWorkItem(sql, {
+              id: `wi-${state}`,
+              repositoryId: repo.id,
+              issueNumber: index + 1,
+              state,
+            })
+          }
+
+          expect(yield* db.listActiveWorkItemIssueNumbers(repo.id)).toEqual([
+            1, 2,
+          ])
+        }),
+      ))
+
     it("rejects Forge identity correction when any Work Item exists", () =>
       runTest(
         Effect.gen(function* () {

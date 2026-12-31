@@ -10,6 +10,7 @@ scalar GitObjectID
 
 type Query {
   node(id: ID!): Node
+  nodes(ids: [ID!]!): [Node]!
   repository(owner: String!, name: String!): Repository
   viewer: User!
 }

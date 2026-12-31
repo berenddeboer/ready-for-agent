@@ -121,6 +121,7 @@ export const stubDbService = (
   storeIssue: unused,
   listIssues: unused,
   listWorkItemPullRequests: unused,
+  listActiveWorkItemIssueNumbers: () => Effect.succeed([]),
   listUnfinishedCreatePrWorkItems: unused,
   deleteIssue: unused,
   deleteIssueByNativeId: unused,

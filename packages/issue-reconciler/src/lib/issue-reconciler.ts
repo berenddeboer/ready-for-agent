@@ -245,15 +245,32 @@ export const IssueReconcilerLive = Layer.effect(
           forgeHost: repository.forgeHost,
           projectPath: repository.projectPath,
         }
-        const issueOperations = resolveForgeIssueOperations(
-          issueTracker,
-          { github, gitlab, azureDevOps },
-          options?.githubOperation,
-        )
-        return issueOperations.listReadyIssuesWithAuthorScope(
-          forgeRepository,
-          repository.includeAllIssueAuthors,
-        )
+        return Effect.gen(function* () {
+          const trackedIssueNumbers =
+            issueTracker === "github"
+              ? yield* db.listActiveWorkItemIssueNumbers(repository.id)
+              : []
+          const issueOperations = resolveForgeIssueOperations(
+            issueTracker,
+            {
+              github: {
+                ...github,
+                listReadyIssues: (forgeRepository, operation) =>
+                  github.listReadyIssues(forgeRepository, {
+                    ...operation,
+                    trackedIssueNumbers,
+                  }),
+              },
+              gitlab,
+              azureDevOps,
+            },
+            options?.githubOperation,
+          )
+          return yield* issueOperations.listReadyIssuesWithAuthorScope(
+            forgeRepository,
+            repository.includeAllIssueAuthors,
+          )
+        })
       })()
       const repositoryName = repository.projectPath.toLowerCase()
       const workItemPullRequests = yield* db.listWorkItemPullRequests(

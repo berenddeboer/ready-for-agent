@@ -51,6 +51,7 @@ import {
 } from "../internal/generated/index.js"
 import { GenqlError } from "../internal/generated/runtime/error.js"
 import type {
+  Issue,
   IssueGenqlSelection,
   Mutation,
   MutationGenqlSelection,
@@ -201,6 +202,19 @@ const isGraphqlRepositoryNotFound = (cause: unknown): cause is GenqlError => {
     return Array.isArray(path) && path.length === 1 && path[0] === "repository"
   })
 }
+
+/** The Repository is readable, but the Issue was deleted or moved away. */
+const isIssueNotFound = (error: { readonly cause?: unknown }): boolean =>
+  error.cause instanceof GenqlError &&
+  error.cause.errors.length > 0 &&
+  error.cause.errors.every((entry) => {
+    const path = graphqlErrorField(entry, "path")
+    return (
+      graphqlErrorField(entry, "type") === "NOT_FOUND" &&
+      Array.isArray(path) &&
+      path.join(".") === "repository.issue"
+    )
+  })
 
 const repositoryFromGraphqlNotFound = (
   cause: GenqlError,
@@ -990,6 +1004,7 @@ interface GitHubApiIssueParent extends GitHubApiIssueReference {
 }
 
 interface GitHubApiSubIssue extends GitHubApiIssueReference {
+  readonly id: unknown
   readonly repository: GitHubApiRepositoryReference
   readonly subIssuesSummary: { readonly total: unknown }
 }
@@ -1091,7 +1106,8 @@ const pageHasUnsupportedSubIssue = (
   connection: GitHubApiSubIssueConnection,
   repositoryName: string,
 ): boolean => {
-  if (connection.nodes === null) return true
+  // Hierarchy that could not be read is not evidence of an unsupported one.
+  if (connection.nodes === null) throw new Error("Missing sub-issue page")
 
   return connection.nodes.some((issue) => {
     if (issue === null) return true
@@ -2021,19 +2037,18 @@ interface IssueLabelPage {
   }
 }
 
-const hasSpecLabel = Effect.fn("GitHubService.hasSpecLabel")(function* (
+const hasIssueLabel = Effect.fn("GitHubService.hasIssueLabel")(function* (
   client: GitHubGraphqlClient,
   repository: GitHubApiRepository,
   issueNumber: number,
   initial: IssueLabelPage,
+  name: string,
 ) {
   const issueRef = `${repository.owner}/${repository.name}#${issueNumber}`
   let labels = initial
   const seen = new Set<string>()
   for (;;) {
-    if (
-      labels.nodes?.some((label) => label?.name.toLowerCase() === SPEC_LABEL)
-    ) {
+    if (labels.nodes?.some((label) => label?.name.toLowerCase() === name)) {
       return true
     }
     if (labels.nodes === null || labels.nodes.some((label) => label === null)) {
@@ -2074,6 +2089,72 @@ const hasSpecLabel = Effect.fn("GitHubService.hasSpecLabel")(function* (
     labels = next
   }
 })
+
+const hasSpecLabel = (
+  client: GitHubGraphqlClient,
+  repository: GitHubApiRepository,
+  issueNumber: number,
+  initial: IssueLabelPage,
+) => hasIssueLabel(client, repository, issueNumber, initial, SPEC_LABEL)
+
+const readyIssueSelection = {
+  number: true,
+  title: true,
+  body: true,
+  url: true,
+  createdAt: true,
+  state: true,
+  status: { category: { key: true } },
+  labels: issueLabelsSelection(null),
+  author: {
+    login: true,
+  },
+  parent: {
+    number: true,
+    url: true,
+    state: true,
+    repository: { nameWithOwner: true },
+    parent: {
+      number: true,
+      url: true,
+      repository: { nameWithOwner: true },
+    },
+  },
+  subIssuesSummary: { total: true },
+  subIssues: {
+    __args: { first: PAGE_SIZE },
+    nodes: {
+      id: true,
+      number: true,
+      url: true,
+      repository: { nameWithOwner: true },
+      subIssuesSummary: { total: true },
+    },
+    pageInfo: { endCursor: true, hasNextPage: true },
+  },
+  blockedBy: {
+    __args: { first: PAGE_SIZE },
+    nodes: { number: true, url: true, state: true },
+    pageInfo: { endCursor: true, hasNextPage: true },
+  },
+  closedByPullRequestsReferences: {
+    __args: {
+      first: PAGE_SIZE,
+      includeClosedPrs: true,
+    },
+    nodes: {
+      number: true,
+      state: true,
+      merged: true,
+      isDraft: true,
+      repository: { nameWithOwner: true },
+      headRefName: true,
+      headRepository: { nameWithOwner: true },
+    },
+    pageInfo: { endCursor: true, hasNextPage: true },
+  },
+} satisfies IssueGenqlSelection
+type GitHubReadyIssueNode = FieldsSelection<Issue, typeof readyIssueSelection>
 
 type IssueCommentOutcome =
   | { readonly kind: "complete"; readonly workItemId: string }
@@ -3657,68 +3738,132 @@ const makeGitHubApiService = (
     },
   ),
   listReadyIssues: Effect.fn("GitHubService.listReadyIssues")(
-    function* (repository) {
+    function* (repository, options) {
       const issues: InternalReadyLabeledIssue[] = []
       const subIssuePositions = new Map<string, number>()
+      const childIds = new Map<number, unknown>()
+      const seenIssueNumbers = new Set<number>()
       const repositoryName = `${repository.owner}/${repository.name}`
-      let after: string | null = null
 
-      while (true) {
-        const result = yield* githubQuery(
-          `Failed to list Ready-labeled Issues for ${repository.owner}/${repository.name}`,
-          (signal) =>
-            client.query(
-              {
-                repository: {
-                  __args: repository,
-                  issues: {
-                    __args: {
-                      first: PAGE_SIZE,
-                      after,
-                      labels: [READY_FOR_AGENT_LABEL],
-                    },
-                    nodes: {
-                      number: true,
-                      title: true,
-                      body: true,
-                      url: true,
-                      createdAt: true,
-                      state: true,
-                      status: { category: { key: true } },
-                      labels: issueLabelsSelection(null),
-                      author: {
-                        login: true,
-                      },
-                      parent: {
-                        number: true,
-                        url: true,
-                        state: true,
-                        repository: { nameWithOwner: true },
-                        parent: {
-                          number: true,
-                          url: true,
-                          repository: { nameWithOwner: true },
-                        },
-                      },
-                      subIssuesSummary: { total: true },
-                      subIssues: {
-                        __args: { first: PAGE_SIZE },
-                        nodes: {
-                          number: true,
-                          url: true,
-                          repository: { nameWithOwner: true },
-                          subIssuesSummary: { total: true },
-                        },
-                        pageInfo: { endCursor: true, hasNextPage: true },
-                      },
+      const readIssue = Effect.fnUntraced(function* (
+        issueNode: GitHubReadyIssueNode,
+      ) {
+        const mappedIssue = yield* Effect.try({
+          try: () => toReadyLabeledIssue(issueNode, repositoryName),
+          catch: (cause) =>
+            new GitHubRequestError({
+              message: `GitHub returned invalid Issue data for ${repository.owner}/${repository.name}`,
+              cause,
+            }),
+        })
+        // Keep marked parents as hierarchy context, but never offer a Spec
+        // without children as a standalone implementation Issue.
+        if (
+          !mappedIssue.hasChildren &&
+          issueNode.labels &&
+          (yield* hasSpecLabel(
+            client,
+            repository,
+            mappedIssue.number,
+            issueNode.labels,
+          ))
+        ) {
+          return
+        }
+        const blockedBy = [...mappedIssue.blockedBy]
+        const closingPullRequests = [...mappedIssue.closingPullRequests]
+        let blockedByPage = issueNode.blockedBy.pageInfo
+        let closingPullRequestsPage = issueNode.closedByPullRequestsReferences
+          ?.pageInfo ?? {
+          endCursor: null,
+          hasNextPage: false,
+        }
+        let hasUnsupportedDescendants = mappedIssue.hasUnsupportedDescendants
+        const children = [...(issueNode.subIssues.nodes ?? [])]
+        let subIssuesPage = issueNode.subIssues.pageInfo
+        let subIssueOffset = yield* Effect.try({
+          try: () =>
+            recordSubIssuePositions(issueNode.subIssues, subIssuePositions, 0),
+          catch: (cause) =>
+            new GitHubRequestError({
+              message: `GitHub returned invalid sub-issue data for ${repositoryName}#${mappedIssue.number}`,
+              cause,
+            }),
+        })
+
+        while (blockedByPage.hasNextPage) {
+          if (blockedByPage.endCursor === null) {
+            return yield* new GitHubRequestError({
+              message: `GitHub omitted the dependency page cursor for ${repository.owner}/${repository.name}#${mappedIssue.number}`,
+            })
+          }
+
+          const dependencyResult = yield* githubQuery(
+            `Failed to list dependencies for ${repository.owner}/${repository.name}#${mappedIssue.number}`,
+            (signal) =>
+              client.query(
+                {
+                  repository: {
+                    __args: repository,
+                    issue: {
+                      __args: { number: mappedIssue.number },
                       blockedBy: {
-                        __args: { first: PAGE_SIZE },
+                        __args: {
+                          first: PAGE_SIZE,
+                          after: blockedByPage.endCursor,
+                        },
                         nodes: { number: true, url: true, state: true },
                         pageInfo: { endCursor: true, hasNextPage: true },
                       },
+                    },
+                  },
+                },
+                signal,
+              ),
+          )
+          if (dependencyResult.repository === null) {
+            return yield* new GitHubApiRepositoryUnavailableError(repository)
+          }
+          if (dependencyResult.repository.issue === null) {
+            return yield* new GitHubRequestError({
+              message: `GitHub could not find Issue ${repository.owner}/${repository.name}#${mappedIssue.number} while listing dependencies`,
+            })
+          }
+
+          const connection = dependencyResult.repository.issue
+            .blockedBy as GitHubApiIssueConnection
+          const pageDependencies = yield* Effect.try({
+            try: () => mapBlockedByPage(connection),
+            catch: (cause) =>
+              new GitHubRequestError({
+                message: `GitHub returned invalid dependency data for ${repository.owner}/${repository.name}#${mappedIssue.number}`,
+                cause,
+              }),
+          })
+          blockedBy.push(...pageDependencies)
+          blockedByPage = connection.pageInfo
+        }
+
+        while (closingPullRequestsPage.hasNextPage) {
+          if (closingPullRequestsPage.endCursor === null) {
+            return yield* new GitHubRequestError({
+              message: `GitHub omitted the closing pull request page cursor for ${repositoryName}#${mappedIssue.number}`,
+            })
+          }
+
+          const pullRequestResult = yield* githubQuery(
+            `Failed to list closing pull requests for ${repositoryName}#${mappedIssue.number}`,
+            (signal) =>
+              client.query(
+                {
+                  repository: {
+                    __args: repository,
+                    issue: {
+                      __args: { number: mappedIssue.number },
                       closedByPullRequestsReferences: {
                         __args: {
                           first: PAGE_SIZE,
+                          after: closingPullRequestsPage.endCursor,
                           includeClosedPrs: true,
                         },
                         nodes: {
@@ -3733,6 +3878,179 @@ const makeGitHubApiService = (
                         pageInfo: { endCursor: true, hasNextPage: true },
                       },
                     },
+                  },
+                },
+                signal,
+              ),
+          )
+          if (pullRequestResult.repository === null) {
+            return yield* new GitHubApiRepositoryUnavailableError(repository)
+          }
+          if (pullRequestResult.repository.issue === null) {
+            return yield* new GitHubRequestError({
+              message: `GitHub could not find Issue ${repositoryName}#${mappedIssue.number} while listing closing pull requests`,
+            })
+          }
+
+          const connection = pullRequestResult.repository.issue
+            .closedByPullRequestsReferences as GitHubApiPullRequestConnection
+          closingPullRequests.push(
+            ...(yield* Effect.try({
+              try: () => mapClosingPullRequestPage(connection),
+              catch: (cause) =>
+                new GitHubRequestError({
+                  message: `GitHub returned invalid closing pull request data for ${repositoryName}#${mappedIssue.number}`,
+                  cause,
+                }),
+            })),
+          )
+          closingPullRequestsPage = connection.pageInfo
+        }
+
+        while (subIssuesPage.hasNextPage) {
+          if (subIssuesPage.endCursor === null) {
+            return yield* new GitHubRequestError({
+              message: `GitHub omitted the sub-issue page cursor for ${repositoryName}#${mappedIssue.number}`,
+            })
+          }
+
+          const subIssueResult = yield* githubQuery(
+            `Failed to list sub-issues for ${repositoryName}#${mappedIssue.number}`,
+            (signal) =>
+              client.query(
+                {
+                  repository: {
+                    __args: repository,
+                    issue: {
+                      __args: { number: mappedIssue.number },
+                      subIssues: {
+                        __args: {
+                          first: PAGE_SIZE,
+                          after: subIssuesPage.endCursor,
+                        },
+                        nodes: {
+                          id: true,
+                          number: true,
+                          url: true,
+                          repository: { nameWithOwner: true },
+                          subIssuesSummary: { total: true },
+                        },
+                        pageInfo: { endCursor: true, hasNextPage: true },
+                      },
+                    },
+                  },
+                },
+                signal,
+              ),
+          )
+          if (subIssueResult.repository === null) {
+            return yield* new GitHubApiRepositoryUnavailableError(repository)
+          }
+          if (subIssueResult.repository.issue === null) {
+            return yield* new GitHubRequestError({
+              message: `GitHub could not find Issue ${repositoryName}#${mappedIssue.number} while listing sub-issues`,
+            })
+          }
+
+          const connection = subIssueResult.repository.issue
+            .subIssues as GitHubApiSubIssueConnection
+          hasUnsupportedDescendants =
+            hasUnsupportedDescendants ||
+            (yield* Effect.try({
+              try: () => pageHasUnsupportedSubIssue(connection, repositoryName),
+              catch: (cause) =>
+                new GitHubRequestError({
+                  message: `GitHub returned invalid sub-issue data for ${repositoryName}#${mappedIssue.number}`,
+                  cause,
+                }),
+            }))
+          subIssueOffset = yield* Effect.try({
+            try: () =>
+              recordSubIssuePositions(
+                connection,
+                subIssuePositions,
+                subIssueOffset,
+              ),
+            catch: (cause) =>
+              new GitHubRequestError({
+                message: `GitHub returned invalid sub-issue data for ${repositoryName}#${mappedIssue.number}`,
+                cause,
+              }),
+          })
+          children.push(...(connection.nodes ?? []))
+          subIssuesPage = connection.pageInfo
+        }
+
+        // Children matter only below a supported open root (ADR 0005).
+        if (
+          mappedIssue.state === "OPEN" &&
+          mappedIssue.parent === null &&
+          !hasUnsupportedDescendants
+        ) {
+          for (const child of children) {
+            if (child !== null) childIds.set(Number(child.number), child.id)
+          }
+        }
+
+        issues.push({
+          ...mappedIssue,
+          hasUnsupportedDescendants,
+          blockedBy: sortDependencies(blockedBy),
+          closingPullRequests: [
+            ...new Map(
+              closingPullRequests.map((pullRequest) => [
+                `${pullRequest.repository.toLowerCase()}#${pullRequest.number}`,
+                pullRequest,
+              ]),
+            ).values(),
+          ].sort(
+            (left, right) =>
+              left.repository.localeCompare(right.repository) ||
+              left.number - right.number,
+          ),
+        })
+      })
+
+      const readIssueIfReady = Effect.fnUntraced(function* (
+        issueNode: GitHubReadyIssueNode,
+      ) {
+        if (seenIssueNumbers.has(issueNode.number)) return
+        seenIssueNumbers.add(issueNode.number)
+        if (!issueNode.labels) {
+          return yield* new GitHubRequestError({
+            message: `GitHub returned incomplete labels for Issue ${repositoryName}#${issueNode.number}`,
+          })
+        }
+        if (
+          yield* hasIssueLabel(
+            client,
+            repository,
+            issueNode.number,
+            issueNode.labels,
+            READY_FOR_AGENT_LABEL,
+          )
+        ) {
+          yield* readIssue(issueNode)
+        }
+      })
+
+      let after: string | null = null
+      while (true) {
+        const result = yield* githubQuery(
+          `Failed to list Ready-labeled Issues for ${repository.owner}/${repository.name}`,
+          (signal) =>
+            client.query(
+              {
+                repository: {
+                  __args: repository,
+                  issues: {
+                    __args: {
+                      first: PAGE_SIZE,
+                      after,
+                      labels: [READY_FOR_AGENT_LABEL],
+                      states: ["OPEN"],
+                    },
+                    nodes: readyIssueSelection,
                     pageInfo: {
                       endCursor: true,
                       hasNextPage: true,
@@ -3748,261 +4066,21 @@ const makeGitHubApiService = (
           return yield* new GitHubApiRepositoryUnavailableError(repository)
         }
 
-        const issueNodes = result.repository.issues.nodes ?? []
+        // The reconciler deletes what is missing here, so never skip a gap.
+        const issueNodes = result.repository.issues.nodes
+        if (issueNodes === null) {
+          return yield* new GitHubRequestError({
+            message: `GitHub returned an incomplete Issue page for ${repositoryName}`,
+          })
+        }
         for (const issueNode of issueNodes) {
-          if (issueNode === null) continue
-
-          const mappedIssue = yield* Effect.try({
-            try: () => toReadyLabeledIssue(issueNode, repositoryName),
-            catch: (cause) =>
-              new GitHubRequestError({
-                message: `GitHub returned invalid Issue data for ${repository.owner}/${repository.name}`,
-                cause,
-              }),
-          })
-          // Keep marked parents as hierarchy context, but never offer a Spec
-          // without children as a standalone implementation Issue.
-          if (
-            !mappedIssue.hasChildren &&
-            issueNode.labels &&
-            (yield* hasSpecLabel(
-              client,
-              repository,
-              mappedIssue.number,
-              issueNode.labels,
-            ))
-          ) {
-            continue
-          }
-          const blockedBy = [...mappedIssue.blockedBy]
-          const closingPullRequests = [...mappedIssue.closingPullRequests]
-          let blockedByPage = issueNode.blockedBy.pageInfo
-          let closingPullRequestsPage = issueNode.closedByPullRequestsReferences
-            ?.pageInfo ?? {
-            endCursor: null,
-            hasNextPage: false,
-          }
-          let hasUnsupportedDescendants = mappedIssue.hasUnsupportedDescendants
-          let subIssuesPage = issueNode.subIssues.pageInfo
-          let subIssueOffset = yield* Effect.try({
-            try: () =>
-              recordSubIssuePositions(
-                issueNode.subIssues,
-                subIssuePositions,
-                0,
-              ),
-            catch: (cause) =>
-              new GitHubRequestError({
-                message: `GitHub returned invalid sub-issue data for ${repositoryName}#${mappedIssue.number}`,
-                cause,
-              }),
-          })
-
-          while (blockedByPage.hasNextPage) {
-            if (blockedByPage.endCursor === null) {
-              return yield* new GitHubRequestError({
-                message: `GitHub omitted the dependency page cursor for ${repository.owner}/${repository.name}#${mappedIssue.number}`,
-              })
-            }
-
-            const dependencyResult = yield* githubQuery(
-              `Failed to list dependencies for ${repository.owner}/${repository.name}#${mappedIssue.number}`,
-              (signal) =>
-                client.query(
-                  {
-                    repository: {
-                      __args: repository,
-                      issue: {
-                        __args: { number: mappedIssue.number },
-                        blockedBy: {
-                          __args: {
-                            first: PAGE_SIZE,
-                            after: blockedByPage.endCursor,
-                          },
-                          nodes: { number: true, url: true, state: true },
-                          pageInfo: { endCursor: true, hasNextPage: true },
-                        },
-                      },
-                    },
-                  },
-                  signal,
-                ),
-            )
-            if (dependencyResult.repository === null) {
-              return yield* new GitHubApiRepositoryUnavailableError(repository)
-            }
-            if (dependencyResult.repository.issue === null) {
-              return yield* new GitHubRequestError({
-                message: `GitHub could not find Issue ${repository.owner}/${repository.name}#${mappedIssue.number} while listing dependencies`,
-              })
-            }
-
-            const connection = dependencyResult.repository.issue
-              .blockedBy as GitHubApiIssueConnection
-            const pageDependencies = yield* Effect.try({
-              try: () => mapBlockedByPage(connection),
-              catch: (cause) =>
-                new GitHubRequestError({
-                  message: `GitHub returned invalid dependency data for ${repository.owner}/${repository.name}#${mappedIssue.number}`,
-                  cause,
-                }),
+          if (issueNode === null) {
+            return yield* new GitHubRequestError({
+              message: `GitHub returned an incomplete Issue page for ${repositoryName}`,
             })
-            blockedBy.push(...pageDependencies)
-            blockedByPage = connection.pageInfo
           }
-
-          while (closingPullRequestsPage.hasNextPage) {
-            if (closingPullRequestsPage.endCursor === null) {
-              return yield* new GitHubRequestError({
-                message: `GitHub omitted the closing pull request page cursor for ${repositoryName}#${mappedIssue.number}`,
-              })
-            }
-
-            const pullRequestResult = yield* githubQuery(
-              `Failed to list closing pull requests for ${repositoryName}#${mappedIssue.number}`,
-              (signal) =>
-                client.query(
-                  {
-                    repository: {
-                      __args: repository,
-                      issue: {
-                        __args: { number: mappedIssue.number },
-                        closedByPullRequestsReferences: {
-                          __args: {
-                            first: PAGE_SIZE,
-                            after: closingPullRequestsPage.endCursor,
-                            includeClosedPrs: true,
-                          },
-                          nodes: {
-                            number: true,
-                            state: true,
-                            merged: true,
-                            isDraft: true,
-                            repository: { nameWithOwner: true },
-                            headRefName: true,
-                            headRepository: { nameWithOwner: true },
-                          },
-                          pageInfo: { endCursor: true, hasNextPage: true },
-                        },
-                      },
-                    },
-                  },
-                  signal,
-                ),
-            )
-            if (pullRequestResult.repository === null) {
-              return yield* new GitHubApiRepositoryUnavailableError(repository)
-            }
-            if (pullRequestResult.repository.issue === null) {
-              return yield* new GitHubRequestError({
-                message: `GitHub could not find Issue ${repositoryName}#${mappedIssue.number} while listing closing pull requests`,
-              })
-            }
-
-            const connection = pullRequestResult.repository.issue
-              .closedByPullRequestsReferences as GitHubApiPullRequestConnection
-            closingPullRequests.push(
-              ...(yield* Effect.try({
-                try: () => mapClosingPullRequestPage(connection),
-                catch: (cause) =>
-                  new GitHubRequestError({
-                    message: `GitHub returned invalid closing pull request data for ${repositoryName}#${mappedIssue.number}`,
-                    cause,
-                  }),
-              })),
-            )
-            closingPullRequestsPage = connection.pageInfo
-          }
-
-          while (subIssuesPage.hasNextPage) {
-            if (subIssuesPage.endCursor === null) {
-              return yield* new GitHubRequestError({
-                message: `GitHub omitted the sub-issue page cursor for ${repositoryName}#${mappedIssue.number}`,
-              })
-            }
-
-            const subIssueResult = yield* githubQuery(
-              `Failed to list sub-issues for ${repositoryName}#${mappedIssue.number}`,
-              (signal) =>
-                client.query(
-                  {
-                    repository: {
-                      __args: repository,
-                      issue: {
-                        __args: { number: mappedIssue.number },
-                        subIssues: {
-                          __args: {
-                            first: PAGE_SIZE,
-                            after: subIssuesPage.endCursor,
-                          },
-                          nodes: {
-                            number: true,
-                            url: true,
-                            repository: { nameWithOwner: true },
-                            subIssuesSummary: { total: true },
-                          },
-                          pageInfo: { endCursor: true, hasNextPage: true },
-                        },
-                      },
-                    },
-                  },
-                  signal,
-                ),
-            )
-            if (subIssueResult.repository === null) {
-              return yield* new GitHubApiRepositoryUnavailableError(repository)
-            }
-            if (subIssueResult.repository.issue === null) {
-              hasUnsupportedDescendants = true
-              break
-            }
-
-            const connection = subIssueResult.repository.issue
-              .subIssues as GitHubApiSubIssueConnection
-            hasUnsupportedDescendants =
-              hasUnsupportedDescendants ||
-              (yield* Effect.try({
-                try: () =>
-                  pageHasUnsupportedSubIssue(connection, repositoryName),
-                catch: (cause) =>
-                  new GitHubRequestError({
-                    message: `GitHub returned invalid sub-issue data for ${repositoryName}#${mappedIssue.number}`,
-                    cause,
-                  }),
-              }))
-            subIssueOffset = yield* Effect.try({
-              try: () =>
-                recordSubIssuePositions(
-                  connection,
-                  subIssuePositions,
-                  subIssueOffset,
-                ),
-              catch: (cause) =>
-                new GitHubRequestError({
-                  message: `GitHub returned invalid sub-issue data for ${repositoryName}#${mappedIssue.number}`,
-                  cause,
-                }),
-            })
-            subIssuesPage = connection.pageInfo
-          }
-
-          issues.push({
-            ...mappedIssue,
-            hasUnsupportedDescendants,
-            blockedBy: sortDependencies(blockedBy),
-            closingPullRequests: [
-              ...new Map(
-                closingPullRequests.map((pullRequest) => [
-                  `${pullRequest.repository.toLowerCase()}#${pullRequest.number}`,
-                  pullRequest,
-                ]),
-              ).values(),
-            ].sort(
-              (left, right) =>
-                left.repository.localeCompare(right.repository) ||
-                left.number - right.number,
-            ),
-          })
+          seenIssueNumbers.add(issueNode.number)
+          yield* readIssue(issueNode)
         }
 
         const { endCursor, hasNextPage } = result.repository.issues.pageInfo
@@ -4015,6 +4093,73 @@ const makeGitHubApiService = (
           })
         }
         after = endCursor
+      }
+
+      // Closed children of open ready parents stay in the working set. Open ones
+      // are read too when the listing lacks them: they may be unlabeled, or have
+      // closed since their parent was read.
+      const missingChildIds: string[] = []
+      for (const [number, id] of childIds) {
+        if (seenIssueNumbers.has(number)) continue
+        missingChildIds.push(
+          yield* decodeGitHubResponse(
+            RequiredString,
+            id,
+            `GitHub returned invalid sub-issue data for ${repositoryName}#${number}`,
+          ),
+        )
+      }
+      for (let start = 0; start < missingChildIds.length; start += PAGE_SIZE) {
+        const ids = missingChildIds.slice(start, start + PAGE_SIZE)
+        const { nodes } = yield* githubQuery(
+          `Failed to read child Issues for ${repositoryName}`,
+          (signal) =>
+            client.query(
+              {
+                nodes: {
+                  __args: { ids },
+                  on_Issue: { id: true, ...readyIssueSelection },
+                },
+              },
+              signal,
+            ),
+        )
+        const children = new Map<string, GitHubReadyIssueNode>()
+        for (const node of nodes) {
+          if (node !== null && "subIssues" in node) children.set(node.id, node)
+        }
+        for (const id of ids) {
+          const child = children.get(id)
+          if (child === undefined) {
+            return yield* new GitHubRequestError({
+              message: `GitHub returned incomplete child Issues for ${repositoryName}`,
+            })
+          }
+          yield* readIssueIfReady(child)
+        }
+      }
+
+      // A closed Issue still tells a tracked Work Item that somebody else's
+      // pull request delivered it. GitHub has no batch read by Issue number.
+      for (const number of new Set(options?.trackedIssueNumbers)) {
+        if (seenIssueNumbers.has(number)) continue
+        const issueNode = yield* githubQuery(
+          `Failed to read Issue ${repositoryName}#${number}`,
+          (signal) =>
+            client.query(
+              {
+                repository: {
+                  __args: repository,
+                  issue: { __args: { number }, ...readyIssueSelection },
+                },
+              },
+              signal,
+            ),
+        ).pipe(
+          Effect.map((result) => result.repository?.issue ?? null),
+          Effect.catchIf(isIssueNotFound, () => Effect.succeed(null)),
+        )
+        if (issueNode !== null) yield* readIssueIfReady(issueNode)
       }
 
       const issueUrlKey = (url: string) => url.toLowerCase()

@@ -13,6 +13,7 @@ import { ChildProcessSpawner } from "effect/process"
 import { DbService } from "@ready-for-agent/db-service"
 import {
   GITHUB_HOST,
+  type GitHubIssueDiscoveryOptions,
   type GitHubOperationOptions,
   type GitHubRepository,
   GitHubRequestError,
@@ -539,7 +540,7 @@ export const ambientGitHubLayer = (options: {
             ),
         ),
         listReadyIssues: Effect.fn("AmbientGitHub.listReadyIssues")(
-          (repository, operationOptions?: GitHubOperationOptions) =>
+          (repository, operationOptions?: GitHubIssueDiscoveryOptions) =>
             authenticated(
               operationOptions?.origin ?? "polling",
               repository,

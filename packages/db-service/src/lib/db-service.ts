@@ -743,6 +743,10 @@ export interface DbServiceShape {
     readonly WorkItemPullRequest[],
     RepositoryNotFoundError | DatabaseError
   >
+  /** Issues whose Work Item would stop for a competing pull request. */
+  readonly listActiveWorkItemIssueNumbers: (
+    repositoryId: string,
+  ) => Effect.Effect<readonly number[], RepositoryNotFoundError | DatabaseError>
   readonly listUnfinishedCreatePrWorkItems: (
     repositoryId: string,
   ) => Effect.Effect<
@@ -3022,6 +3026,33 @@ export const DbServiceLive = Layer.effect(
       )
     })
 
+    const listActiveWorkItemIssueNumbers = Effect.fn(
+      "DbService.listActiveWorkItemIssueNumbers",
+    )(function* (repositoryId: string) {
+      yield* ensureRepositoryExists(repositoryId)
+      const rows = yield* sql
+        .unsafe(
+          `SELECT DISTINCT issue_number AS issueNumber
+             FROM work_item
+             WHERE repository_id = ?
+               AND origin = 'issue'
+               AND state NOT IN (
+                 'complete',
+                 'failed',
+                 'abandoned',
+                 'needs_human',
+                 'local_cleanup'
+               )
+             ORDER BY issue_number ASC`,
+          [repositoryId],
+        )
+        .pipe(Effect.mapError(toDatabaseError))
+      const decoded = yield* Schema.decodeUnknownEffect(
+        Schema.Array(Schema.Struct({ issueNumber: Schema.Int })),
+      )(rows).pipe(Effect.mapError(toSchemaDatabaseError))
+      return decoded.map(({ issueNumber }) => issueNumber)
+    })
+
     const deleteIssue = Effect.fn("DbService.deleteIssue")(function* (
       repositoryId: string,
       issueNumber: number,
@@ -3296,6 +3327,7 @@ export const DbServiceLive = Layer.effect(
       storeIssue,
       listIssues,
       listWorkItemPullRequests,
+      listActiveWorkItemIssueNumbers,
       listUnfinishedCreatePrWorkItems,
       deleteIssue,
       deleteIssueByNativeId,
