@@ -625,6 +625,39 @@ it("lets a command finish its own cleanup before it is killed", async () => {
   }
 }, 10_000)
 
+it("does not signal helpers that a TERM handler starts", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "rfa-helpers-"))
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+          // The other processes keep the harness busy signalling while the
+          // handler already runs its helper.
+          yield* spawnOwned(
+            spawner,
+            ChildProcess.make(
+              "/bin/sh",
+              [
+                "-c",
+                `trap 'sleep 0.2 && touch cleaned; exit' TERM
+i=0; while [ $i -lt 200 ]; do sleep 100 & i=$((i+1)); done
+touch ready; wait`,
+              ],
+              { cwd },
+            ),
+          )
+          while (!(yield* Effect.promise(() => exists(join(cwd, "ready")))))
+            yield* Effect.sleep("10 millis")
+        }),
+      ).pipe(Effect.provide(BunServices.layer)),
+    )
+    expect(await exists(join(cwd, "cleaned"))).toBe(true)
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+}, 10_000)
+
 it("starts a new service after something else stopped the shared one", async () => {
   const unitOf = () =>
     Effect.runPromise(
