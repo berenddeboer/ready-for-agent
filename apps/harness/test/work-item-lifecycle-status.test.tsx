@@ -71,6 +71,85 @@ const waitingForGitHubWorkItem = {
 } satisfies WorkItem
 
 describe("WorkItemLifecycleStatus", () => {
+  test("idle tickets only wake when their age changes and pause in hidden tabs", async () => {
+    const client = new QueryClient()
+    const intervals = spyOn(globalThis, "setInterval")
+    const timeouts = spyOn(globalThis, "setTimeout")
+    const clear = spyOn(globalThis, "clearTimeout")
+    const now = spyOn(Date, "now").mockReturnValue(
+      Date.parse("2026-08-07T11:45:20Z"),
+    )
+    try {
+      await renderInDom(
+        <QueryClientProvider client={client}>
+          <WorkItemLifecycleStatus
+            compact
+            workItem={waitingForGitHubWorkItem}
+          />
+        </QueryClientProvider>,
+        (card) => {
+          expect(card.textContent).toContain("Started 45 min ago")
+          expect(intervals.mock.calls.some(([, ms]) => ms === 1000)).toBe(false)
+          const tick = timeouts.mock.calls.findIndex(([, ms]) => ms === 40_000)
+          expect(tick).toBeGreaterThanOrEqual(0)
+          const doc = card.ownerDocument
+          const view = doc.defaultView
+          if (!view) throw new Error("Ticket has no window")
+          Object.defineProperty(doc, "visibilityState", {
+            configurable: true,
+            value: "hidden",
+          })
+          doc.dispatchEvent(new view.Event("visibilitychange"))
+          expect(clear).toHaveBeenCalledWith(timeouts.mock.results[tick]?.value)
+          now.mockReturnValue(Date.parse("2026-08-07T13:00:00Z"))
+          Object.defineProperty(doc, "visibilityState", { value: "visible" })
+          flushSync(() => {
+            doc.dispatchEvent(new view.Event("visibilitychange"))
+          })
+          expect(card.textContent).toContain("Started 2 hours ago")
+        },
+      )
+    } finally {
+      now.mockRestore()
+      clear.mockRestore()
+      timeouts.mockRestore()
+      intervals.mockRestore()
+      client.clear()
+    }
+  })
+
+  test("a running step still updates its duration every second", async () => {
+    const client = new QueryClient()
+    const timers = spyOn(globalThis, "setTimeout")
+    try {
+      await renderInDom(
+        <QueryClientProvider client={client}>
+          <WorkItemLifecycleStatus
+            compact
+            workItem={{
+              ...waitingForGitHubWorkItem,
+              status: "RUNNING",
+              lifecycleLabels: [
+                {
+                  phase: "REVIEW",
+                  label: "Review: Running",
+                  status: "RUNNING",
+                  durationMs: 1_000,
+                },
+              ],
+            }}
+          />
+        </QueryClientProvider>,
+        () => {
+          expect(timers.mock.calls.some(([, ms]) => ms === 1000)).toBe(true)
+        },
+      )
+    } finally {
+      timers.mockRestore()
+      client.clear()
+    }
+  })
+
   test("Resume shows a server refusal on the still-visible ticket", async () => {
     const client = new QueryClient()
     const request = spyOn(globalThis, "fetch").mockResolvedValue(

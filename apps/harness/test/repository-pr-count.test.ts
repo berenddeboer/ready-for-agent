@@ -320,6 +320,7 @@ test.each([0, 1])(
 
 test("a pending GitHub count lets GitLab poll and preserves the GitHub retry deadline", async () => {
   const retryAt = 120_000
+  const counting = Promise.withResolvers<void>()
   const calls: string[] = []
   const { runtime, db, advance } = await harness(
     {
@@ -329,6 +330,7 @@ test("a pending GitHub count lets GitLab poll and preserves the GitHub retry dea
       },
       countOpenNonDraftPullRequests: () => {
         calls.push("count")
+        counting.resolve()
         return Effect.sleep("5 seconds").pipe(
           Effect.andThen(
             Effect.fail(
@@ -379,6 +381,9 @@ test("a pending GitHub count lets GitLab poll and preserves the GitHub retry dea
     }),
   )
   try {
+    // Start the count before making GitLab due. The idle capacity gate no
+    // longer schedules intervening ticks that happened to yield to this child.
+    await counting.promise
     await advance(3_000)
     expect(calls).toEqual(["github issues", "count", "gitlab issues"])
     expect(

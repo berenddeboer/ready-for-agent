@@ -143,7 +143,7 @@ export function CiGateStatusStory({
   readonly repairPending?: boolean
   readonly onStartRepair?: () => void
 }) {
-  const liveNow = useNowMs(nowMs === undefined)
+  const liveNow = useNowMs(nowMs === undefined && 30_000)
   const now = nowMs ?? liveNow
   const view = presentCiGateStory(ciGate, { nowMs: now })
   if (view.kind === "disabled") {

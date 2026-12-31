@@ -234,6 +234,9 @@ export const followRepositoryMembershipLive = async ({
   const scheduleCatchUp = (forGeneration: number) => {
     if (signal.aborted) return
     if (forGeneration !== generation) return
+    // Keep the stream healthy, but let refreshWhenVisible cover all changes
+    // received while hidden with one read of the latest state.
+    if (documentRef?.visibilityState === "hidden") return
     void refreshLists(queryClient, githubConnectionQueryKey)
     catchUpPending = true
     catchUpGeneration = forGeneration
@@ -253,6 +256,7 @@ export const followRepositoryMembershipLive = async ({
       try {
         while (catchUpPending && !signal.aborted) {
           catchUpPending = false
+          if (documentRef?.visibilityState === "hidden") return
           const activeGeneration = catchUpGeneration
           catchUpRunningGeneration = activeGeneration
           if (activeGeneration !== generation) {

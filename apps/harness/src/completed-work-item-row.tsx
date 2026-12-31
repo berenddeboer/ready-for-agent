@@ -55,7 +55,7 @@ export function CompletedWorkItemRow({
   readonly issue: CompletedWorkItemIssueLookup | undefined
   readonly onOpenSession: (workItemId: string, sessionId: string) => void
 }) {
-  const nowMs = useNowMs(true)
+  const nowMs = useNowMs({ relativeTo: workItem.stateReadyAt })
   const abandoned = isArchiveAbandoned(workItem)
   const isSpecValidation = workItem.origin === "SPEC_VALIDATION"
   const noChange = !isSpecValidation && isArchiveNoChangeComplete(workItem)

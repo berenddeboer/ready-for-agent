@@ -1,10 +1,14 @@
 /**
- * Dev entry for `harness:dev`: preflight, then Vite.
+ * Dev entry for `bun run dev` and `harness:dev`: preflight, then Vite.
  *
  * Nx forwards flags such as `--host` and `--experimental` to this process.
  * Pass their values via the environment before spawning Vite.
  */
 import { spawn, spawnSync } from "node:child_process"
+import {
+  normalizeDatabasePath,
+  toTursoDatabasePath,
+} from "@ready-for-agent/layer-turso-local/database-path"
 import { parseAllowedHostsFlagFromArgv } from "./allowed-hosts.ts"
 import { experimentalEnvironment } from "./experimental.ts"
 import { parseHostFlagFromArgv, resolveListenHost } from "./listen-host.ts"
@@ -42,8 +46,31 @@ const bunArgs = (script: string) => [
 ]
 
 const main = () => {
-  applyDevListenHostEnv(process.env, process.argv)
   const args = process.argv.slice(2)
+  if (args.includes("--prepare")) {
+    // Finish the same Nx dependencies as harness:dev without keeping the
+    // task runner and its terminal redraw loop alive for the server's lifetime.
+    // Migration and Vite run in different directories, so resolve the path once.
+    process.env.SQLITE_DATABASE_PATH = toTursoDatabasePath(
+      normalizeDatabasePath(
+        process.env.SQLITE_DATABASE_PATH || "tmp/ready-for-agent.db",
+      ),
+    )
+    const setup = spawnSync(
+      process.execPath,
+      [
+        "nx",
+        "run",
+        "harness:prepare-dev",
+        "--outputStyle=static-failures-only",
+      ],
+      { stdio: "inherit" },
+    )
+    if (setup.status !== 0) process.exit(setup.status ?? 1)
+    process.chdir("apps/harness")
+  }
+
+  applyDevListenHostEnv(process.env, process.argv)
   const allowedHosts = parseAllowedHostsFlagFromArgv(args)
   if (allowedHosts !== undefined) {
     process.env.ALLOWED_HOSTS = allowedHosts

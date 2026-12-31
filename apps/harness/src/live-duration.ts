@@ -92,16 +92,40 @@ export function worktreeLeafName(worktreePath: string): string {
   return leaf !== undefined && leaf !== "" ? leaf : worktreePath
 }
 
-/** Local wall-clock tick for animating live durations and relative ages. */
-export function useNowMs(enabled: boolean, intervalMs = 1000): number {
+/** Match the minute, hour and day boundaries in formatRelativeAgo. */
+function untilAgeChanges(then: number, now: number): number {
+  const age = now - then
+  const unit =
+    age < 3_600_000 ? 60_000 : age < 86_400_000 ? 3_600_000 : 86_400_000
+  return unit - (Math.max(0, age) % unit)
+}
+
+/** Tick live durations regularly, but wake idle cards only when their label changes. */
+export function useNowMs(
+  tick: number | { relativeTo: string } | false,
+): number {
   const [nowMs, setNowMs] = useState(() => Date.now())
+  const schedule = typeof tick === "object" ? tick.relativeTo : tick
   useEffect(() => {
-    if (!enabled) return
-    setNowMs(Date.now())
-    const id = setInterval(() => {
-      setNowMs(Date.now())
-    }, intervalMs)
-    return () => clearInterval(id)
-  }, [enabled, intervalMs])
+    if (schedule === false) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const refresh = () => {
+      clearTimeout(timer)
+      if (document.visibilityState === "hidden") return
+      const now = Date.now()
+      setNowMs(now)
+      const delay =
+        typeof schedule === "number"
+          ? schedule
+          : untilAgeChanges(Date.parse(schedule), now)
+      if (Number.isFinite(delay)) timer = setTimeout(refresh, delay)
+    }
+    refresh()
+    document.addEventListener("visibilitychange", refresh)
+    return () => {
+      clearTimeout(timer)
+      document.removeEventListener("visibilitychange", refresh)
+    }
+  }, [schedule])
   return nowMs
 }

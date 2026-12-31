@@ -1,4 +1,11 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -17,6 +24,47 @@ const readJson = async <A>(relativePath: string): Promise<A> =>
   ) as A
 
 describe("single application server topology", () => {
+  test("dev setup and Vite receive the same SQLite override across directories", async () => {
+    const cwd = await realpath(await mkdtemp(join(tmpdir(), "rfa-dev-db-")))
+    try {
+      const app = join(cwd, "apps/harness")
+      await mkdir(join(app, "src/server"), { recursive: true })
+      await mkdir(join(app, "node_modules/vite/bin"), { recursive: true })
+      const printPath = "console.log(process.env.SQLITE_DATABASE_PATH)"
+      await writeFile(join(cwd, "nx.js"), printPath)
+      await writeFile(join(app, "src/server/preflight.ts"), "")
+      await writeFile(join(app, "node_modules/vite/bin/vite.js"), printPath)
+      const launcher = fileURLToPath(
+        new URL("../src/server/run-dev.ts", import.meta.url),
+      )
+      for (const [input, expected] of [
+        ["tmp/test.db", join(cwd, "tmp/test.db")],
+        ["file:./tmp/test.db", join(cwd, "tmp/test.db")],
+        ["file:///tmp/example.db", "/tmp/example.db"],
+        [":memory:", ":memory:"],
+        ["file::memory:", ":memory:"],
+      ] as const) {
+        const result = Bun.spawnSync(
+          [
+            process.execPath,
+            "--conditions",
+            "@ready-for-agent/source",
+            launcher,
+            "--prepare",
+          ],
+          { cwd, env: { ...process.env, SQLITE_DATABASE_PATH: input } },
+        )
+        expect(result.exitCode, result.stderr.toString()).toBe(0)
+        expect(result.stdout.toString().trim().split("\n")).toEqual([
+          expected,
+          expected,
+        ])
+      }
+    } finally {
+      await rm(cwd, { recursive: true, force: true })
+    }
+  })
+
   test("the dev launcher forwards --experimental to Vite and preserves CLI-provided settings", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "rfa-dev-experimental-"))
     try {
@@ -33,10 +81,19 @@ describe("single application server topology", () => {
       const env = { ...process.env }
       delete env.READY_FOR_AGENT_EXPERIMENTAL
       const launch = (args: string[], overrides: NodeJS.ProcessEnv = {}) => {
-        const result = Bun.spawnSync([process.execPath, launcher, ...args], {
-          cwd,
-          env: { ...env, ...overrides },
-        })
+        const result = Bun.spawnSync(
+          [
+            process.execPath,
+            "--conditions",
+            "@ready-for-agent/source",
+            launcher,
+            ...args,
+          ],
+          {
+            cwd,
+            env: { ...env, ...overrides },
+          },
+        )
         expect(result.exitCode, result.stderr.toString()).toBe(0)
         return result.stdout.toString().trim()
       }
@@ -46,6 +103,18 @@ describe("single application server topology", () => {
     } finally {
       await rm(cwd, { recursive: true, force: true })
     }
+  })
+
+  test("the Bun dev command and interactive Nx target share the same setup", async () => {
+    const { scripts } = await readJson<{ scripts: Record<string, string> }>(
+      "../../../package.json",
+    )
+    const { targets } = await readJson<{ targets: Record<string, Target> }>(
+      "../project.json",
+    )
+    expect(scripts.dev).toContain("src/server/run-dev.ts --prepare")
+    expect(targets.dev?.dependsOn).toEqual(["prepare-dev"])
+    expect(targets["prepare-dev"]?.dependsOn).toEqual(targets.smoke?.dependsOn)
   })
 
   test("harness:dev and start run the Harness without another process around it", async () => {

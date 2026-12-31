@@ -22,7 +22,7 @@ import {
   STEP_RUN_REASON,
   WAITING_FOR_AGENT_TURN_MESSAGE,
 } from "../src/lib/types.js"
-import { describe, expect, it } from "bun:test"
+import { describe, expect, it, spyOn } from "bun:test"
 
 const TestLayer = DbServiceLive.pipe(
   Layer.provideMerge(DatabaseTest),
@@ -102,6 +102,23 @@ const seedRepositoryGuarantee = (input: {
   })
 
 describe("limitAgentTurns", () => {
+  it("schedules no limit checks without waiting requests", () =>
+    runTest(
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const sql = yield* SqlClient.SqlClient
+        const sleep = spyOn(yield* Clock.Clock, "sleep")
+        try {
+          const gate = yield* makeCapacityGate(db, sql)
+          yield* gate.withCapacity(AGENT_WORK, Effect.void)
+          yield* TestClock.adjust("1 second")
+          expect(sleep).not.toHaveBeenCalled()
+        } finally {
+          sleep.mockRestore()
+        }
+      }),
+    ))
+
   it("caps concurrent start/continue to Config max and queues the rest", () =>
     runTest(
       Effect.gen(function* () {
@@ -238,7 +255,7 @@ describe("limitAgentTurns", () => {
       }),
     ))
 
-  it("admits a waiter when Config max is raised while a run is in flight", () =>
+  it("stops checking after cancellation and admits a new waiter when Config max is raised", () =>
     runTest(
       Effect.gen(function* () {
         const db = yield* DbService
@@ -285,6 +302,22 @@ describe("limitAgentTurns", () => {
           .pipe(Effect.forkChild)
         yield* Deferred.await(firstStarted)
 
+        const cancelled = yield* limited
+          .startTurn(startInput)
+          .pipe(Effect.forkChild)
+        yield* TestClock.adjust("50 millis")
+        expect(starts).toBe(1)
+        yield* Fiber.interrupt(cancelled)
+        // Let the outstanding check expire before observing the idle gate.
+        yield* TestClock.adjust("200 millis")
+        const sleep = spyOn(yield* Clock.Clock, "sleep")
+        try {
+          yield* TestClock.adjust("1 second")
+          expect(sleep).not.toHaveBeenCalled()
+        } finally {
+          sleep.mockRestore()
+        }
+
         const second = yield* limited
           .startTurn(startInput)
           .pipe(Effect.forkChild)
@@ -300,7 +333,7 @@ describe("limitAgentTurns", () => {
           maxConcurrentAgentTurns: 2,
           maxConcurrentWorkItems: 5,
         })
-        // The gate rereads Config every 200 ms, measured from its creation.
+        // The gate rereads Config every 200 ms while a request waits.
         yield* TestClock.adjust("149 millis")
         expect(starts).toBe(1)
         yield* TestClock.adjust("1 millis")
