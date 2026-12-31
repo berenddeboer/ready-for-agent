@@ -318,6 +318,14 @@ describe("PR status check steps", () => {
       pr: 1496,
     },
     {
+      // Longer than the 3 seconds allowed for ordinary CLI captures.
+      change: "replacement after a slow history export",
+      redBatch: null,
+      compactAfterFirst: false,
+      pr: 1496,
+      historyExportDelayMs: 3_500,
+    },
+    {
       change: "first green after red",
       redBatch: "first",
       compactAfterFirst: false,
@@ -343,12 +351,13 @@ describe("PR status check steps", () => {
     },
   ])(
     "reassesses checks and review with appropriate instructions: $change",
-    ({ redBatch, compactAfterFirst, pr }) =>
+    ({ redBatch, compactAfterFirst, pr, historyExportDelayMs }) =>
       withOpenCodeHandoffReplay(
         {
           sessionId: "ses_implement",
           backgroundCommit: "tools",
           compactAfterFirst,
+          historyExportDelayMs,
           reply: [
             "Pushed and posted the summary.\nREADY_FOR_AGENT_RESULT: CHECKS_TRIGGERED",
           ],
@@ -452,6 +461,7 @@ describe("PR status check steps", () => {
           }
         },
       ),
+    15_000,
   )
 
   it.each(["failed", "cancelled"] as const)(

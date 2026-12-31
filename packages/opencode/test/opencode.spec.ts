@@ -3,7 +3,7 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { BunServices } from "@effect/platform-bun"
-import { Deferred, Effect, Exit, Fiber, Layer } from "effect"
+import { Deferred, Effect, Exit, Fiber, Layer, Logger } from "effect"
 import {
   AgentBackend,
   AgentBackendConfigError,
@@ -243,6 +243,77 @@ describe("Opencode AgentBackend adapter", () => {
           )
         },
       )
+    },
+  )
+
+  it.each([
+    ["timeout", "echo private transcript; exec sleep 30"],
+    ["export_failed", "echo private transcript >&2; exit 1"],
+    ["malformed_export", "echo private transcript"],
+    [
+      "no_eligible_history",
+      `echo '{"info":{"id":"ses_pr"},"messages":[{"type":"user","text":"private transcript"}]}'`,
+    ],
+  ])(
+    "sends full instructions and logs why history was not reused: %s",
+    async (reason, historyExport) => {
+      const logs: unknown[] = []
+      await withExecutable(
+        [
+          'if [ "$1" = "run" ]; then',
+          '  cat > "$0.prompt"',
+          `  printf '%s\\n' '{"type":"step_start","sessionID":"ses_pr"}'`,
+          "  exit 0",
+          "fi",
+          `[ -f "$0.prompt" ] || { ${historyExport}; exit; }`,
+          "exit 1",
+        ].join("\n"),
+        async (binary) => {
+          await Effect.runPromise(
+            Effect.gen(function* () {
+              const backend = yield* AgentBackend
+              return yield* backend.continueTurn({
+                sessionId: "ses_pr",
+                cwd: process.cwd(),
+                prompt: "Full instructions",
+                promptFromHistory: () => "Compact instructions",
+                model: "fixture/model",
+                thinkingLevel: null,
+                timeout: "10 seconds",
+                replyToPromptOnly: true,
+              })
+            }).pipe(
+              Effect.provide(
+                Opencode.layer({
+                  binary,
+                  // Only the timeout case may reach its budget.
+                  ...(reason === "timeout"
+                    ? { historyTimeout: "200 millis" }
+                    : {}),
+                }),
+              ),
+              Effect.provide(BunServices.layer),
+              Effect.provide(
+                Logger.layer([
+                  Logger.make(({ message }) => {
+                    logs.push(message)
+                  }),
+                ]),
+              ),
+              // The fixture has no reply to export after the run.
+              Effect.result,
+            ),
+          )
+          const submitted = await readFile(`${binary}.prompt`, "utf8")
+          expect(submitted).toContain("Full instructions")
+          expect(submitted).not.toContain("Compact instructions")
+        },
+      )
+      expect(logs).toContainEqual([
+        "OpenCode session history not reused; sending full instructions",
+        { sessionId: "ses_pr", reason },
+      ])
+      expect(JSON.stringify(logs)).not.toContain("private transcript")
     },
   )
 

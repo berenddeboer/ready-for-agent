@@ -103,6 +103,8 @@ import type { OpencodeLayerOptions } from "./types.js"
 const DEFAULT_TIMEOUT = Duration.minutes(30)
 const DEFAULT_BINARY = "opencode"
 const CATALOG_SETTLE_TIMEOUT_MS = 5_000
+// Exports grow with the session: tens of megabytes already take seconds.
+const DEFAULT_HISTORY_TIMEOUT = Duration.seconds(30)
 
 const OPENCODE_V2_REQUIRED_MESSAGE =
   "OpenCode 2 is required. This CLI is not OpenCode 2. Install OpenCode 2, then Recheck Agent Backend."
@@ -593,12 +595,40 @@ export const Opencode = {
               input.cwd,
               turnEnvironment(input.cwd),
               explicitServerUrl,
+              options.historyTimeout ?? DEFAULT_HISTORY_TIMEOUT,
             )(buildSessionExportArgs(sessionId)).pipe(
-              Effect.map(({ stdout }) =>
-                retainedPrompts(jsonRecord(stdout), sessionId),
+              Effect.map(({ stdout }) => {
+                const history = jsonRecord(stdout)
+                const prompts = retainedPrompts(history, sessionId)
+                if (prompts.length > 0) return { prompts }
+                return {
+                  prompts,
+                  reason:
+                    history === undefined
+                      ? "malformed_export"
+                      : "no_eligible_history",
+                }
+              }),
+              // Log only the kind of failure: a CLI error message can quote
+              // the exported transcript.
+              Effect.catch((error) =>
+                Effect.succeed({
+                  prompts: [],
+                  reason:
+                    error._tag === "AgentBackendTimeoutError"
+                      ? "timeout"
+                      : "export_failed",
+                }),
               ),
-              Effect.orElseSucceed(() => []),
-              Effect.flatMap((prompts) =>
+              Effect.tap(({ reason }) =>
+                reason === undefined
+                  ? Effect.void
+                  : Effect.logInfo(
+                      "OpenCode session history not reused; sending full instructions",
+                      { sessionId, reason },
+                    ),
+              ),
+              Effect.flatMap(({ prompts }) =>
                 runTurn({
                   ...turn,
                   sessionId,

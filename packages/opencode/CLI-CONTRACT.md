@@ -239,6 +239,9 @@ Earlier progress remains visible for duplicate outcome detection. There is
 no wait for future completions.
 The optional pre-turn export uses the same session and server. Unavailable
 history or compaction that loses the prior instructions means a full prompt.
+It has its own 30-second budget because export time grows with the session.
+A fallback logs the session ID and one reason (`timeout`, `export_failed`,
+`malformed_export` or `no_eligible_history`), never transcript contents.
 
 ## Machine worker (protocol 3)
 

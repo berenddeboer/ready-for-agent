@@ -21,6 +21,8 @@ export const withOpenCodeHandoffReplay = async <A>(
       | "failed"
       | "cancelled"
     readonly compactAfterFirst?: boolean
+    /** Delay each export that precedes a resumed turn. */
+    readonly historyExportDelayMs?: number
   },
   use: (replay: {
     readonly cwd: string
@@ -31,6 +33,7 @@ export const withOpenCodeHandoffReplay = async <A>(
   const cwd = await mkdtemp(join(tmpdir(), "rfa-handoff-replay-"))
   const binary = join(cwd, "opencode")
   const promptsFile = join(cwd, "prompts.json")
+  const settledFile = join(cwd, "settled")
   try {
     // Replay the V2 CLI and export, including a background reply produced
     // after the answer but before an idle boundary is recorded.
@@ -39,6 +42,7 @@ export const withOpenCodeHandoffReplay = async <A>(
       `#!/usr/bin/env bun
 const [command, action] = process.argv.slice(2)
 const promptsFile = ${JSON.stringify(promptsFile)}
+const settledFile = Bun.file(${JSON.stringify(settledFile)})
 const prompts = await Bun.file(promptsFile).json()
 const scenario = ${JSON.stringify(input)}
 const sessionID = scenario.sessionId
@@ -113,6 +117,7 @@ if (command === "run") {
   const prompt = await Bun.stdin.text()
   const index = prompts.length
   await Bun.write(promptsFile, JSON.stringify([...prompts, prompt]))
+  await settledFile.delete().catch(() => {})
   for (const message of messages(prompt, index)) {
     if (message.type !== "assistant") continue
     for (const [i, part] of message.content.entries()) {
@@ -124,6 +129,10 @@ if (command === "run") {
       part: {type: "step-finish", messageID: message.id, reason: message.finish}}))
   }
 } else if (command === "session" && action === "export") {
+  // The first export after a run reads its reply. A later one, before the
+  // next run, looks up history.
+  if (await settledFile.exists()) await Bun.sleep(scenario.historyExportDelayMs ?? 0)
+  else if (prompts.length > 0) await Bun.write(settledFile, "")
   console.log(JSON.stringify({info: {id: sessionID}, messages: [
     user("prior-prompt", "An earlier unrelated turn"),
     assistant("prior-reply", [textPart("READY_FOR_AGENT_RESULT: PROCESSED")]),

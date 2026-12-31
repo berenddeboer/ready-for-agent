@@ -38,4 +38,9 @@ export interface OpencodeLayerOptions {
    * Tests may shorten it.
    */
   readonly startupTimeout?: Duration.Input
+  /**
+   * Bound on the export that checks which instructions a session retains
+   * (default 30s). Past it, the full prompt is sent. Tests may shorten it.
+   */
+  readonly historyTimeout?: Duration.Input
 }
