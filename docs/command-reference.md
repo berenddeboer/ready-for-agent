@@ -647,6 +647,29 @@ ready-for-agent skills get core --json
 ```
 <!-- usage:end -->
 
+## Implement an Issue remotely
+
+To run one unblocked Issue on a [remote AWS MicroVM](aws-microvm.md#remote-work-items),
+call the `intake` tool on the Harness's `/mcp` endpoint with `remote: true`.
+Use the `nativeId` from `candidates` as `issue`:
+
+```json
+{"repository":"github.com/owner/repo","issue":"412","remote":true}
+```
+
+The result contains `outcome` (`created` or `already_started`) and
+`workItemId`. Repeating the call returns the existing Work Item. If that Work
+Item was started locally, it stays local.
+
+The call never falls back to a local start or the queue. It fails with a reason,
+creating nothing, in these cases:
+
+- `REMOTE_EXECUTION_UNAVAILABLE`: a remote execution prerequisite is missing.
+- `ISSUE_BLOCKED`: the Issue has open blockers.
+- `INVALID_SELECTOR`: `remote` was combined with `all` or `profile`.
+
+Omit `remote` for a default start.
+
 ## Pause and unpause a Work Item
 
 Use `status` on the Harness's `/mcp` endpoint to find the Work Item ID.
