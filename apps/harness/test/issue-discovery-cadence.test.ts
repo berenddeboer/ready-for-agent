@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { Duration, Effect, Fiber, Layer, ManagedRuntime } from "effect"
+import { Clock, Duration, Effect, Fiber, Layer, ManagedRuntime } from "effect"
 import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { DatabaseTest } from "@ready-for-agent/db/test"
@@ -47,11 +47,6 @@ import {
 setDefaultTimeout(20_000)
 
 const minutes = (count: number) => count * 60_000
-/**
- * Discoveries at 0, 2, 6 and 14 minutes reach the longest delay. Each waits for
- * the next poll, so the last one can be two minutes later.
- */
-const untilQuiet = minutes(17)
 const start = Date.parse("2026-12-29T08:00:00Z")
 
 let dispose: (() => Promise<void>) | undefined
@@ -212,6 +207,12 @@ const harness = async (
     db,
     sql,
     runtime,
+    /** The machine sleeps, so this much time passes without any polls. */
+    asleep: async (ms: number) => {
+      await settled()
+      await runtime.runPromise(TestClock.adjust(ms))
+      await settled()
+    },
     /** What happened while this much time passed. */
     during: async (ms: number) => {
       const before = { ...calls }
@@ -231,38 +232,68 @@ const harness = async (
   }
 }
 
-describe("a quiet 30 minutes", () => {
-  test.each(["external", "unknown"] as const)(
-    "keeps the normal cadence when power is %s",
-    async (power) => {
-      const { during, cadence, id } = await harness({ power })
-      const seen = await during(minutes(30))
-      expect(seen.discoveries).toBeGreaterThanOrEqual(45)
-      expect(seen.discoveries).toBe(seen.gate)
+/** A Repository that reached the longest wait and just discovered Issues. */
+const quietHarness = async (options: Parameters<typeof harness>[0] = {}) => {
+  const quiet = await harness(options)
+  await quiet.during(minutes(1))
+  await quiet.asleep(minutes(120))
+  // A poll can run just before the two hours are over and wait 2 minutes more.
+  for (let waited = 0; waited < minutes(4); waited += 5_000) {
+    const { discoveries } = await quiet.during(5_000)
+    if (discoveries > 0 && quiet.cadence.delaySeconds(quiet.id) === 180) {
+      return quiet
+    }
+  }
+  throw new Error("The Repository did not reach the longest wait")
+}
+
+describe("on battery", () => {
+  test.each([true, false])(
+    "slows down by elapsed inactivity (paused: %s)",
+    async (paused) => {
+      const { during, cadence, id } = await harness({ paused })
+      const first = await during(minutes(30))
+      expect(first.discoveries).toBeGreaterThanOrEqual(45)
+      expect(first.discoveries).toBe(first.gate)
       expect(cadence.delaySeconds(id)).toBe(0)
+
+      await during(minutes(2))
+      expect(cadence.delaySeconds(id)).toBe(60)
+      // Every 60 seconds, plus up to 5 before this worker sees a due poll.
+      const second = await during(minutes(20))
+      expect(second.discoveries).toBeGreaterThanOrEqual(18)
+      expect(second.discoveries).toBeLessThanOrEqual(20)
     },
   )
 
   test.each(["github", "gitlab", "azure-devops"] as const)(
-    "discovers a paused %s Repository five times on battery and still checks CI",
+    "discovers a quiet %s Repository every 3 minutes and still checks CI",
     async (forge) => {
-      const { during, cadence, id } = await harness({ forge })
+      const { during, cadence, id } = await quietHarness({ forge })
       const seen = await during(minutes(30))
-      expect(seen.discoveries).toBe(5)
-      expect(seen.counts).toBe(forge === "azure-devops" ? 0 : 5)
+      // The next poll is moved forward, so 3 minutes is not rounded up to 3:42.
+      expect(seen.discoveries).toBeGreaterThanOrEqual(9)
+      expect(seen.discoveries).toBeLessThanOrEqual(10)
+      expect(seen.counts).toBe(forge === "azure-devops" ? 0 : seen.discoveries)
       expect(seen.gate).toBeGreaterThanOrEqual(45)
       expect(seen.repairs).toBe(seen.gate)
-      expect(cadence.delaySeconds(id)).toBe(600)
+      expect(cadence.delaySeconds(id)).toBe(180)
     },
   )
-
-  test("slows an unpaused Repository only after repeated unchanged results", async () => {
-    const { during, cadence, id } = await harness({ paused: false })
-    expect((await during(minutes(1))).discoveries).toBe(2)
-    expect(cadence.delaySeconds(id)).toBe(0)
-    expect((await during(minutes(29))).discoveries).toBe(5)
-  })
 })
+
+test.each(["external", "unknown"] as const)(
+  "keeps the normal cadence when power is %s",
+  async (power) => {
+    const { during, asleep, cadence, id } = await harness({ power })
+    await during(minutes(1))
+    await asleep(minutes(120))
+    const seen = await during(minutes(30))
+    expect(seen.discoveries).toBeGreaterThanOrEqual(45)
+    expect(seen.discoveries).toBe(seen.gate)
+    expect(cadence.delaySeconds(id)).toBe(0)
+  },
+)
 
 describe("the normal cadence returns", () => {
   const expectPrompt = async ({
@@ -270,11 +301,15 @@ describe("the normal cadence returns", () => {
   }: Awaited<ReturnType<typeof harness>>) => {
     expect((await during(45_000)).discoveries).toBeGreaterThanOrEqual(1)
   }
-  const quietHarness = async () => {
-    const quiet = await harness()
-    await quiet.during(untilQuiet)
-    expect((await quiet.during(45_000)).discoveries).toBe(0)
-    return quiet
+  /** Nothing is remembered from before, so 30 normal minutes start again. */
+  const expectRestarted = async (
+    quiet: Awaited<ReturnType<typeof harness>>,
+  ) => {
+    const seen = await quiet.during(minutes(28))
+    expect(seen.discoveries).toBe(seen.gate)
+    expect(quiet.cadence.delaySeconds(quiet.id)).toBe(0)
+    await quiet.during(minutes(4))
+    expect(quiet.cadence.delaySeconds(quiet.id)).toBe(60)
   }
 
   test.each(["external", "unknown"] as const)(
@@ -285,7 +320,7 @@ describe("the normal cadence returns", () => {
       await expectPrompt(quiet)
       expect((await quiet.during(minutes(5))).discoveries).toBeGreaterThan(6)
       quiet.state.power = "battery"
-      expect((await quiet.during(minutes(30))).discoveries).toBe(5)
+      await expectRestarted(quiet)
     },
   )
 
@@ -319,11 +354,12 @@ describe("the normal cadence returns", () => {
     quiet.state.workItems = [
       { ...workItem, state: "needs_human", stepRuns: [] },
     ]
-    const parked = await quiet.during(minutes(30))
-    expect(parked.discoveries).toBe(5)
+    await expectRestarted(quiet)
+    const parked = await quiet.during(minutes(20))
+    expect(parked.discoveries).toBeLessThanOrEqual(20)
     // Its pull request handoff is still observed at every attempt.
     expect(parked.handoffs).toBe(parked.gate)
-    expect(parked.handoffs).toBeGreaterThanOrEqual(45)
+    expect(parked.handoffs).toBeGreaterThanOrEqual(30)
   })
 
   test("while a failed step waits for its provider, but not once recovery ends", async () => {
@@ -350,7 +386,7 @@ describe("the normal cadence returns", () => {
     await quiet.runtime.runPromise(
       quiet.sql`UPDATE provider_recovery_episode SET status = 'exhausted'`,
     )
-    expect((await quiet.during(minutes(30))).discoveries).toBe(5)
+    await expectRestarted(quiet)
   })
 
   test("when a destination subscribes to available work", async () => {
@@ -364,9 +400,10 @@ describe("the normal cadence returns", () => {
   test("when a scheduled discovery finds changed Issues", async () => {
     const quiet = await quietHarness()
     quiet.state.changed = true
-    await quiet.during(minutes(11))
+    await quiet.during(minutes(3) + 5_000)
     expect(quiet.cadence.delaySeconds(quiet.id)).toBe(0)
-    expect((await quiet.during(minutes(5))).discoveries).toBeGreaterThan(6)
+    quiet.state.changed = false
+    await expectRestarted(quiet)
   })
 
   test("after a manual refresh finds changed Issues, which always runs at once", async () => {
@@ -382,41 +419,84 @@ describe("the normal cadence returns", () => {
       quiet.runtime.runPromise(enqueueRefreshRepositoryJob(quiet.id))
     await refresh()
     expect((await quiet.during(5_000)).discoveries).toBe(1)
-    expect(quiet.cadence.delaySeconds(quiet.id)).toBe(600)
+    expect(quiet.cadence.delaySeconds(quiet.id)).toBe(180)
     quiet.state.changed = true
     await refresh()
     expect((await quiet.during(5_000)).discoveries).toBe(1)
     expect(quiet.cadence.delaySeconds(quiet.id)).toBe(0)
+    quiet.state.changed = false
     await expectPrompt(quiet)
+    await expectRestarted(quiet)
   })
 })
 
-test("time asleep counts towards the delay, and a clock set back ends it", () =>
+const withCadence = (
+  body: (
+    cadence: ReturnType<typeof makeIssueDiscoveryCadence>,
+    repository: ReturnType<typeof makeRepositoryRecord>,
+  ) => Effect.Effect<void>,
+) =>
   Effect.gen(function* () {
-    // The worker does not run while the machine sleeps, so none runs here.
-    const repository = makeRepositoryRecord({ paused: true })
-    const cadence = makeIssueDiscoveryCadence(Effect.succeed("battery"))
-    const plan = cadence.plan(repository, Effect.succeed(false))
     yield* TestClock.setTime(start)
-    for (let result = 0; result < 4; result++) {
+    yield* body(
+      makeIssueDiscoveryCadence(Effect.succeed("battery")),
+      makeRepositoryRecord({ paused: true }),
+    )
+  }).pipe(Effect.provide(TestClock.layer()), Effect.runPromise)
+
+test.each([
+  [30, 0, 60],
+  [60, 60, 120],
+  [120, 120, 180],
+  [7 * 24 * 60, 180, 180],
+])(
+  "at %i minutes of inactivity the delay goes from %i to %i seconds",
+  (boundary, before, after) =>
+    withCadence((cadence, repository) =>
+      Effect.gen(function* () {
+        // From the start of observation, and again from an observed change.
+        for (const begin of [cadence.recordUnchanged, cadence.recordChanged]) {
+          const began = yield* Clock.currentTimeMillis
+          yield* begin(repository)
+          expect(cadence.delaySeconds(repository.id)).toBe(0)
+          yield* TestClock.setTime(began + minutes(boundary) - 1)
+          // However many unchanged polls there are, only time counts.
+          for (let poll = 0; poll < 100; poll++) {
+            yield* cadence.recordUnchanged(repository)
+          }
+          expect(cadence.delaySeconds(repository.id)).toBe(before)
+          yield* TestClock.adjust(1)
+          yield* cadence.recordUnchanged(repository)
+          expect(cadence.delaySeconds(repository.id)).toBe(after)
+        }
+      }),
+    ),
+)
+
+test("time asleep counts towards the delay, and a clock set back ends it", () =>
+  withCadence((cadence, repository) =>
+    Effect.gen(function* () {
+      const plan = cadence.plan(repository, Effect.succeed(false))
       yield* cadence.recordUnchanged(repository)
-    }
-    yield* TestClock.adjust(minutes(10) - 1)
-    expect(yield* plan).toBe("skip")
-    yield* TestClock.adjust(minutes(120))
-    expect(yield* plan).toBe("reduced")
-    // One discovery after waking is enough to continue the quiet cadence.
-    yield* cadence.recordUnchanged(repository)
-    expect(yield* plan).toBe("skip")
-    yield* TestClock.setTime(start)
-    expect(yield* plan).toBe("reduced")
-  }).pipe(Effect.provide(TestClock.layer()), Effect.runPromise))
+      yield* TestClock.adjust(minutes(120))
+      expect(yield* plan).toBe("reduced")
+      // One discovery after waking is enough to continue the quiet cadence.
+      yield* cadence.recordUnchanged(repository)
+      yield* TestClock.adjust(minutes(3) - 1)
+      expect(yield* plan).toBe("skip")
+      yield* TestClock.adjust(1)
+      expect(yield* plan).toBe("reduced")
+      yield* TestClock.setTime(start - 1)
+      expect(yield* plan).toBe("reduced")
+      yield* cadence.recordUnchanged(repository)
+      expect(cadence.delaySeconds(repository.id)).toBe(0)
+    }),
+  ))
 
 test("failures keep their backoff and throttling keeps the provider deadline", async () => {
-  const quiet = await harness()
-  await quiet.during(minutes(12))
+  const quiet = await quietHarness()
   quiet.state.failure = new GitHubRequestError({ message: "unavailable" })
-  await quiet.during(minutes(6))
+  await quiet.during(minutes(4))
   expect(quiet.cadence.delaySeconds(quiet.id)).toBe(0)
   // Discovery is retried by every backed-off attempt: 60, 120, 240 seconds.
   const failing = await quiet.during(minutes(8))
@@ -438,11 +518,12 @@ test("failures keep their backoff and throttling keeps the provider deadline", a
   expect((await quiet.during(minutes(19))).discoveries).toBe(1)
   quiet.state.failure = undefined
   expect((await quiet.during(minutes(1) + 5_000)).discoveries).toBe(1)
+  // A failure is not Issue activity, so inactivity kept counting.
+  expect(quiet.cadence.delaySeconds(quiet.id)).toBe(180)
 })
 
 test("removing the credential stops polling and adding it starts at once", async () => {
-  const quiet = await harness()
-  await quiet.during(untilQuiet)
+  const quiet = await quietHarness()
   await quiet.runtime.runPromise(suspendRepositoryPolling(quiet.id))
   expect(await quiet.during(minutes(15))).toMatchObject({
     discoveries: 0,

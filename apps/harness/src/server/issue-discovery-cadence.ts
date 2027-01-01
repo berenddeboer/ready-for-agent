@@ -1,37 +1,31 @@
-import { Clock, Effect } from "effect"
+import { Clock, Duration, Effect } from "effect"
 import type {
   RepositoryId,
   RepositoryRecord,
 } from "@ready-for-agent/db-service"
 import type { PowerSource } from "./power-source.js"
 
-/** Longest deliberate wait between Issue discoveries (ADR 0090). */
-const ISSUE_DISCOVERY_MAX_DELAY_SECONDS = 10 * 60
+const MINUTE_MS = 60_000
 
-/** Unchanged results an unpaused Repository returns at the normal cadence. */
-const UNPAUSED_GRACE_RESULTS = 2
-
-/** 2, 4, 8, then 10 minutes. A Paused Repository starts at its first result. */
-const issueDiscoveryDelaySeconds = (
-  unchangedResults: number,
-  paused: boolean,
-): number => {
-  const level = unchangedResults - (paused ? 0 : UNPAUSED_GRACE_RESULTS)
-  return level <= 0
-    ? 0
-    : Math.min(60 * 2 ** level, ISSUE_DISCOVERY_MAX_DELAY_SECONDS)
+/** Time between Issue discoveries after this much inactivity (ADR 0090). */
+const issueDiscoveryDelaySeconds = (inactiveMs: number): number => {
+  if (inactiveMs < 30 * MINUTE_MS) return 0
+  if (inactiveMs < 60 * MINUTE_MS) return 60
+  if (inactiveMs < 120 * MINUTE_MS) return 120
+  return 180
 }
 
 /**
  * What a scheduled poll does. `normal` and `reduced` both discover Issues; only
- * unchanged results of a `reduced` poll lengthen the wait. `skip` leaves out
+ * unchanged results of a `reduced` poll can lengthen the wait. `skip` leaves out
  * Issue discovery and the open pull request count.
  */
 type IssueDiscoveryPlan = "normal" | "reduced" | "skip"
 
 interface QuietRepository {
   readonly settings: string
-  readonly unchangedResults: number
+  /** Last observed Issue change, or the first quiet discovery. */
+  readonly inactiveSince: number
   readonly discoveredAt: number
   readonly delaySeconds: number
 }
@@ -88,21 +82,53 @@ export const makeIssueDiscoveryCadence = (
     }),
     recordUnchanged: Effect.fn("IssueDiscoveryCadence.recordUnchanged")(
       function* (repository: RepositoryRecord) {
-        const unchangedResults =
-          (quiet.get(repository.id)?.unchangedResults ?? 0) + 1
+        const now = yield* Clock.currentTimeMillis
+        // A clock set back starts the observation again.
+        const inactiveSince = Math.min(
+          quiet.get(repository.id)?.inactiveSince ?? now,
+          now,
+        )
         quiet.set(repository.id, {
           settings: discoverySettings(repository),
-          unchangedResults,
-          discoveredAt: yield* Clock.currentTimeMillis,
-          delaySeconds: issueDiscoveryDelaySeconds(
-            unchangedResults,
-            repository.paused,
-          ),
+          inactiveSince,
+          discoveredAt: now,
+          delaySeconds: issueDiscoveryDelaySeconds(now - inactiveSince),
         })
       },
     ),
-    /** Discover Issues at the next poll and start again from the beginning. */
-    restore,
+    /** Return to the normal cadence and measure inactivity from now. */
+    recordChanged: Effect.fn("IssueDiscoveryCadence.recordChanged")(function* (
+      repository: RepositoryRecord,
+    ) {
+      const now = yield* Clock.currentTimeMillis
+      quiet.set(repository.id, {
+        settings: discoverySettings(repository),
+        inactiveSince: now,
+        discoveredAt: now,
+        delaySeconds: 0,
+      })
+    }),
+    /** Discover Issues at the next poll. A failure is not Issue activity. */
+    recordFailure: (repositoryId: RepositoryId) =>
+      Effect.sync(() => {
+        const state = quiet.get(repositoryId)
+        if (state !== undefined) {
+          quiet.set(repositoryId, { ...state, delaySeconds: 0 })
+        }
+      }),
+    /** Poll sooner when discovery is due first, so its interval is exact. */
+    nextPollDelay: Effect.fn("IssueDiscoveryCadence.nextPollDelay")(function* (
+      repositoryId: RepositoryId,
+      sampled: Duration.Duration,
+    ) {
+      const state = quiet.get(repositoryId)
+      if (state === undefined || state.delaySeconds === 0) return sampled
+      const now = yield* Clock.currentTimeMillis
+      const remaining = state.discoveredAt + state.delaySeconds * 1000 - now
+      return remaining > 0
+        ? Duration.min(sampled, Duration.millis(remaining))
+        : sampled
+    }),
     delaySeconds: (repositoryId: string): number =>
       quiet.get(repositoryId)?.delaySeconds ?? 0,
   }

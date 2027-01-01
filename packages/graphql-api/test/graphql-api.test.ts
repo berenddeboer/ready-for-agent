@@ -1503,7 +1503,7 @@ describe("GraphQL API", () => {
 
   test("lists repositories", async () => {
     const response = await createGraphqlApi(runtime, {
-      issueDiscoveryDelaySeconds: (id) => (id === repository.id ? 600 : 0),
+      issueDiscoveryDelaySeconds: (id) => (id === repository.id ? 180 : 0),
     }).fetch(
       graphqlRequest({
         query: `query ListRepositories {
@@ -1547,7 +1547,7 @@ describe("GraphQL API", () => {
             includeAllIssueAuthors: false,
             waitForReadyForReviewChecks: true,
             issuesReconciledAt: null,
-            issueDiscoveryDelaySeconds: 600,
+            issueDiscoveryDelaySeconds: 180,
           },
         ],
       },

@@ -434,7 +434,13 @@ const claimAndRunRefreshJob = (
       job.jobId,
       job.payload.repositoryId,
       result,
-      sampleDelay,
+      cadence === undefined
+        ? sampleDelay
+        : sampleDelay.pipe(
+            Effect.flatMap((sampled) =>
+              cadence.nextPollDelay(job.payload.repositoryId, sampled),
+            ),
+          ),
     )
     return "busy" as const
   })
