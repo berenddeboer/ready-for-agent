@@ -91,8 +91,9 @@ with an error code, the reason and the failed step. See
 
 ## Remote Work Items
 
-Pick **Implement remotely** from an Issue's kebab menu on Repos, or use the
-`implementRemotely` GraphQL mutation. The menu shows the action only when the
+Pick **Implement remotely** from an Issue's kebab menu on Repos, call the MCP
+`intake` tool with [`remote: true`](command-reference.md#implement-an-issue-remotely),
+or use the `implementRemotely` GraphQL mutation. The menu shows the action only when the
 Harness was started with `--experimental`, remote execution is configured,
 GitHub is the Issue Tracker and OpenCode is the effective Agent Backend. If
 anything else is missing, such as the bootstrap task, the start is refused with

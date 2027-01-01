@@ -33,6 +33,8 @@ const proceed = Promise.withResolvers<void>()
 const interruptible = Promise.withResolvers<void>()
 let holdInstall = true
 const steps = Layer.mock(LifecycleSteps, {
+  // Passes the bootstrap check without AWS; no remote Step Run is executed.
+  requireRemoteCheckout: () => Effect.void,
   createWorktree: (ctx) => {
     if (ctx.issueNumber === 3)
       return Effect.fail(
@@ -306,6 +308,10 @@ try {
     ["answer", "workItemId"],
   )
   await rejects("resume", { answer: "No target" })
+  const intakeTool = tools.find((tool) => tool.name === "intake")
+  assert.match(intakeTool?.description ?? "", /remote: true/)
+  assert(intakeTool?.inputSchema.properties?.remote)
+  assert.deepEqual(intakeTool.inputSchema.required, ["repository"])
   const initial = await call("candidates", { repository: "widgets" })
   const defaultPreflight = await queryRepository(
     "query($repositoryId: ID!) { intakeCandidates(repositoryId: $repositoryId) { candidates { nativeId } } }",
@@ -653,7 +659,7 @@ try {
   const heldId = z.string().parse(held.workItemId)
   const heldTarget = { workItemId: heldId }
   const beforeAuthorization = await call("status", heldTarget)
-  z.tuple([z.object({ status: z.literal("WAITING_FOR_CI_REPAIR") })]).parse(
+  z.tuple([z.object({ status: z.literal("QUEUED") })]).parse(
     beforeAuthorization.workItems,
   )
   const authorizations = (workItemId: string) =>
@@ -771,6 +777,87 @@ try {
     /use status to find current Work Item IDs/,
   )
   assert.deepEqual(resetWorktrees, [queuedId])
+
+  const getItem = (workItemId: string) =>
+    runtime.runPromise(
+      WorkItemLifecycle.use((lifecycle) => lifecycle.getWorkItem(workItemId)),
+    )
+  assert.equal((await getItem(heldId)).remote, false)
+  await runtime.runPromise(storeIssue(repo.id, 5))
+  const remoteIntake = { repository, issue: "5", remote: true }
+  const rejectsRemote = async (
+    args: Record<string, unknown>,
+    code: string,
+    message: RegExp,
+  ) => {
+    const before = await call("status", {})
+    const response = await client.callTool({ name: "intake", arguments: args })
+    assert.equal(response.isError, true)
+    const { error } = z
+      .object({
+        result: z.object({
+          error: z.object({ code: z.string(), message: z.string() }),
+        }),
+      })
+      .parse(response.structuredContent).result
+    assert.equal(error.code, code)
+    assert.match(error.message, message)
+    assert.deepEqual(await call("status", {}), before)
+  }
+  await rejectsRemote(
+    remoteIntake,
+    "REMOTE_EXECUTION_UNAVAILABLE",
+    /configure AWS MicroVM execution/,
+  )
+  await runtime.runPromise(
+    DbService.use((db) =>
+      Effect.gen(function* () {
+        const config = yield* db.getConfig
+        yield* db.updateConfig({
+          ...config,
+          remoteExecution: {
+            profile: "fixture",
+            region: "ap-southeast-2",
+            architecture: "ARM_64",
+            memoryMiB: 4096,
+            lifetimeSeconds: 28_800,
+          },
+        })
+      }),
+    ),
+  )
+  await rejectsRemote(
+    { ...remoteIntake, issue: "2" },
+    "ISSUE_BLOCKED",
+    /blocked by 1 issue/,
+  )
+  await rejectsRemote(
+    { repository, all: true, remote: true },
+    "INVALID_SELECTOR",
+    /cannot be combined/,
+  )
+  await rejectsRemote(
+    { ...remoteIntake, profile: profile("first") },
+    "INVALID_SELECTOR",
+    /cannot be combined/,
+  )
+  const remoteStarts = await Promise.all([
+    call("intake", remoteIntake),
+    call("intake", remoteIntake),
+  ])
+  assert.deepEqual(remoteStarts.map(({ outcome }) => outcome).sort(), [
+    "already_started",
+    "created",
+  ])
+  const remoteId = z.string().parse(remoteStarts[0].workItemId)
+  assert.equal(remoteStarts[1].workItemId, remoteId)
+  assert.deepEqual(await call("intake", remoteIntake), {
+    outcome: "already_started",
+    workItemId: remoteId,
+  })
+  const remoteItem = await getItem(remoteId)
+  assert.equal(remoteItem.remote, true)
+  assert.equal(remoteItem.stepRuns.length, 1)
 } finally {
   await client.close()
   await harness.dispose()

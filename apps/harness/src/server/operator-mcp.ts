@@ -302,7 +302,7 @@ export async function handleOperatorMcp(
     "intake",
     {
       description:
-        "Start one issue or explicitly all current candidates. Only one unblocked issue may take a profile override. An already_started result identifies an existing Work Item; the requested override was not applied. Use status to inspect its profile.",
+        "Start one issue or explicitly all current candidates. Only one unblocked issue may take a profile override. An already_started result identifies an existing Work Item; the requested override was not applied. Use status to inspect its profile. Set remote: true to implement one unblocked issue on a billed AWS MicroVM, only when the operator asks for it. Remote requests use default models and fail instead of starting locally or queueing; already_started may identify local work.",
       outputSchema: operatorResults.intake,
       annotations: write,
       inputSchema: z.strictObject({
@@ -310,6 +310,12 @@ export async function handleOperatorMcp(
         issue: issue.optional(),
         all: z.literal(true).optional(),
         profile: profile.optional(),
+        remote: z
+          .literal(true)
+          .optional()
+          .describe(
+            "Implement remotely: one unblocked issue only, without all or profile. Omit for a default start",
+          ),
       }),
     },
     (args) =>
@@ -321,6 +327,11 @@ export async function handleOperatorMcp(
           throw new OperatorError(
             "INVALID_SELECTOR",
             "Select one issue or all: true; bulk intake uses defaults",
+          )
+        if (args.remote && (args.all || args.profile))
+          throw new OperatorError(
+            "INVALID_SELECTOR",
+            "remote: true requires one issue and cannot be combined with all or profile",
           )
         const repo = await selected(args.repository)
         const repositoryId = repo.id
@@ -376,7 +387,14 @@ export async function handleOperatorMcp(
           )
         try {
           let id: string
-          if (args.profile) {
+          if (args.remote) {
+            // Blocked issues go here too: the mutation rejects them with a reason.
+            id = (
+              await client.mutation({
+                implementRemotely: { __args, id: true },
+              })
+            ).implementRemotely.id
+          } else if (args.profile) {
             const { implementWith } = await client.mutation({
               implementWith: {
                 __args: { ...__args, profile: args.profile, leafOnly: true },
