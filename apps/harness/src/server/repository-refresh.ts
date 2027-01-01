@@ -114,7 +114,7 @@ export const refreshRepository = Effect.fn("refreshRepository")(function* ({
       onReconciled: (summary) => {
         if (cadence === undefined) return Effect.void
         const changed = summary.inserted + summary.updated + summary.deleted > 0
-        if (changed) return cadence.restore(repositoryId)
+        if (changed) return cadence.recordChanged(repository)
         return plan === "reduced"
           ? cadence.recordUnchanged(repository)
           : Effect.void
@@ -123,7 +123,7 @@ export const refreshRepository = Effect.fn("refreshRepository")(function* ({
   )
   // Failure backoff and provider deadlines decide when to try everything again.
   if (scheduled && Result.isFailure(result)) {
-    yield* cadence?.restore(repositoryId) ?? Effect.void
+    yield* cadence?.recordFailure(repositoryId) ?? Effect.void
   }
   if (plan === "skip") return yield* Effect.fromResult(result)
   // The polling worker owns this child until it settles or the worker
