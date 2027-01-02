@@ -262,10 +262,6 @@ describe("Ordinary work during CI failure", () => {
           descriptor: { id: "opencode", label: "OpenCode" },
           capabilities: [],
         }),
-      getActiveRegistration: Effect.succeed({
-        descriptor: { id: "opencode", label: "OpenCode" },
-        capabilities: [],
-      }),
       startTurn: unused,
       continueTurn: unused,
       inspectBackend: unused,

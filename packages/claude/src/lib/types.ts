@@ -106,11 +106,3 @@ export const CLAUDE_STATIC_CATALOG: ReadonlyArray<AgentModel> = [
   { id: "claude-sonnet-5-5", thinkingLevels: [...CLAUDE_THINKING_LEVELS] },
   { id: "claude-haiku-5-5", thinkingLevels: [...CLAUDE_THINKING_LEVELS] },
 ]
-
-/** Floating aliases excluded from the Bedrock-mode catalog (issue #820). */
-export const CLAUDE_FLOATING_ALIAS_IDS = [
-  "haiku",
-  "sonnet",
-  "opus",
-  "fable",
-] as const

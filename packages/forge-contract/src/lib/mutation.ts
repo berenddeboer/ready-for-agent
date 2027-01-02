@@ -1,5 +1,4 @@
 import { Effect } from "effect"
-import type { Forge } from "@ready-for-agent/lifecycle-model"
 import type {
   CreateDraftPullRequestInput,
   ForgeRepository,
@@ -168,12 +167,6 @@ export interface ForgeAzureDevOpsPullRequestMutations<E = unknown>
     ForgeAzurePullRequestAssociation<E>,
     ForgeAzurePostMergeIssueCompletion<E> {}
 
-export interface ForgePullRequestMutationProviders<GitHubE, GitLabE, AzureE> {
-  readonly github: ForgeGitHubPullRequestMutations<GitHubE>
-  readonly gitlab: ForgeGitLabPullRequestMutations<GitLabE>
-  readonly azureDevOps: ForgeAzureDevOpsPullRequestMutations<AzureE>
-}
-
 export const githubPullRequestMutations = <E>(
   github: ForgeGitHubPullRequestMutations<E>,
 ): ResolvedGitHubPullRequestMutations<E> => ({
@@ -220,30 +213,6 @@ export const azureDevOpsPullRequestMutations = <E>(
     deleteBranch: azureDevOps.deleteBranch,
   },
 })
-
-/**
- * Resolve the Repository's existing Forge to the shared PR-mutation view.
- * Cleanup stays combined on GitHub and sequential on GitLab/Azure DevOps.
- * Azure Issue association and post-merge Boards completion are present
- * only on the Azure view.
- */
-export const resolveForgePullRequestMutations = <GitHubE, GitLabE, AzureE>(
-  forge: Forge,
-  providers: ForgePullRequestMutationProviders<GitHubE, GitLabE, AzureE>,
-): ResolvedForgePullRequestMutations<GitHubE | GitLabE | AzureE> => {
-  switch (forge) {
-    case "github":
-      return githubPullRequestMutations(providers.github)
-    case "gitlab":
-      return gitlabPullRequestMutations(providers.gitlab)
-    case "azure-devops":
-      return azureDevOpsPullRequestMutations(providers.azureDevOps)
-    default: {
-      const _exhaustive: never = forge
-      return _exhaustive
-    }
-  }
-}
 
 /**
  * Azure Boards close-out after a native Merge PR success. No-ops when the

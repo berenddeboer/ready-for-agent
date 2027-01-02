@@ -505,10 +505,6 @@ const makeRuntime = (
         descriptor: { id: "opencode", label: "OpenCode" },
         capabilities: [{ _tag: "SessionTelemetry", supported: true }],
       }),
-    getActiveRegistration: Effect.succeed({
-      descriptor: { id: "opencode", label: "OpenCode" },
-      capabilities: [{ _tag: "SessionTelemetry", supported: true }],
-    }),
     startTurn: () => Effect.die("unused"),
     continueTurn: () => Effect.die("unused"),
     inspectBackend: () => Effect.die("unused"),

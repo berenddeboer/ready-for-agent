@@ -434,13 +434,6 @@ export const blocksThinkingLevelSave = (
   return !entry.thinkingLevels.includes(thinkingLevel)
 }
 
-export const thinkingLevelSaveBlockReason = (
-  input: ThinkingLevelSaveInput,
-): string | null =>
-  blocksThinkingLevelSave(input)
-    ? "The selected Thinking Level is not advertised by the governing Agent Model. Choose a listed level or clear the field before saving."
-    : null
-
 /**
  * Empty-option copy for a Thinking Level control. An explicit model means
  * backend/model default; an inherited complete Harness selection names that

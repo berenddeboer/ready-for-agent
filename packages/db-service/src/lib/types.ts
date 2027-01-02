@@ -229,9 +229,7 @@ export const UpdateRepositorySettingsInput = Schema.Struct({
   projectPath: Schema.optionalKey(Schema.String),
   paused: Schema.Boolean,
   /**
-   * Null clears the override (inherit harness default). Omitted leaves the
-   * stored override unchanged so callers that do not yet send the field
-   * (GraphQL until #467) do not wipe it.
+   * Null restores the Harness default. Omission keeps the stored override.
    */
   selectedAgentBackend: Schema.optionalKey(Schema.NullOr(Schema.String)),
   defaultModel: Schema.NullOr(Schema.String),

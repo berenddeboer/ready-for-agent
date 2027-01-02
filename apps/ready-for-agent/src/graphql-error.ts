@@ -281,9 +281,3 @@ export const describeGraphqlFailure = (
     message: cause instanceof Error ? cause.message : "GraphQL request failed",
   }
 }
-
-/** @deprecated Prefer `describeGraphqlFailure` when a stable code is needed. */
-export const formatGraphqlRequestFailure = (
-  cause: unknown,
-  options?: FormatGraphqlRequestFailureOptions,
-): string => describeGraphqlFailure(cause, options).message

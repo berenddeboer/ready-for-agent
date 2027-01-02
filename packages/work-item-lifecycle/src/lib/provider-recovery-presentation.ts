@@ -54,10 +54,6 @@ export type ProviderRecoverySnapshot = {
   readonly exhaustedAt: number | null
 }
 
-export const providerRecoveryIsOpen = (
-  episode: Pick<ProviderRecoverySnapshot, "status">,
-): boolean => episode.status === "scheduled" || episode.status === "in_attempt"
-
 export const providerRecoveryCauseLabel = (
   episode: Pick<ProviderRecoverySnapshot, "reasonMessage" | "providerCode">,
 ): string => {

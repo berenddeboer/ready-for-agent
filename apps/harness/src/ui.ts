@@ -129,14 +129,6 @@ export const ui = {
   laneRibbon:
     "flex h-[0.4rem] [&>span]:flex-1 [&>span:nth-child(1)]:bg-lane-queue [&>span:nth-child(2)]:bg-lane-build [&>span:nth-child(3)]:bg-lane-review [&>span:nth-child(4)]:bg-lane-pr [&>span:nth-child(5)]:bg-lane-attention [&>span:nth-child(6)]:bg-lane-merged",
 
-  laneRibbonSpan: "flex-1",
-  laneRibbonSpan1: "bg-lane-queue",
-  laneRibbonSpan2: "bg-lane-build",
-  laneRibbonSpan3: "bg-lane-review",
-  laneRibbonSpan4: "bg-lane-pr",
-  laneRibbonSpan5: "bg-lane-attention",
-  laneRibbonSpan6: "bg-lane-merged",
-
   appChrome: "sticky top-0 z-40 bg-paper",
 
   mergedPrStatsBand:
@@ -163,9 +155,6 @@ export const ui = {
   pageShell:
     "px-[2.2rem] pt-[1.1rem] pb-12 max-[900px]:px-[1.4rem] max-[900px]:pt-[0.95rem] max-[900px]:pb-[2.4rem]",
 
-  /** Banner as direct child of page-shell */
-  pageShellBanner: "mb-4",
-
   /* ---------- Banner pattern ---------- */
 
   banner:
@@ -174,26 +163,12 @@ export const ui = {
   bannerTag:
     "whitespace-nowrap px-[0.45rem] py-[0.18rem] font-mono text-[0.62rem] font-bold tracking-[0.16em] uppercase text-[#151515]",
 
-  /**
-   * Parent marker for alarm banners (no own box styles).
-   * Compose bannerTag + bannerTagAlarm on the tag element.
-   */
-  bannerAlarm: "",
-
   bannerTagAlarm: "bg-lane-attention",
-
-  /**
-   * Parent marker for guidance banners.
-   * Compose bannerTag + bannerTagGuidance on the tag element.
-   */
-  bannerGuidance: "",
 
   bannerTagGuidance: "bg-signal",
 
   bannerBody:
     "m-0 min-w-0 flex-[1_1_12rem] font-display text-[0.92rem] font-medium leading-[1.4] text-ink [&>p]:m-0",
-
-  bannerBodyP: "m-0",
 
   bannerAction: "ml-auto",
 
@@ -222,51 +197,10 @@ export const ui = {
    */
   bannerCompact: "px-[0.6rem] py-[0.45rem] [&_.font-display]:text-[0.88rem]",
 
-  /** Body text size when inside compact banner (optional direct apply) */
-  bannerBodyCompact: "text-[0.88rem]",
-
   /* ---------- Completed archive surface ---------- */
-
-  pagehead:
-    "mb-[1.7rem] flex flex-wrap items-end justify-between gap-x-8 gap-y-[0.8rem]",
 
   kickerTag:
     "inline-block bg-signal px-2 py-[0.18rem] font-mono text-[0.64rem] font-bold tracking-[0.2em] uppercase text-[#151515]",
-
-  pageheadH1:
-    "mt-[0.6rem] mb-0 font-display text-[clamp(1.7rem,3.2vw,2.4rem)] font-extrabold leading-[0.95] tracking-[-0.01em] uppercase text-ink",
-
-  lede: "mt-[0.6rem] mb-0 max-w-[44rem] font-display text-[0.98rem] leading-[1.45] text-ink-2",
-
-  pageheadNote:
-    "m-0 whitespace-nowrap font-mono text-[0.68rem] tracking-[0.18em] uppercase text-ink-faint max-[900px]:hidden",
-
-  archive: "mt-2",
-
-  archiveLine:
-    "relative h-[1.3rem] before:absolute before:top-[0.55rem] before:right-0 before:left-0 before:h-1 before:bg-ink before:content-['']",
-
-  roundel:
-    "absolute top-0 left-[2.2rem] grid h-[2.1rem] w-[2.1rem] place-items-center rounded-full border-2 border-white bg-lane-merged font-mono text-[0.68rem] font-bold text-white max-[900px]:left-4",
-
-  nameboard:
-    "flex items-baseline gap-[0.6rem] border-2 border-ink bg-lane-merged px-[0.8rem] pt-2 pb-[0.55rem] text-white shadow-[0_0_0_1px_var(--merged-halo)]",
-
-  nameboardH2:
-    "m-0 font-display text-[1.05rem] font-extrabold tracking-[0.07em] uppercase",
-
-  nbSub:
-    "font-mono text-[0.66rem] tracking-[0.16em] uppercase text-[rgb(255_255_255/0.65)]",
-
-  nbCount:
-    "ml-auto font-display text-[1.5rem] font-extrabold leading-none tabular-nums",
-
-  archiveBody:
-    "grid content-start gap-[0.6rem] border-[1.5px] border-t-0 border-ink bg-panel p-[0.8rem]",
-
-  archiveBodyBanner: "m-0",
-
-  archiveRows: "m-0 grid list-none gap-[0.6rem] p-0",
 
   /**
    * Completed archive card. Kanban lane outer stroke (2px ink) on all four
@@ -392,14 +326,8 @@ export const ui = {
 
   prbadgeTop: "ml-0",
 
-  /** @deprecated hover is on `prbadge` / `prBadge` — kept for call-site compose. */
-  prbadgeLink: "hover:border-lane-pr hover:bg-lane-pr hover:text-white",
-
   nochange:
     "ml-auto border-[1.5px] border-dashed border-line-soft px-[0.45rem] py-[0.2rem] font-mono text-[0.64rem] tracking-[0.12em] uppercase text-ink-faint",
-
-  archiveEmpty:
-    "m-0 px-2 py-[2.6rem] text-center font-mono text-[0.7rem] tracking-[0.26em] uppercase text-ink-faint",
 
   pager:
     "mt-[1.1rem] flex flex-wrap items-center justify-between gap-x-[1.2rem] gap-y-[0.7rem]",
@@ -539,8 +467,6 @@ export const ui = {
     "shadow-[inset_0_1px_0_var(--plate-hi)]",
   ),
 
-  dialogStatusRowStrong: "font-bold text-ink",
-
   /**
    * Non-fatal warning line inside a status row / status label (Agent Backend
    * discovery warnings). One shared recipe for all three render sites.
@@ -559,31 +485,12 @@ export const ui = {
     "font-display leading-[1.4] tracking-normal normal-case",
   ),
 
-  /**
-   * Fieldset shell aligned with dialogSection (identity / grouped options).
-   * Prefer dialogSection + dialogSectionHead for new sectioned settings.
-   */
-  dialogFieldset: cx(
-    "m-0 grid gap-[0.95rem] border-[1.5px] border-ink bg-paper",
-    "px-[1.1rem] pt-4 pb-[1.1rem]",
-  ),
-
-  dialogFieldsetLegend:
-    "px-[0.35rem] font-mono text-[0.62rem] font-bold tracking-[0.16em] uppercase text-ink-faint",
-
   dialogNote:
     "m-0 border border-line-ghost bg-panel px-3 py-[0.65rem] font-display text-[0.88rem] leading-[1.4] text-ink-2",
 
   dialogLoading: "m-0 font-display text-[0.88rem] text-ink-2",
 
   dialogTable: "w-full border-collapse text-left",
-
-  dialogTableTh:
-    "py-[0.4rem] pr-3 pl-0 font-display text-[0.88rem] font-semibold text-ink-2",
-
-  dialogTableTd: "py-[0.4rem] font-mono text-[0.85rem] tabular-nums text-ink",
-
-  dialogTableTr: "border-b border-line-ghost last:border-b-0",
 
   completionSummary:
     "mt-[0.4rem] border-[1.5px] border-ink bg-panel px-[0.65rem] py-2",
@@ -637,9 +544,6 @@ export const ui = {
   mergedPrStatsSkeleton:
     "my-[0.55rem] mx-[0.15rem] block h-[2.75rem] bg-line-ghost animate-[skeleton-pulse_1.2s_ease-in-out_infinite] motion-reduce:animate-none",
 
-  /** Skeleton inside a stats cell (tighter margin) */
-  mergedPrStatsSkeletonInCell: "my-[0.15rem] mx-0",
-
   mergedPrStatsBody: "px-[0.7rem] pt-[0.55rem] pb-[0.7rem]",
 
   mergedPrStatsSpandrelTL:
@@ -650,9 +554,6 @@ export const ui = {
     "pointer-events-none absolute bottom-[-2px] left-[-2px] overflow-visible",
   mergedPrStatsSpandrelBR:
     "pointer-events-none absolute bottom-[-2px] right-[-2px] overflow-visible",
-
-  pipelineControls:
-    "mt-0 flex flex-wrap items-center justify-between gap-x-6 gap-y-[0.8rem] border-0 bg-transparent p-0 max-[900px]:grid max-[900px]:min-w-0",
 
   pipelineTabs: "m-0 flex min-w-0 flex-wrap border-0 p-0",
 
@@ -673,12 +574,8 @@ export const ui = {
     "[&_svg]:h-[0.85rem] [&_svg]:w-[0.85rem] [&_svg]:shrink-0",
   ),
 
-  pipelineTabSvg: "h-[0.85rem] w-[0.85rem] shrink-0",
-
   completedCardGrid:
     "mt-5 mb-0 grid list-none grid-cols-[repeat(auto-fill,minmax(min(100%,34rem),1fr))] gap-[0.85rem] p-0",
-
-  completedCardGridRow: "h-full content-start",
 
   repositoryFilter: cx(
     "relative appearance-none border border-line-soft bg-paper",
@@ -988,9 +885,6 @@ export const ui = {
   jobTicketSession:
     "min-w-0 max-w-full cursor-pointer border-0 bg-transparent p-0 text-left font-inherit text-ink-2 underline underline-offset-2 hover:text-ink",
 
-  pipelineList:
-    "mt-6 grid grid-cols-[repeat(auto-fit,minmax(min(100%,18rem),1fr))] border-2 border-ink bg-panel p-3",
-
   pipelineListEmpty:
     "mt-6 mb-0 border-0 bg-transparent px-[0.4rem] py-[1.6rem] text-center font-mono text-[0.7rem] font-normal tracking-[0.14em] uppercase text-ink-faint",
 
@@ -1011,12 +905,6 @@ export const ui = {
 
   laneSwitchSwatch:
     "h-[0.55rem] w-[0.55rem] shrink-0 border border-ink bg-[var(--lane-color,var(--ink))] aria-pressed:border-paper",
-
-  /**
-   * Swatch border when parent lane-switch is pressed.
-   * Prefer: parent `aria-pressed` + `group` / `group-aria-pressed:border-paper`.
-   */
-  laneSwitchSwatchPressed: "border-paper",
 
   /* ---------- Status tags ---------- */
 
@@ -1104,8 +992,6 @@ export const ui = {
   /** Success flash for Copy — PR-green glyph (no border box). */
   iconBtnCopied: "text-lane-pr",
 
-  iconBtnSvg: "h-[0.9rem] w-[0.9rem]",
-
   /* ---------- PR badge board chrome ---------- */
 
   /** Outline stamp — ink border, transparent fill (less loud than solid black). */
@@ -1162,8 +1048,6 @@ export const ui = {
     "inline-flex items-center whitespace-nowrap border-[1.5px] border-ink-faint bg-transparent px-[0.45rem] py-[0.2rem] font-mono text-[0.56rem] font-bold leading-[1.2] tracking-[0.12em] uppercase text-ink-2",
 
   stampClosed: "border-dashed border-ink-faint bg-transparent text-ink-2",
-
-  stampNeutral: "border-dashed border-ink-faint bg-transparent text-ink-2",
 
   stampBlocked: "border-solid border-lane-queue bg-lane-queue text-[#151515]",
 
@@ -1242,12 +1126,6 @@ export const ui = {
 
   repoMetaRow: "flex min-w-0 items-baseline gap-2",
 
-  repoMetaDt:
-    "m-0 shrink-0 font-mono text-[0.75rem] font-bold tracking-[0.1em] uppercase text-ink-2",
-
-  repoMetaDd:
-    "m-0 min-w-0 overflow-hidden text-ellipsis whitespace-nowrap font-mono text-[0.9rem] font-normal tracking-[0.01em] text-ink",
-
   guidanceCode:
     "inline-block max-w-full overflow-x-auto border-[1.5px] border-ink bg-paper px-[0.4rem] py-[0.18rem] align-middle font-mono text-[0.78rem] font-medium text-ink",
 
@@ -1301,9 +1179,6 @@ export const ui = {
   repoIssueTitleInline:
     "m-0 min-w-0 font-display text-[0.95rem] font-medium leading-[1.3] text-ink no-underline [overflow-wrap:anywhere]",
 
-  repoIssueTitleLink:
-    "hover:text-ink hover:underline hover:decoration-signal hover:decoration-2 hover:underline-offset-[3px]",
-
   /**
    * Visible Implement action after the issue title — Build-lane blue so the
    * basic “start work” path is obvious. Queue stays off this cue.
@@ -1329,9 +1204,6 @@ export const ui = {
   repoIssueBlockedBy:
     "mt-[0.4rem] mb-0 font-mono text-[0.62rem] tracking-[0.04em] text-ink-2",
 
-  repoIssueBlockedByLink:
-    "font-semibold text-ink underline underline-offset-2 hover:decoration-2 hover:decoration-signal",
-
   /** Nested under title column — no fixed left gutter (see repoIssueRow). */
   repoIssueError: "mt-[0.4rem] mb-0",
 
@@ -1351,12 +1223,6 @@ export const ui = {
 
   parentIssueChevron:
     "h-[0.85rem] w-[0.85rem] text-ink transition-transform duration-100 ease-in-out group-open:rotate-180",
-
-  /**
-   * Rotate chevron when details is open.
-   * Apply via group-open on parent, or compose when open.
-   */
-  parentIssueChevronOpen: "rotate-180",
 
   parentIssueChildren: cx(
     "m-0 grid list-none gap-0 border-t border-line-ghost",
@@ -1395,9 +1261,6 @@ export const ui = {
   blankSlateFieldset:
     "m-0 grid gap-3 border-[1.5px] border-ink px-4 pt-[0.9rem] pb-4",
 
-  blankSlateFieldsetLegend:
-    "px-[0.35rem] font-mono text-[0.62rem] font-bold tracking-[0.16em] uppercase text-ink-faint",
-
   /**
    * Label + control on one row (Label: [value]). Label text is the first
    * child; apply blankSlateFieldControl on the select/input.
@@ -1416,14 +1279,8 @@ export const ui = {
   blankSlateDivider:
     "mt-[1.6rem] flex w-full max-w-[36rem] items-center gap-[0.85rem] before:h-px before:flex-[1_1_auto] before:bg-line-ghost before:content-[''] after:h-px after:flex-[1_1_auto] after:bg-line-ghost after:content-['']",
 
-  blankSlateDividerSpan:
-    "font-mono text-[0.62rem] font-bold tracking-[0.18em] uppercase text-ink-faint",
-
   blankSlateCli:
     "mt-4 mb-0 max-w-[36rem] font-display text-[0.9rem] font-medium text-ink-2",
-
-  /** guidance-code inside blank-slate (tighter padding, larger type) */
-  blankSlateGuidanceCode: "mt-3 px-[0.7rem] py-[0.45rem] text-[0.82rem]",
 
   /**
    * Skeleton mirrors the forged frame + top rail geometry so cards do not
@@ -1447,30 +1304,14 @@ export const ui = {
  *      animate-[skeleton-pulse_1.2s_ease-in-out_infinite]. Furnace / traveler
  *      motion for #737 uses inline style.animation with ROUTE_*_MS durations.
  *
- * 3. Parent-only BEM modifiers that only style descendants
- *    (banner--alarm / banner--guidance → .banner-tag):
- *    — Exported as empty parent keys + child composition keys
- *      (bannerTagAlarm, bannerTagGuidance). Wire at the tag element.
- *
- * 4. .parent-issue[open] .parent-issue-chevron
- *    — Use group-open:rotate-180 on the chevron when parent has `group`,
- *      or parentIssueChevronOpen when details is open.
- *
- * 5. .lane-switch[aria-pressed=true] .lane-switch-swatch
- *    — Prefer group + group-aria-pressed:border-paper on the swatch,
- *      or laneSwitchSwatchPressed when pressed.
- *
- * 6. Nested form control selectors
+ * 3. Nested form control selectors
  *    (.dialog-field > select/input, .blank-slate-field select/input):
  *    — Styles live on dialogInput / blankSlateFieldControl; apply to the
  *      control element rather than relying on descendant CSS.
  *
- * 7. .blank-slate .guidance-code size override
- *    — Use blankSlateGuidanceCode composed with guidanceCode.
- *
- * 8. prefers-reduced-motion for skeleton
+ * 4. prefers-reduced-motion for skeleton
  *    — Covered via motion-reduce:animate-none (Tailwind).
  *
- * 9. Global base layer (body, selection, focus-visible, mast :focus-visible)
+ * 5. Global base layer (body, selection, focus-visible, mast :focus-visible)
  *    — Intentionally left in styles.css @layer base (global defaults only).
  */

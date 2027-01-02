@@ -27,16 +27,9 @@ const switcherSource = () =>
   readFileSync(join(import.meta.dir, "../src/jobs-view-switcher.tsx"), "utf8")
 
 describe("primary navigation (Interchange masthead + Jobs switcher)", () => {
-  test("mast has Settings + theme only; Pipeline | Repos | Completed live under Jobs", () => {
+  test("the mast holds Settings and the theme control", () => {
     const source = rootSource()
-    const switcher = switcherSource()
     expect(source).toContain('aria-label="Primary"')
-    expect(source).not.toContain("function HomeNavIcon()")
-    expect(source).not.toContain("<HomeNavIcon />")
-    expect(source).not.toContain("function ReposNavIcon()")
-    expect(source).not.toContain("<ReposNavIcon />")
-    expect(source).not.toContain("function KanbanNavIcon()")
-    expect(source).not.toContain("function CompletedNavIcon()")
     const navBlock = source.slice(
       source.indexOf('aria-label="Primary"'),
       source.indexOf("</nav>"),
@@ -45,21 +38,12 @@ describe("primary navigation (Interchange masthead + Jobs switcher)", () => {
     expect(navBlock).not.toContain('to="/repos"')
     expect(navBlock).not.toContain('to="/kanban"')
     expect(navBlock).not.toContain('to="/completed"')
+    expect(navBlock).not.toContain('to="/statistics"')
     expect(navBlock).not.toMatch(/Home\s*<\/Link>/)
     expect(navBlock).not.toMatch(/Repos\s*<\/Link>/)
     expect(navBlock).not.toMatch(/Completed\s*<\/Link>/)
     expect(navBlock).toContain("Settings")
     expect(navBlock).toContain("<ThemeTogglePlate />")
-    // Jobs switcher owns the three primary destinations.
-    expect(switcher).toContain('to="/"')
-    expect(switcher).toContain('to="/repos"')
-    expect(switcher).toContain('to="/completed"')
-    expect(switcher).toContain("Pipeline")
-    expect(switcher).toContain("Repos")
-    expect(switcher).toContain("Completed")
-    expect(switcher).toContain("<PipelineTabIcon")
-    expect(switcher).toContain("<ReposTabIcon")
-    expect(switcher).toContain("<CompletedTabIcon")
   })
 
   test("masthead band + lane ribbon + merged-PR stats replace the old primary-nav rule", () => {
@@ -196,7 +180,7 @@ describe("primary navigation (Interchange masthead + Jobs switcher)", () => {
     }
   })
 
-  test("Jobs switcher order is Pipeline | Repos | Completed with icons", () => {
+  test("Jobs switcher lists Pipeline, Repos, Completed and Statistics in order", () => {
     const switcher = switcherSource()
     const tabs = switcher.slice(
       switcher.indexOf('aria-label="Jobs"'),
@@ -215,11 +199,11 @@ describe("primary navigation (Interchange masthead + Jobs switcher)", () => {
     expect(tabs.indexOf("<CompletedTabIcon")).toBeGreaterThan(
       tabs.indexOf("<ReposTabIcon"),
     )
-    // Pipeline exact-match; filters stay after the primary trio.
+    expect(tabs.indexOf('to="/statistics"')).toBeGreaterThan(completedIdx)
     expect(tabs).toContain("exact")
     expect(switcher).toContain("includeSearch: false")
     expect(switcher.indexOf("<JobsRepositoryFilters")).toBeGreaterThan(
-      switcher.indexOf('id="jobs-tab-completed"'),
+      switcher.indexOf('id="jobs-tab-statistics"'),
     )
     const ui = uiSource()
     expect(ui).toMatch(/pipelineTab:[\s\S]*?\[&_svg\]/)
@@ -303,15 +287,6 @@ describe("primary navigation (Interchange masthead + Jobs switcher)", () => {
     expect(chrome.indexOf("JobsViewSwitcher")).toBeLessThan(
       chrome.indexOf("<Outlet />"),
     )
-    // Mast no longer carries Home/Repos/Completed route Links.
-    const navBlock = chrome.slice(
-      chrome.indexOf('aria-label="Primary"'),
-      chrome.indexOf("</nav>"),
-    )
-    expect(navBlock).not.toMatch(/Home\s*<\/Link>/)
-    expect(navBlock).not.toMatch(/Repos\s*<\/Link>/)
-    expect(navBlock).not.toMatch(/Completed\s*<\/Link>/)
-    expect(navBlock).not.toMatch(/Kanban\s*<\/Link>/)
   })
 
   test("root shell is always full-width; Repos caps page body only", () => {
@@ -367,7 +342,6 @@ describe("primary navigation (Interchange masthead + Jobs switcher)", () => {
     expect(theme).toContain("THEME_BOOTSTRAP_SCRIPT")
     expect(theme).toContain("prefers-color-scheme")
     expect(theme).toContain('THEME_QUERY_PARAM = "theme"')
-    expect(theme).toContain("resolveThemeMode")
     expect(theme).toContain("withThemePin")
     expect(theme).toContain("parseThemeSearch")
     expect(theme).not.toContain("function pinThemeInUrl")
@@ -391,10 +365,6 @@ describe("primary navigation (Interchange masthead + Jobs switcher)", () => {
     )
     expect(root).not.toMatch(
       /useState<ThemeMode>\(\(\)\s*=>\s*[\s\S]*?readDocumentTheme/,
-    )
-    // Mount effect only syncs state — does not re-resolve/re-apply theme.
-    expect(root).not.toMatch(
-      /function ThemeTogglePlate\(\)[\s\S]*?useEffect\(\(\) => \{[\s\S]*?resolveThemeMode/,
     )
     expect(root).toMatch(/Switch to \$\{targetLabel\} theme/)
     expect(root).toContain("aria-pressed")
@@ -439,8 +409,6 @@ describe("primary navigation (Interchange masthead + Jobs switcher)", () => {
     expect(banner).toContain('"guidance"')
     expect(banner).toContain("ui.bannerTag")
     expect(ui).toContain("banner:")
-    expect(ui).toContain("bannerAlarm:")
-    expect(ui).toContain("bannerGuidance:")
     expect(ui).toContain("bannerTagAlarm:")
     expect(ui).toContain("bannerTagGuidance:")
     expect(ui).toMatch(/bannerTagAlarm:[\s\S]*?bg-lane-attention/)

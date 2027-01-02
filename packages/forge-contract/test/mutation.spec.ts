@@ -1,13 +1,14 @@
 import { Effect } from "effect"
-import type { Forge } from "@ready-for-agent/lifecycle-model"
 import {
   type ForgeAzureDevOpsPullRequestMutations,
   type ForgeGitHubPullRequestMutations,
   type ForgeGitLabPullRequestMutations,
   type ForgeRepository,
   type MergePullRequestResult,
+  azureDevOpsPullRequestMutations,
   completeAzureBoardsIssueAfterNativeMerge,
-  resolveForgePullRequestMutations,
+  githubPullRequestMutations,
+  gitlabPullRequestMutations,
 } from "../src/index.js"
 import { describe, expect, it } from "bun:test"
 
@@ -156,15 +157,6 @@ const azureProvider = (
     }),
 })
 
-const providersFor = (actions: string[]) => ({
-  github: githubProvider(actions),
-  gitlab: gitlabProvider(actions),
-  azureDevOps: azureProvider(actions),
-})
-
-const resolve = (forge: Forge, actions: string[]) =>
-  resolveForgePullRequestMutations(forge, providersFor(actions))
-
 const runSequentialCleanup = <E>(
   cleanup: {
     readonly kind: "sequential"
@@ -184,12 +176,12 @@ const runSequentialCleanup = <E>(
     yield* cleanup.deleteBranch(repository, branch)
   })
 
-describe("resolveForgePullRequestMutations", () => {
+describe("Forge pull request mutations", () => {
   it("routes create, draft-copy, mark-ready, and merge to the selected Forge only", async () => {
     const actions: string[] = []
-    const github = resolve("github", actions)
-    const gitlab = resolve("gitlab", actions)
-    const azure = resolve("azure-devops", actions)
+    const github = githubPullRequestMutations(githubProvider(actions))
+    const gitlab = gitlabPullRequestMutations(gitlabProvider(actions))
+    const azure = azureDevOpsPullRequestMutations(azureProvider(actions))
 
     expect(
       await Effect.runPromise(
@@ -224,13 +216,10 @@ describe("resolveForgePullRequestMutations", () => {
 
   it("exposes GitHub cleanup as one combined close-and-delete operation", async () => {
     const actions: string[] = []
-    const mutations = resolve("github", actions)
+    const mutations = githubPullRequestMutations(githubProvider(actions))
 
     expect(mutations.forge).toBe("github")
     expect(mutations.remoteCleanup.kind).toBe("combined")
-    if (mutations.remoteCleanup.kind !== "combined") {
-      throw new Error("expected combined GitHub cleanup")
-    }
     await Effect.runPromise(
       mutations.remoteCleanup.closeOpenPullRequestsAndDeleteBranch(
         repository,
@@ -244,11 +233,11 @@ describe("resolveForgePullRequestMutations", () => {
   it("exposes GitLab and Azure cleanup as close then delete", async () => {
     for (const forge of ["gitlab", "azure-devops"] as const) {
       const actions: string[] = []
-      const mutations = resolve(forge, actions)
+      const mutations =
+        forge === "gitlab"
+          ? gitlabPullRequestMutations(gitlabProvider(actions))
+          : azureDevOpsPullRequestMutations(azureProvider(actions))
       expect(mutations.remoteCleanup.kind).toBe("sequential")
-      if (mutations.remoteCleanup.kind !== "sequential") {
-        throw new Error("expected sequential cleanup")
-      }
       await Effect.runPromise(
         runSequentialCleanup(mutations.remoteCleanup, draftInput.headRefName),
       )
@@ -262,18 +251,13 @@ describe("resolveForgePullRequestMutations", () => {
 
   it("does not delete the branch when sequential close fails", async () => {
     const actions: string[] = []
-    const mutations = resolveForgePullRequestMutations("gitlab", {
-      github: githubProvider(actions),
-      gitlab: gitlabProvider(actions, {
+    const mutations = gitlabPullRequestMutations(
+      gitlabProvider(actions, {
         close: Effect.sync(() => {
           actions.push("gitlab:close")
         }).pipe(Effect.flatMap(() => Effect.fail("close failed"))),
       }),
-      azureDevOps: azureProvider(actions),
-    })
-    if (mutations.remoteCleanup.kind !== "sequential") {
-      throw new Error("expected sequential cleanup")
-    }
+    )
 
     const error = await Effect.runPromise(
       runSequentialCleanup(
@@ -288,18 +272,13 @@ describe("resolveForgePullRequestMutations", () => {
 
   it("keeps a successful sequential close when the following delete fails", async () => {
     const actions: string[] = []
-    const mutations = resolveForgePullRequestMutations("azure-devops", {
-      github: githubProvider(actions),
-      gitlab: gitlabProvider(actions),
-      azureDevOps: azureProvider(actions, {
+    const mutations = azureDevOpsPullRequestMutations(
+      azureProvider(actions, {
         delete: Effect.sync(() => {
           actions.push("azure:delete")
         }).pipe(Effect.flatMap(() => Effect.fail("delete failed"))),
       }),
-    })
-    if (mutations.remoteCleanup.kind !== "sequential") {
-      throw new Error("expected sequential cleanup")
-    }
+    )
 
     const error = await Effect.runPromise(
       runSequentialCleanup(
@@ -317,9 +296,9 @@ describe("resolveForgePullRequestMutations", () => {
 
   it("keeps Azure Issue association and post-merge completion on the Azure view only", async () => {
     const actions: string[] = []
-    const github = resolve("github", actions)
-    const gitlab = resolve("gitlab", actions)
-    const azure = resolve("azure-devops", actions)
+    const github = githubPullRequestMutations(githubProvider(actions))
+    const gitlab = gitlabPullRequestMutations(gitlabProvider(actions))
+    const azure = azureDevOpsPullRequestMutations(azureProvider(actions))
 
     expect(github.forge).toBe("github")
     expect(gitlab.forge).toBe("gitlab")

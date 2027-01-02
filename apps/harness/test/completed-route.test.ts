@@ -143,9 +143,8 @@ describe("Completed surface routes", () => {
     expect(row).toMatch(/ui\.prbadge[\s\S]*?ui\.archiveLeg/)
     expect(row).toContain("forgeChangeRequestShort")
     expect(row).toContain("forgeChangeRequestNoun")
-    // Full session id on the meta line (not the abbreviated formatSessionShort).
     expect(row).toContain("{sessionId}")
-    expect(row).not.toContain("formatSessionShort")
+    expect(row).toContain("<Copy value={sessionId}")
     expect(row).not.toContain("WorkItemLifecycleStatus")
     expect(row).not.toContain("stateLabel")
     expect(row).toContain("<ExecutionProfileSummary")

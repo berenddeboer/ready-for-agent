@@ -7,17 +7,6 @@ const THEME_QUERY_PARAM = "theme"
 /** Runs before paint so the first frame matches system / ?theme= pin. */
 export const THEME_BOOTSTRAP_SCRIPT = `(function(){try{var p=new URLSearchParams(location.search).get(${JSON.stringify(THEME_QUERY_PARAM)});var t=(p==="dark"||p==="light")?p:(window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light");document.documentElement.setAttribute("data-theme",t);}catch(e){}})();`
 
-export function resolveThemeMode(
-  search: string,
-  prefersDark: boolean,
-): ThemeMode {
-  const pinned = new URLSearchParams(search).get(THEME_QUERY_PARAM)
-  if (pinned === "dark" || pinned === "light") {
-    return pinned
-  }
-  return prefersDark ? "dark" : "light"
-}
-
 export function applyThemeMode(theme: ThemeMode): void {
   document.documentElement.setAttribute("data-theme", theme)
 }

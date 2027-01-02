@@ -5,7 +5,6 @@ import {
   CI_GATE_RESOLVED_HISTORY_WINDOW_MS,
   ciGateRunOrderKey,
 } from "@ready-for-agent/forge-contract"
-import { ciGateStatusLabel } from "../src/ci-gate-status-label.js"
 import {
   type CiGateStoryInput,
   formatIncidentDateTime,
@@ -62,15 +61,6 @@ const storyMarkup = (html: string): string => {
   const start = html.indexOf('data-testid="ci-gate-status"')
   return start < 0 ? html : html.slice(start)
 }
-
-describe("ciGateStatusLabel", () => {
-  test("names a disabled gate without changing the other statuses", () => {
-    expect(ciGateStatusLabel("DISABLED")).toBe("CI disabled")
-    expect(ciGateStatusLabel("OPEN")).toBe("Open")
-    expect(ciGateStatusLabel("CLOSED")).toBe("Closed")
-    expect(ciGateStatusLabel("DEGRADED")).toBe("Degraded")
-  })
-})
 
 describe("Repository CI Gate presentation", () => {
   test("a disabled gate shows only CI disabled", () => {

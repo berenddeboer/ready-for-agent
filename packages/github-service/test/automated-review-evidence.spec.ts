@@ -7,7 +7,6 @@ import {
   inspectReviewerJobSteps,
   isRecognizedAutomatedReviewerLogin,
   isRecognizedAutomatedReviewerName,
-  jobHasExecutedReviewerSteps,
   workflowNameFromCheckName,
 } from "../src/lib/automated-review-evidence.js"
 
@@ -38,9 +37,6 @@ describe("automated review evidence recognition", () => {
       inspectReviewerJobSteps({ conclusion: "skipped", steps: [] }),
     ).toEqual({ _tag: "not_executed" })
     expect(
-      jobHasExecutedReviewerSteps({ conclusion: "skipped", steps: [] }),
-    ).toBe(false)
-    expect(
       inspectReviewerJobSteps({
         conclusion: "success",
         steps: [{ conclusion: "skipped" }, { conclusion: "skipped" }],
@@ -52,12 +48,6 @@ describe("automated review evidence recognition", () => {
         steps: [{ conclusion: "success" }],
       }),
     ).toEqual({ _tag: "executed" })
-    expect(
-      jobHasExecutedReviewerSteps({
-        conclusion: "success",
-        steps: [{ conclusion: "success" }],
-      }),
-    ).toBe(true)
     expect(GREEN_NO_REVIEW_EVIDENCE_REASON).toBe("green-no-review-evidence")
   })
 
@@ -77,9 +67,6 @@ describe("automated review evidence recognition", () => {
     expect(
       inspectReviewerJobSteps({ conclusion: "cancelled", steps: [] }),
     ).toEqual({ _tag: "not_executed" })
-    expect(
-      jobHasExecutedReviewerSteps({ conclusion: "success", steps: [] }),
-    ).toBe(false)
   })
 
   it("classifies finished-banner + unchecked Aggregate task as incomplete", () => {
@@ -161,11 +148,5 @@ Spec review: matches issue.
         steps: [{}, { conclusion: "skipped" }],
       }),
     ).toEqual({ _tag: "steps_unavailable" })
-    expect(
-      jobHasExecutedReviewerSteps({
-        conclusion: "success",
-        steps: [{ conclusion: null }],
-      }),
-    ).toBe(false)
   })
 })

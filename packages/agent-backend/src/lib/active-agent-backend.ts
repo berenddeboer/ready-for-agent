@@ -70,9 +70,8 @@ export type AgentBackendRuntimeStatus = {
 }
 
 /**
- * Singular Selected/Active status view used by GraphQL until multi-status
- * lands (#467). `selectedBackend` and `activeBackend` are the same descriptor
- * for a registry entry (no Selected≠Active limbo).
+ * The singular GraphQL query reports the same descriptor for both
+ * `selectedBackend` and `activeBackend`.
  */
 export type AgentBackendStatus = {
   readonly selectedBackend: AgentBackendDescriptor
@@ -138,9 +137,6 @@ export class AgentBackendUnavailableError extends Schema.TaggedError<AgentBacken
     reason: Schema.String,
   },
 ) {}
-
-/** @deprecated Restart boundary removed; kept only for type narrowing during removal. */
-export type AgentBackendBlockedError = AgentBackendUnavailableError
 
 export type AgentBackendAdapter = {
   readonly inspect: AgentBackend["Service"]["inspect"]
@@ -218,10 +214,7 @@ const normalizeInspectWarnings = (
 type RegistryState = {
   /** Active backends keyed by backend id. */
   readonly entries: ReadonlyMap<string, ActiveEntry>
-  /**
-   * Backend id used by the process-wide AgentBackend / SessionTelemetryProvider
-   * proxies until lifecycle routes by captured Work Item backend (#466).
-   */
+  /** Backend used by the process-wide AgentBackend and telemetry proxies. */
   readonly proxyBackendId: AgentBackendId
 }
 
@@ -353,10 +346,7 @@ export type ActiveAgentBackendShape = {
   readonly getBackendStatus: (
     backendId: AgentBackendId,
   ) => Effect.Effect<AgentBackendRuntimeStatus | null>
-  /**
-   * Singular status of the process-wide proxy backend (legacy GraphQL/lifecycle
-   * surface until multi-status #467 and lifecycle routing #466).
-   */
+  /** Status of the process-wide proxy used by the singular GraphQL query. */
   readonly getStatus: Effect.Effect<AgentBackendStatus>
   /**
    * Make `backendIds` the exact selected-or-in-use Active set: activate and
@@ -371,7 +361,7 @@ export type ActiveAgentBackendShape = {
    * Hot-activate one backend on demand. Inspect failure leaves that backend
    * Active and Unavailable. When already Active, returns current status without
    * re-inspect (same-backend re-Save skips full re-inspect). Also moves the
-   * process-wide proxy to this backend until lifecycle routes by captured id.
+   * process-wide proxy to this backend.
    */
   readonly activate: (
     backendId: AgentBackendId,
@@ -437,11 +427,6 @@ export type ActiveAgentBackendShape = {
   readonly getRegistration: (
     backendId: AgentBackendId,
   ) => Effect.Effect<AgentBackendRegistration>
-  /**
-   * Registration for the process-wide proxy backend (legacy until #466 routes
-   * by captured Work Item backend).
-   */
-  readonly getActiveRegistration: Effect.Effect<AgentBackendRegistration>
   /** Dispatch startTurn to the Active adapter for `backendId`. */
   readonly startTurn: (
     backendId: AgentBackendId,
@@ -1285,16 +1270,6 @@ export const ActiveAgentBackendLive = (
           }),
         )
 
-      const getActiveRegistration = Ref.get(stateRef).pipe(
-        Effect.map((state) => {
-          const entry = state.entries.get(state.proxyBackendId)
-          if (entry !== undefined) {
-            return entry.registration
-          }
-          return resolveActiveRegistration(state.proxyBackendId)
-        }),
-      )
-
       const requireActiveEntry = (
         backendId: AgentBackendId,
       ): Effect.Effect<ActiveEntry, AgentBackendError> =>
@@ -1467,7 +1442,6 @@ export const ActiveAgentBackendLive = (
         refreshCatalog,
         withConfigCoordination,
         getRegistration,
-        getActiveRegistration,
         startTurn,
         continueTurn,
         verifyImplementStopped,

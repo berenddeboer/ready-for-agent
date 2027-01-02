@@ -13,16 +13,6 @@ import { parseAllowedHostsFlagFromArgv } from "./allowed-hosts.ts"
 import { experimentalEnvironment } from "./experimental.ts"
 import { parseHostFlagFromArgv, resolveListenHost } from "./listen-host.ts"
 
-/** Resolve bind host for dev (CLI flag wins over HOST env). */
-export const resolveDevListenHost = (
-  argv: ReadonlyArray<string>,
-  envHost: string | undefined,
-): string =>
-  resolveListenHost({
-    flag: parseHostFlagFromArgv(argv),
-    env: envHost,
-  })
-
 /**
  * Apply operator bind host to env only when `--host` or non-empty `HOST` is set.
  * Leaves `HOST` unset for the default loopback path.

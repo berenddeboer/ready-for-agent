@@ -1,5 +1,4 @@
 import { Effect } from "effect"
-import type { Forge } from "@ready-for-agent/lifecycle-model"
 import {
   type ForgeAzureDevOpsPullRequestMutations,
   type ForgeGitHubPullRequestMutations,
@@ -7,9 +6,11 @@ import {
   type ForgeIssueIdentity,
   type ForgeRepository,
   associateNativePullRequestWithIssue,
+  azureDevOpsPullRequestMutations,
   currentNativeForgeClosingReferenceRules,
+  githubPullRequestMutations,
+  gitlabPullRequestMutations,
   resolveForgeIssuePresentation,
-  resolveForgePullRequestMutations,
 } from "../src/index.js"
 import { describe, expect, it } from "bun:test"
 
@@ -96,13 +97,6 @@ const azureProvider = (
   closeOpenPullRequestsForBranch: () => Effect.void,
   deleteBranch: () => Effect.void,
 })
-
-const mutationsFor = (forge: Forge, actions: string[]) =>
-  resolveForgePullRequestMutations(forge, {
-    github: githubProvider(actions),
-    gitlab: gitlabProvider(actions),
-    azureDevOps: azureProvider(actions),
-  })
 
 describe("resolveForgeIssuePresentation", () => {
   it("keeps GitHub identity ambient: no host and no Implement credential line", () => {
@@ -219,7 +213,7 @@ describe("associateNativePullRequestWithIssue", () => {
     const actions: string[] = []
     await Effect.runPromise(
       associateNativePullRequestWithIssue({
-        mutations: mutationsFor("github", actions),
+        mutations: githubPullRequestMutations(githubProvider(actions)),
         repository,
         pullRequestNumber: 11,
         issueNumber: 80,
@@ -227,7 +221,7 @@ describe("associateNativePullRequestWithIssue", () => {
     )
     await Effect.runPromise(
       associateNativePullRequestWithIssue({
-        mutations: mutationsFor("gitlab", actions),
+        mutations: gitlabPullRequestMutations(gitlabProvider(actions)),
         repository,
         pullRequestNumber: 22,
         issueNumber: 3601642,
@@ -241,7 +235,7 @@ describe("associateNativePullRequestWithIssue", () => {
     const actions: string[] = []
     await Effect.runPromise(
       associateNativePullRequestWithIssue({
-        mutations: mutationsFor("azure-devops", actions),
+        mutations: azureDevOpsPullRequestMutations(azureProvider(actions)),
         repository,
         pullRequestNumber: 91,
         issueNumber: 3601642,
@@ -253,7 +247,7 @@ describe("associateNativePullRequestWithIssue", () => {
 
   it("retries the Azure ArtifactLink with the same identity when Create PR reuses a PR", async () => {
     const actions: string[] = []
-    const mutations = mutationsFor("azure-devops", actions)
+    const mutations = azureDevOpsPullRequestMutations(azureProvider(actions))
 
     await Effect.runPromise(
       associateNativePullRequestWithIssue({
@@ -279,15 +273,13 @@ describe("associateNativePullRequestWithIssue", () => {
     const actions: string[] = []
     const error = await Effect.runPromise(
       associateNativePullRequestWithIssue({
-        mutations: resolveForgePullRequestMutations("azure-devops", {
-          github: githubProvider(actions),
-          gitlab: gitlabProvider(actions),
-          azureDevOps: azureProvider(actions, {
+        mutations: azureDevOpsPullRequestMutations(
+          azureProvider(actions, {
             link: Effect.sync(() => {
               actions.push("azure:link")
             }).pipe(Effect.flatMap(() => Effect.fail("link failed"))),
           }),
-        }),
+        ),
         repository,
         pullRequestNumber: 33,
         issueNumber: 7,

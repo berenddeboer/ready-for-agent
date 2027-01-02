@@ -58,12 +58,6 @@ export const ROUTE_FED_MS = 500
  */
 export const ROUTE_SMOKE_MS = 1400
 
-export const ROUTE_TRANSITION_TOTAL_MS =
-  ROUTE_TRANSITION_MS.eject +
-  ROUTE_TRANSITION_MS.travel +
-  ROUTE_TRANSITION_MS.enter +
-  ROUTE_TRANSITION_MS.absorb
-
 /** Smoke wall-clock for a given kind (decoupled from phase unmount). */
 export function smokeDurationMs(kind: "eject" | "absorb"): number {
   return kind === "eject"
@@ -157,24 +151,6 @@ export function trueLaneCounts(
     counts.set(lane.id, laneItems.get(lane.id)?.length ?? 0)
   }
   return counts
-}
-
-/**
- * How many in-flight travelers are still waiting to hand off into `lane`.
- * While a flight is active its work item already lives in `to` in real data,
- * so the destination display must subtract these until absorb starts.
- * Flights already in `absorb` have handed off (counts catch up with the card).
- */
-export function countPendingArrivals(
-  flights: readonly Pick<RouteFlight, "to" | "phase">[],
-  lane: PipelineLaneId,
-): number {
-  let count = 0
-  for (const flight of flights) {
-    if (!isPreAbsorbPhase(flight.phase)) continue
-    if (flight.to === lane) count += 1
-  }
-  return count
 }
 
 /**
@@ -420,5 +396,5 @@ export function sourceOrderIndexInLane(args: {
   const order = args.orderedIdsByLane.get(args.laneId)
   if (order === undefined) return 0
   const index = order.indexOf(args.workItemId)
-  return index < 0 ? 0 : index
+  return Math.max(0, index)
 }

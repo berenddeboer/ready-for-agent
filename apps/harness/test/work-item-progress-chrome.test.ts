@@ -2,7 +2,6 @@ import { cx, ui } from "../src/ui.js"
 import {
   isStatusMessageAlarm,
   kanbanPullRequestBadgePlacement,
-  lifecycleStepChipClassName,
   lifecycleStepChipClassNameForStatus,
   prBadgeClassName,
   statusBadgeBaseClassName,
@@ -13,8 +12,9 @@ import { describe, expect, test } from "bun:test"
 
 describe("work-item-progress-chrome", () => {
   test("lifecycle step chips use Interchange leg classes (no radius)", () => {
-    expect(lifecycleStepChipClassName).toBe(cx(ui.leg, ui.legDone))
-    expect(lifecycleStepChipClassName).not.toContain("rounded")
+    expect(lifecycleStepChipClassNameForStatus("SUCCEEDED")).not.toContain(
+      "rounded",
+    )
     expect(lifecycleStepChipClassNameForStatus("SUCCEEDED")).toBe(
       cx(ui.leg, ui.legDone),
     )

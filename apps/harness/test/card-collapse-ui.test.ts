@@ -9,15 +9,6 @@ const toggleSource = () =>
   readFileSync(join(import.meta.dir, "../src/card-collapse-toggle.tsx"), "utf8")
 
 describe("collapsible repository cards", () => {
-  test("home no longer collapses a Jobs section", () => {
-    const source = homeSource()
-    expect(source).not.toContain("jobsCardCollapseId()")
-    expect(source).not.toContain("useCardCollapsed(jobsCardCollapseId())")
-    expect(source).not.toContain("jobs-card-body")
-    expect(source).not.toContain("toggleJobsCollapsed")
-    expect(source).not.toContain("function JobsCard()")
-  })
-
   test("repository cards collapse body while keeping header controls", () => {
     const source = homeSource()
     expect(source).toContain("repositoryCardCollapseId(repository.id)")

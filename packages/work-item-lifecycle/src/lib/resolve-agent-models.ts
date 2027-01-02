@@ -269,25 +269,3 @@ export const resolvedSelectionCatalogViolation = (input: {
   }
   return null
 }
-
-/**
- * Load current repository and harness settings and resolve Agent Models for
- * the next Agent Turn using the harness default backend's prefs map entry.
- * Prefer {@link resolveAgentModelsForBackend} when a captured or effective
- * backend id is known.
- */
-export const resolveAgentModelsForRepository = (
-  repositoryId: string,
-): Effect.Effect<
-  AgentModelSelection,
-  BuildModelNotConfiguredError | DatabaseError,
-  DbService | ActiveAgentBackend
-> =>
-  Effect.gen(function* () {
-    const db = yield* DbService
-    const config = yield* db.getConfig
-    return yield* resolveAgentModelsForBackend(
-      repositoryId,
-      config.selectedAgentBackend,
-    )
-  })

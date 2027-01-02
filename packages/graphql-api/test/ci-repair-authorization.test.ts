@@ -304,10 +304,6 @@ describe("Authorize incident-scoped CI Repair", () => {
             descriptor: { id: "opencode", label: "OpenCode" },
             capabilities: [],
           }),
-        getActiveRegistration: Effect.succeed({
-          descriptor: { id: "opencode", label: "OpenCode" },
-          capabilities: [],
-        }),
         startTurn: unused,
         continueTurn: unused,
         inspectBackend: unused,

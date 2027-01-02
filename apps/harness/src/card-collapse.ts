@@ -54,10 +54,6 @@ export function writeCardCollapsed(cardId: string, collapsed: boolean): void {
   }
 }
 
-export function jobsCardCollapseId(): string {
-  return "jobs"
-}
-
 export function repositoryCardCollapseId(repositoryId: string): string {
   return `repository:${repositoryId}`
 }

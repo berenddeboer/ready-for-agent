@@ -257,7 +257,7 @@ describe("Interchange phase 4: repos page + blank slate", () => {
     const blockedBy = sliceBetweenMarkers(
       ui,
       "repoIssueBlockedBy:",
-      "repoIssueBlockedByLink:",
+      "repoIssueError:",
     )
     expect(blockedBy).not.toContain("2.95rem")
     expect(blockedBy).not.toContain("pl-[")

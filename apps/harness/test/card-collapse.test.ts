@@ -1,6 +1,5 @@
 import {
   CARD_COLLAPSE_STORAGE_KEY,
-  jobsCardCollapseId,
   readCardCollapsed,
   repositoryCardCollapseId,
   writeCardCollapsed,
@@ -44,46 +43,44 @@ afterEach(() => {
 
 describe("card collapse preference", () => {
   test("defaults to expanded when unset", () => {
-    expect(readCardCollapsed(jobsCardCollapseId())).toBe(false)
     expect(readCardCollapsed(repositoryCardCollapseId("repo-1"))).toBe(false)
   })
 
   test("persists collapsed state per card id", () => {
-    writeCardCollapsed(jobsCardCollapseId(), true)
     writeCardCollapsed(repositoryCardCollapseId("repo-1"), true)
     writeCardCollapsed(repositoryCardCollapseId("repo-2"), false)
 
-    expect(readCardCollapsed(jobsCardCollapseId())).toBe(true)
     expect(readCardCollapsed(repositoryCardCollapseId("repo-1"))).toBe(true)
     expect(readCardCollapsed(repositoryCardCollapseId("repo-2"))).toBe(false)
 
     const raw = localStorage.getItem(CARD_COLLAPSE_STORAGE_KEY)
     expect(raw).not.toBeNull()
     expect(JSON.parse(raw!)).toEqual({
-      jobs: true,
       "repository:repo-1": true,
     })
   })
 
   test("clearing collapse removes the key so default expanded returns", () => {
-    writeCardCollapsed(jobsCardCollapseId(), true)
-    expect(readCardCollapsed(jobsCardCollapseId())).toBe(true)
-    writeCardCollapsed(jobsCardCollapseId(), false)
-    expect(readCardCollapsed(jobsCardCollapseId())).toBe(false)
+    writeCardCollapsed(repositoryCardCollapseId("repo-1"), true)
+    expect(readCardCollapsed(repositoryCardCollapseId("repo-1"))).toBe(true)
+    writeCardCollapsed(repositoryCardCollapseId("repo-1"), false)
+    expect(readCardCollapsed(repositoryCardCollapseId("repo-1"))).toBe(false)
     expect(localStorage.getItem(CARD_COLLAPSE_STORAGE_KEY)).toBe("{}")
   })
 
   test("ignores corrupt storage", () => {
     localStorage.setItem(CARD_COLLAPSE_STORAGE_KEY, "not-json")
-    expect(readCardCollapsed(jobsCardCollapseId())).toBe(false)
-    localStorage.setItem(CARD_COLLAPSE_STORAGE_KEY, '["jobs"]')
-    expect(readCardCollapsed(jobsCardCollapseId())).toBe(false)
-    localStorage.setItem(CARD_COLLAPSE_STORAGE_KEY, '{"jobs":"yes"}')
-    expect(readCardCollapsed(jobsCardCollapseId())).toBe(false)
+    expect(readCardCollapsed(repositoryCardCollapseId("repo-1"))).toBe(false)
+    localStorage.setItem(CARD_COLLAPSE_STORAGE_KEY, '["repository:repo-1"]')
+    expect(readCardCollapsed(repositoryCardCollapseId("repo-1"))).toBe(false)
+    localStorage.setItem(
+      CARD_COLLAPSE_STORAGE_KEY,
+      '{"repository:repo-1":"yes"}',
+    )
+    expect(readCardCollapsed(repositoryCardCollapseId("repo-1"))).toBe(false)
   })
 
-  test("uses stable ids for jobs and repositories", () => {
-    expect(jobsCardCollapseId()).toBe("jobs")
+  test("uses stable repository ids", () => {
     expect(repositoryCardCollapseId("abc")).toBe("repository:abc")
   })
 })

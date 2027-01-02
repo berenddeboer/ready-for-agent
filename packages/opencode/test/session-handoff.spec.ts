@@ -36,6 +36,18 @@ describe("selectOpenCodeHandoffServer", () => {
     })
   })
 
+  it("rejects an unusable explicit server without falling back to discovery", () => {
+    expect(
+      selectOpenCodeHandoffServer({
+        connection: {
+          kind: "explicit",
+          baseUrl: "http://user:secret@10.0.0.8:4096",
+        },
+        discovered: { baseUrl: SERVER },
+      }).kind,
+    ).toBe("unavailable")
+  })
+
   it("uses shared discovery only for the default connection", () => {
     expect(
       selectOpenCodeHandoffServer({

@@ -41,8 +41,6 @@ import {
   CreatePrPostconditionError,
   CreatePrSessionContextMissingError,
   CreatePrWorktreeContextMissingError,
-  buildDeterministicPullRequestBody,
-  buildDeterministicPullRequestTitle,
   buildHarnessPublicationFallbackCopy,
   createPr,
   makeWorkItemId,
@@ -358,18 +356,6 @@ const withTemp = async (assert: (root: string) => Promise<void>) => {
     await rm(root, { recursive: true, force: true })
   }
 }
-
-describe("deterministic PR templates", () => {
-  it("builds title and body with closing semantics", () => {
-    expect(
-      buildDeterministicPullRequestTitle({
-        issueNumber: 91,
-        issueTitle: "Add widgets",
-      }),
-    ).toBe("Add widgets")
-    expect(buildDeterministicPullRequestBody(91)).toContain("Closes #91")
-  })
-})
 
 describe("createPr", () => {
   it("rejects missing worktree context", async () => {

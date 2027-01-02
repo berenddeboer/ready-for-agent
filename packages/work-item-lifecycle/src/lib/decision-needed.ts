@@ -95,12 +95,6 @@ export const decisionResumeTarget = (
 ): "implement" | "validate_spec" =>
   originatingStep === "validate_spec" ? "validate_spec" : "implement"
 
-export type DecisionNeededHandoff = {
-  readonly _tag: "decision_needed"
-  readonly request: string
-  readonly sessionId?: string
-}
-
 export const SpecWaiverOption = Schema.Struct({
   requirementId: Schema.NonEmptyString,
   requirement: Schema.NonEmptyString,

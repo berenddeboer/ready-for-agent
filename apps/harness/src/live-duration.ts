@@ -78,12 +78,6 @@ function formatRelativeAgo(iso: string, nowMs: number, verb: string): string {
   return days === 1 ? `${verb} 1 day ago` : `${verb} ${days} days ago`
 }
 
-/** Short session id for archive meta, e.g. "9a2c…55e8". */
-export function formatSessionShort(sessionId: string): string {
-  if (sessionId.length <= 10) return sessionId
-  return `${sessionId.slice(0, 4)}…${sessionId.slice(-4)}`
-}
-
 /** Worktree leaf name for archive meta, e.g. "worktree3". */
 export function worktreeLeafName(worktreePath: string): string {
   const normalized = worktreePath.replace(/[/\\]+$/, "")

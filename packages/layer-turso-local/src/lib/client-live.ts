@@ -24,11 +24,6 @@ import {
 
 const ATTR_DB_SYSTEM_NAME = "db.system.name"
 
-export const isSqliteBusyError = (error: SqlError): boolean =>
-  error.message.includes("SQLITE_BUSY") ||
-  error.message.includes("database is locked") ||
-  error.message.includes("CONCURRENT")
-
 export interface TursoClientOptions {
   readonly busy_timeout?: number
   readonly defaultQueryTimeout?: number

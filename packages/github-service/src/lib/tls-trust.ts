@@ -53,9 +53,6 @@ export const findTlsTrustCode = (cause: unknown): string | undefined => {
   return undefined
 }
 
-export const isTlsTrustFailure = (cause: unknown): boolean =>
-  findTlsTrustCode(cause) !== undefined
-
 /** Host used by the live GitHub GraphQL/REST client. */
 export const githubApiHost = (): string => GITHUB_API_HOST
 

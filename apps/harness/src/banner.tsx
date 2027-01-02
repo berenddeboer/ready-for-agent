@@ -23,14 +23,7 @@ export function Banner({
   className?: string
 }) {
   return (
-    <div
-      className={cx(
-        ui.banner,
-        tone === "guidance" ? ui.bannerGuidance : ui.bannerAlarm,
-        className,
-      )}
-      role={role}
-    >
+    <div className={cx(ui.banner, className)} role={role}>
       <span
         className={cx(
           ui.bannerTag,

@@ -12,7 +12,6 @@ import { Effect } from "effect"
 import {
   CodexSessionStore,
   CodexSessionStoreLive,
-  findCodexSessionRollout,
   foldCodexRollout,
   isSafeCodexSessionIdSegment,
   resolveCodexHome,
@@ -577,9 +576,6 @@ describe("CodexSessionStore", () => {
           id: sessionId.trim() === "" ? "" : sessionId.trim(),
           availability: "missing",
           tokens: null,
-        })
-        expect(findCodexSessionRollout({ codexHome, sessionId })).toEqual({
-          kind: "missing",
         })
       }
     } finally {

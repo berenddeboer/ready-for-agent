@@ -5,7 +5,6 @@ import {
   lastNormalizedResultCandidate,
   lastValidResult,
   normalizeResultCandidateLine,
-  quotedResultCandidateSuffix,
   resultCandidateLines,
   resultNameFromLine,
 } from "../src/index.js"
@@ -120,14 +119,15 @@ describe("classifyUnparsedResult", () => {
   })
 })
 
-describe("quotedResultCandidateSuffix", () => {
+describe("formatResultLineFailure", () => {
   it("quotes the last normalized candidate without storing surrounding prose", () => {
-    expect(
-      quotedResultCandidateSuffix(
-        "lots of prose\n`READY_FOR_AGENT_RESULT: PASS`\nmore",
-      ),
-    ).toBe(' (got "READY_FOR_AGENT_RESULT: PASS")')
-    expect(quotedResultCandidateSuffix("no marker")).toBe("")
+    const candidate = lastNormalizedResultCandidate(
+      "lots of prose\n`READY_FOR_AGENT_RESULT: PASS`\nmore",
+    )
+    expect(formatResultLineFailure("unknown_result", candidate)).toBe(
+      'unknown result (got "READY_FOR_AGENT_RESULT: PASS")',
+    )
+    expect(formatResultLineFailure("missing", null)).toBe("missing result line")
   })
 
   it("bounds a long candidate", () => {

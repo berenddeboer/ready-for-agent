@@ -1,6 +1,5 @@
 import {
   formatDuration,
-  formatSessionShort,
   formatStartedAgo,
   formatTerminalAgo,
   isLiveDurationStatus,
@@ -127,13 +126,6 @@ describe("formatTerminalAgo", () => {
     expect(formatTerminalAgo(at, "Finished", 1_000_000 + 3 * 86_400_000)).toBe(
       "Finished 3 d ago",
     )
-  })
-})
-
-describe("formatSessionShort", () => {
-  test("shortens long session ids with an ellipsis", () => {
-    expect(formatSessionShort("9a2c55e8b1d0")).toBe("9a2c…b1d0")
-    expect(formatSessionShort("short")).toBe("short")
   })
 })
 

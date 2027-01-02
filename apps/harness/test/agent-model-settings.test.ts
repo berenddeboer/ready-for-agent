@@ -16,7 +16,6 @@ import {
   isClaudeBedrockConfigurationMode,
   isUnavailableCatalogModel,
   reconcileVariantForModel,
-  thinkingLevelSaveBlockReason,
   thinkingLevelsForModel,
   unavailableAgentModelMessage,
 } from "../src/agent-model-settings.js"
@@ -346,15 +345,9 @@ describe("Thinking Levels derive from the selected catalog entry (issue #838)", 
       governingModelId: "opencode/deepseek-v4-flash-free",
     }
     expect(blocksThinkingLevelSave(stale)).toBe(true)
-    expect(thinkingLevelSaveBlockReason(stale)).toMatch(
-      /not advertised by the governing Agent Model/,
-    )
     expect(blocksThinkingLevelSave({ ...stale, thinkingLevel: "high" })).toBe(
       false,
     )
-    expect(
-      thinkingLevelSaveBlockReason({ ...stale, thinkingLevel: "high" }),
-    ).toBeNull()
     expect(blocksThinkingLevelSave({ ...stale, thinkingLevel: "" })).toBe(false)
     expect(blocksThinkingLevelSave({ ...stale, applicable: false })).toBe(false)
     expect(

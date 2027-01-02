@@ -2,9 +2,8 @@
 
 ## Purpose
 
-The Kanban Pipeline is an alternate Harness work view for an operator who
-needs to understand flow at a glance: what is waiting, being built, under
-review, in the PR path, blocked, or merged.
+The Kanban Pipeline shows what is waiting, being built, under review, in
+the PR path, blocked, or merged.
 
 The board is the home page (`/`). Legacy `/kanban` bookmarks redirect to `/`.
 With zero repositories configured, `/` shows the add-repo blank slate instead of
@@ -53,8 +52,6 @@ with status `QUEUED` (pending poll cycle) stays in PR, not Queue.
 
 ## Layout And Visual Language
 
-The prototype uses an industrial control-board language:
-
 - Dense, six-column board with high-contrast lane headers.
 - Fixed lane colors make the flow memorable: Queue yellow, Build blue, Review
   violet, PR green, Attention orange, and Merged black.
@@ -84,27 +81,20 @@ switcher:
 1. **Pipeline** (`/`) — six lifecycle lanes.
 2. **Repos** (`/repos`) — repository management.
 3. **Completed** (`/completed`) — full completed-work archive with pagination.
+4. **Statistics** (`/statistics`) — timing history with its own repository filter.
 
-Completed uses wider archive-style cards (journey legs, forge PR/MR badge,
-full session id) in a responsive grid and keeps repository filters in the
-sticky chrome.
+Each destination is a link in the keyboard tab order. The current link uses
+`aria-current="page"`.
 
-There are no separate Working or Failed list tabs. Pipeline membership comes
-from the server `kanbanStatus` projection (shared with CLI status), not from
-client-side Working / Failed / Completed list assembly.
-
-The existing arrow-key tab behavior, selected-tab ARIA semantics,
-retry/reset/start/pause actions, Session usage dialog, issue links, and
-pull-request links remain available.
+Completed shows paginated history across all repositories. Its cards include
+journey legs, a PR or MR badge when available, and the full session ID.
 
 Repository filters sit above the board:
 
 - `All sources` shows every repository.
 - A repository filter limits every Pipeline lane to that repository via the
   shared projection (`kanbanStatus(repositoryId)` after the global source set).
-- Filter selection is local UI state and does not alter repository settings; it
-  selects which projection query the board loads. The Completed archive uses
-  its own history query and filters on `/completed`.
+- The selection applies only to Pipeline and leaves repository settings unchanged.
 
 Tickets remain sorted newest first within each lane by the server projection.
 This gives recency without destroying the flow grouping supplied by the board.
@@ -216,8 +206,7 @@ Home (`/`) is a thin composition layer:
 1. With zero repositories, render the shared add-repo blank slate.
 2. With one or more repositories, render the committed pull-request totals and
    `KanbanJobsBoard` (pipeline lanes; Completed links to `/completed`).
-3. Jobs switcher: Pipeline (`/`), Repos (`/repos`), Completed (`/completed`).
-4. `/kanban` redirects to `/`. Repository management stays on `/repos`.
+3. `/kanban` redirects to `/`. Repository management stays on `/repos`.
 
 Shared pieces:
 
@@ -234,15 +223,14 @@ Shared pieces:
   lifecycle lane; only blocked work and work that has not started appear in Queue.
 - Every ticket preserves access to its existing operational actions.
 - Pipeline and Completed remain available and keyboard accessible.
-- Repository filtering applies consistently to both board and Completed list.
+- Repository filtering applies to every Pipeline lane.
 - Zero repositories → blank slate on `/`; one or more → board on `/`.
 - Desktop shows all six lanes; mobile shows a selected lane without horizontal
   page overflow.
 - The board consumes the Harness-owned Kanban GraphQL contract without adding
   another polling loop.
-- Lane classifier, tab keyboard behavior, filtering, and mobile lane selection
+- Lane classifier, keyboard navigation, filtering, and mobile lane selection
   are covered by tests.
 - Kanban tickets collapse earlier-lane lifecycle chips into per-lane summary
   chips on one wrap row (name + summed duration); focus-lane chips stay
-  expanded; expand state is local and ephemeral; Home chip rows are
-  unaffected.
+  expanded. Expansion is local and temporary.

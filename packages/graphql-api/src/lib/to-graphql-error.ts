@@ -344,12 +344,6 @@ export const toGraphQLError = (error: unknown): GraphQLError => {
         "LINEAR_NOT_CONFIGURED",
         { repositoryId: error.repositoryId },
       )
-    case "LinearExecutionNotSupportedError":
-      return gql(
-        error.message ?? "Linear Issue execution is not available yet",
-        "LINEAR_EXECUTION_NOT_SUPPORTED",
-        { repositoryId: error.repositoryId },
-      )
     case "GitHubRequestError":
       if (isGitHubAuthenticationError(error)) {
         return gql(

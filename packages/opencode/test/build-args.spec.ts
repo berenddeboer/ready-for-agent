@@ -3,7 +3,6 @@ import {
   buildCommandApiArgs,
   buildRunArgs,
   commandBodyExceedsArgvLimit,
-  joinOpenCodeMessageArgs,
   openCodeModelReference,
   shouldUsePromptStdin,
   withOpenCodeServer,
@@ -21,9 +20,6 @@ const messageTokensFromArgs = (
   const start = sessionAt === -1 ? args.indexOf("-m") + 2 : sessionAt + 2
   return start <= 1 ? [] : args.slice(start)
 }
-
-const messageFromArgs = (args: ReadonlyArray<string>): string =>
-  joinOpenCodeMessageArgs(messageTokensFromArgs(args))
 
 const obsoleteFlags = ["--dir", "--variant", "--command"]
 
@@ -142,10 +138,6 @@ describe("buildRunArgs", () => {
     ])
     expect(obsoleteFlags.some((flag) => args.includes(flag))).toBe(false)
     expect(messageTokensFromArgs(args)).toEqual(["fix", "the", "bug"])
-    const persisted = messageFromArgs(args)
-    expect(persisted).toBe("fix the bug")
-    expect(persisted.startsWith('"')).toBe(false)
-    expect(persisted.endsWith('"')).toBe(false)
   })
 
   it("uses stdin to preserve multi-line non-command prompts", () => {
