@@ -5,8 +5,6 @@
 import type { LifecyclePipelineLaneId } from "./pipeline-lanes.js"
 import { cx, ui } from "./ui.js"
 
-export const lifecycleStepChipClassName = cx(ui.leg, ui.legDone)
-
 export const statusBadgeBaseClassName = ui.statusTag
 
 export const prBadgeClassName = ui.prBadge

@@ -21,16 +21,3 @@ export const parseSessionIdFromLine = (line: string): string | undefined => {
 
   return undefined
 }
-
-export const parseSessionIdFromLines = (
-  lines: Iterable<string>,
-): string | undefined => {
-  let sessionId: string | undefined
-  for (const line of lines) {
-    const parsed = parseSessionIdFromLine(line)
-    if (parsed !== undefined) {
-      sessionId = parsed
-    }
-  }
-  return sessionId
-}

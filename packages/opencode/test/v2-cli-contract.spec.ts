@@ -19,9 +19,9 @@ import {
   AgentBackendConfigError,
   AgentBackendExitError,
   AgentBackendMalformedOutputError,
-  AgentBackendTimeoutError,
   PROMPT_ARGV_BYTE_LIMIT,
   type PendingImplementStop,
+  directCommand,
 } from "@ready-for-agent/agent-backend"
 import {
   formatGateLog,
@@ -29,7 +29,6 @@ import {
 } from "../../../scripts/opencode-contract-gate.ts"
 import { Opencode } from "../src/index.js"
 import { parseCommandTranscript } from "../src/lib/parse-command-transcript.js"
-import { readOpenCodeServiceStatus } from "../src/lib/resolve-server-base.js"
 import {
   type TemporaryOpenCodeServer,
   startTemporaryOpenCodeServer,
@@ -932,6 +931,32 @@ const proveAcceptedCommandPlacement = async (input: {
   return records
 }
 
+// Verify fixture isolation without starting or changing the operator's service.
+const readOpenCodeServiceStatus = async (env?: Record<string, string>) => {
+  const launch = directCommand(binary, ["service", "status"], env)
+  const proc = Bun.spawn([launch.command, ...launch.args], {
+    stdout: "pipe",
+    stderr: "pipe",
+    stdin: "ignore",
+    ...(env === undefined ? {} : { env }),
+  })
+  const timer = setTimeout(() => {
+    proc.kill()
+  }, 3_000)
+  try {
+    const [stdout, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      proc.exited,
+    ])
+    if (code !== 0) {
+      throw new Error(`opencode service status exited ${String(code)}`)
+    }
+    return stdout
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 describe("installed OpenCode V2 production CLI contract", () => {
   beforeAll(async () => {
     try {
@@ -1261,7 +1286,7 @@ describe("installed OpenCode V2 production CLI contract", () => {
       await exclusive(async () => {
         const current = requireFixture()
         const stopped = (
-          await readOpenCodeServiceStatus({ env: current.explicitEnv })
+          await readOpenCodeServiceStatus(current.explicitEnv)
         ).trim()
         expect(stopped).toBe("stopped")
         // A runner with no OpenCode service reports the same "stopped"
@@ -1269,9 +1294,7 @@ describe("installed OpenCode V2 production CLI contract", () => {
         if (operatorServiceUrl?.includes("://") === true) {
           expect(stopped).not.toContain(operatorServiceUrl)
         }
-        const discovered = (
-          await readOpenCodeServiceStatus({ env: current.env })
-        ).trim()
+        const discovered = (await readOpenCodeServiceStatus(current.env)).trim()
         expect(discovered).toBe(current.server.baseUrl)
         expect(discovered).not.toBe(operatorServiceUrl)
       })

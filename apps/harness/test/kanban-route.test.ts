@@ -78,84 +78,19 @@ describe("kanban home board", () => {
     expect(source).toContain('id="jobs-panel-pipeline"')
   })
 
-  test("does not render the former board masthead (title, deck, or separator)", () => {
-    // Issue #670: decorative masthead is removed; content starts under primary nav.
+  test("the Jobs board comes first and stays expanded under the shared navigation", () => {
     const source = boardSource()
-    expect(source).not.toContain("board-masthead")
-    expect(source).not.toContain("board-kicker")
-    expect(source).not.toContain("board-title")
-    expect(source).not.toContain("board-deck")
-    expect(source).not.toContain("Autonomous delivery control")
-    expect(source).not.toContain("Work pipeline")
-    expect(source).not.toContain("Live production flow from intake to merge.")
-
-    // Jobs pipeline is the first content landmark under main (throughput is root chrome).
-    const main = source.slice(source.indexOf("<main"))
-    const firstSection = main.indexOf("<section")
-    expect(firstSection).toBeGreaterThan(-1)
-    expect(main.slice(firstSection, firstSection + 80)).toContain(
-      'aria-label="Jobs"',
+    const main = source.slice(
+      source.indexOf("<main"),
+      source.indexOf("</main>"),
     )
-    // Board body is uncapped industrial-shell; throughput chrome is in root.
-    expect(source).toContain("className={ui.industrialShell}")
-    expect(source).not.toMatch(/industrial-shell pt-6/)
-  })
-
-  test("does not render the Jobs section header band (eyebrow, title, LIVE, collapse)", () => {
-    // Issue #681: header band is gone; board mounts unconditionally. Tab/source
-    // filter chrome stays inside KanbanJobsBoard (see tabs/filtering test).
-    const source = boardSource()
-    expect(source).not.toContain("section-rail")
-    expect(source).not.toContain("section-index")
-    expect(source).not.toContain("section-title")
-    expect(source).not.toContain("live-marker")
-    expect(source).not.toContain("01 / Live floor")
-    expect(source).not.toContain("Live floor")
-    expect(source).not.toContain("<CardCollapseToggle")
-    expect(source).not.toContain("jobsCardCollapseId")
+    expect(main).toContain("className={ui.industrialShell}")
+    expect(main).toMatch(/<main[^>]*>\s*<section aria-label="Jobs"/)
+    expect(main).toContain("<KanbanJobsBoard />")
+    expect(main).not.toContain("<CardCollapseToggle")
     expect(source).not.toContain("useCardCollapsed")
-    expect(source).not.toContain("jobsCollapsed")
-    expect(source).not.toContain("kanban-jobs-card-body")
-    expect(source).toContain("<KanbanJobsBoard />")
-    expect(source).not.toContain("!jobsCollapsed &&")
-
-    // KanbanBoard itself has no title/eyebrow chrome above the board.
-    const page = source.slice(
-      source.indexOf("export function KanbanBoard("),
-      source.indexOf("function PipelineCompleteSummary"),
-    )
-    expect(page).not.toContain("section-rail")
-    expect(page).not.toContain("Pipeline</h2>")
-    expect(page).toContain("<KanbanJobsBoard />")
-
-    // Jobs switcher + filters are sticky root chrome; board starts at the grid.
-    const board = source.slice(source.indexOf("function KanbanJobsBoard("))
-    expect(board).not.toContain("pipelineControls")
-    expect(board).not.toContain("pipeline-controls")
-    expect(board).toContain("ui.pipelineBoard")
-    expect(board).toContain("useJobsRepositoryFilter")
-  })
-
-  test("drops obsolete masthead and section-header styles while keeping industrial pipeline chrome", () => {
-    const ui = uiSource()
-    const styles = stylesSource()
-    // Old Ledger chrome must not live in recipes or the tokens file.
-    for (const source of [ui, styles]) {
-      expect(source).not.toContain(".board-masthead")
-      expect(source).not.toContain(".board-kicker")
-      expect(source).not.toContain(".board-title")
-      expect(source).not.toContain(".board-deck")
-      // Issue #681: section-rail header band styles are gone.
-      expect(source).not.toContain(".section-rail")
-      expect(source).not.toContain(".section-index")
-      expect(source).not.toContain(".section-title")
-      expect(source).not.toContain(".live-marker")
-      expect(source).not.toContain("industrial-pulse")
-    }
-    // Pipeline board language remains as Tailwind recipes.
-    expect(ui).toContain("pipelineBoard:")
-    expect(ui).toContain("pipelineControls:")
-    expect(ui).toContain("industrialShell:")
+    expect(source).toContain("ui.pipelineBoard")
+    expect(source).toContain("useJobsRepositoryFilter")
   })
 
   test("renders all six lifecycle lanes as an accessible pipeline", () => {

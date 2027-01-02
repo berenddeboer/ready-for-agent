@@ -3,10 +3,8 @@ import {
   ROUTE_FED_MS,
   ROUTE_SMOKE_MS,
   ROUTE_TRANSITION_MS,
-  ROUTE_TRANSITION_TOTAL_MS,
   type RouteFlight,
   assignmentsEqual,
-  countPendingArrivals,
   createRouteFlight,
   displayLaneCount,
   displayLaneCounts,
@@ -322,20 +320,6 @@ describe("presentLaneColumnItems", () => {
   })
 })
 
-describe("countPendingArrivals", () => {
-  test("counts only pre-absorb flights targeting the given lane", () => {
-    const flights = [
-      { to: "review" as const, phase: "travel" as const },
-      { to: "pr" as const, phase: "enter" as const },
-      { to: "review" as const, phase: "eject" as const },
-      { to: "review" as const, phase: "absorb" as const },
-    ]
-    expect(countPendingArrivals(flights, "review")).toBe(2)
-    expect(countPendingArrivals(flights, "pr")).toBe(1)
-    expect(countPendingArrivals(flights, "build")).toBe(0)
-  })
-})
-
 describe("laneAssignmentFromLaneItems / trueLaneCounts", () => {
   test("builds assignment and counts from lane item lists", () => {
     const laneItems = new Map(
@@ -386,7 +370,7 @@ describe("laneItemsAssignmentKey", () => {
 })
 
 describe("ROUTE_* duration constants", () => {
-  test("fed and smoke durations stay positive and total matches phases", () => {
+  test("flight phases stay positive and smoke follows the phase timing", () => {
     expect(ROUTE_FED_MS).toBeGreaterThan(0)
     // Smoke plume is longer than a single phase so puffs read clearly.
     expect(ROUTE_SMOKE_MS).toBeGreaterThanOrEqual(ROUTE_TRANSITION_MS.absorb)
@@ -398,12 +382,6 @@ describe("ROUTE_* duration constants", () => {
     expect(ROUTE_TRANSITION_MS.travel).toBeGreaterThan(0)
     expect(ROUTE_TRANSITION_MS.enter).toBeGreaterThan(0)
     expect(ROUTE_TRANSITION_MS.absorb).toBeGreaterThan(0)
-    expect(ROUTE_TRANSITION_TOTAL_MS).toBe(
-      ROUTE_TRANSITION_MS.eject +
-        ROUTE_TRANSITION_MS.travel +
-        ROUTE_TRANSITION_MS.enter +
-        ROUTE_TRANSITION_MS.absorb,
-    )
   })
 })
 

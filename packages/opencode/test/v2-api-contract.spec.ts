@@ -1,6 +1,12 @@
 import { spawnSync } from "node:child_process"
-import { OPENCODE_V2_REQUIRED_OPERATIONS } from "../src/lib/opencode-v2-compatibility.js"
 import { describe, expect, it } from "bun:test"
+
+const OPENCODE_V2_REQUIRED_OPERATIONS = [
+  "server.info",
+  "session.get",
+  "session.list",
+  "session.message.list",
+] as const
 
 const opencode = spawnSync("opencode", ["--version"], {
   encoding: "utf8",

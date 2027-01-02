@@ -83,14 +83,6 @@ export const isGitHubThrottledError = (
   "_tag" in value &&
   value._tag === "GitHubThrottledError"
 
-export const isGitHubTlsTrustError = (
-  value: unknown,
-): value is GitHubTlsTrustError =>
-  typeof value === "object" &&
-  value !== null &&
-  "_tag" in value &&
-  value._tag === "GitHubTlsTrustError"
-
 export const isGitHubRequestError = (
   value: unknown,
 ): value is GitHubRequestError =>

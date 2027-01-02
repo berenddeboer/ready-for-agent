@@ -9,7 +9,6 @@ import {
   HARNESS_UNREACHABLE_CODE,
   HARNESS_VERSION_MISMATCH_CODE,
   describeGraphqlFailure,
-  formatGraphqlRequestFailure,
   harnessBaseUrlFromGraphqlUrl,
   harnessNotRunningMessage,
   harnessVersionMismatchMessage,
@@ -81,9 +80,6 @@ describe("graphql unreachable detection", () => {
       code: GRAPHQL_ERROR_CODE,
       message: "Repository already registered",
     })
-    expect(formatGraphqlRequestFailure(cause)).toBe(
-      "Repository already registered",
-    )
   })
 
   test("maps HTML at the Harness origin to GRAPHQL_URL_NOT_ENDPOINT with /graphql hint", () => {

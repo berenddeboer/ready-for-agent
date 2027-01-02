@@ -11,7 +11,6 @@ import {
 import { DbService, type RepositoryRecord } from "@ready-for-agent/db-service"
 import {
   associateNativePullRequestWithIssue,
-  currentNativeForgeClosingReferenceRules,
   formatUserFacingError,
   logErrorAnnotations,
   resolveForgeIssuePresentation,
@@ -152,33 +151,6 @@ const boundDiagnostics = (text: string): string => {
 
 const errorMessage = (cause: unknown): string =>
   formatUserFacingError(cause, "Unknown error")
-
-/**
- * @deprecated Prefer Work Item publicationTitle/Body. Kept for test fixtures that
- * still assert the pre-#546 Issue-title template shape.
- */
-export const buildDeterministicPullRequestTitle = (input: {
-  readonly issueNumber: number
-  readonly issueTitle: string | null
-}): string => {
-  if (input.issueTitle === null || input.issueTitle.trim() === "") {
-    return `Implement #${input.issueNumber}`
-  }
-  return input.issueTitle.trim()
-}
-
-/**
- * @deprecated Prefer Work Item publicationTitle/Body. Kept for test fixtures that
- * still assert the pre-#546 generic body shape.
- */
-export const buildDeterministicPullRequestBody = (
-  issueNumber: number,
-): string =>
-  [
-    currentNativeForgeClosingReferenceRules.genericPlaceholderBody(issueNumber),
-    "",
-    currentNativeForgeClosingReferenceRules.formatLine(issueNumber),
-  ].join("\n")
 
 /**
  * Soft lookup of an open PR/MR (null when none). Transport/API failures

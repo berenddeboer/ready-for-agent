@@ -276,12 +276,3 @@ export const buildSessionRecentUserMessagesApiArgs = (
   "get",
   `/api/session/${encodeURIComponent(sessionId)}/message?limit=20&order=desc&type=user`,
 ]
-
-export const joinOpenCodeMessageArgs = (
-  messageArgs: ReadonlyArray<string>,
-): string =>
-  messageArgs
-    .map((token) =>
-      token.includes(" ") ? `"${token.replace(/"/g, '\\"')}"` : token,
-    )
-    .join(" ")

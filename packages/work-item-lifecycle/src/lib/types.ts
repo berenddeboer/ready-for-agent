@@ -244,10 +244,6 @@ export const isIssueWorkItem = (
   workItem: WorkItemRecord,
 ): workItem is IssueWorkItemRecord => workItem.origin === "issue"
 
-export const isCiRepairWorkItem = (
-  workItem: WorkItemRecord,
-): workItem is CiRepairWorkItemRecord => workItem.origin === "ci_repair"
-
 /**
  * Operator-facing copy for Waiting for blockers.
  * Lists live blocker display identifiers when provided; otherwise a generic hold.

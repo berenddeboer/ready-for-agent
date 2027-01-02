@@ -807,15 +807,9 @@ describe("ActiveAgentBackend multi-backend registry", () => {
         yield* active.recheck(AGENT_BACKEND_IDS.opencode, { cwd: "/tmp" })
         let inspected = yield* agent.inspect({ cwd: "/tmp" })
         expect(inspected.backend.id).toBe("opencode")
-        expect((yield* active.getActiveRegistration).descriptor.id).toBe(
-          "opencode",
-        )
-
-        // activate moves the transitional process-wide proxy (until #466).
         yield* active.activate(AGENT_BACKEND_IDS.grok, { cwd: "/tmp" })
         inspected = yield* agent.inspect({ cwd: "/tmp" })
         expect(inspected.backend.id).toBe("grok")
-        expect((yield* active.getActiveRegistration).descriptor.id).toBe("grok")
 
         const turn = yield* agent.startTurn({
           prompt: "hi",

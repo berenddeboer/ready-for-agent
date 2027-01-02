@@ -405,44 +405,6 @@ const findScannedRollout = (input: {
       }
 }
 
-/**
- * Locate a unique Codex rollout: prefer a trustworthy threads index hit, then
- * fall back to scanning date-partitioned rollout filenames by Session ID.
- */
-export const findCodexSessionRollout = (input: {
-  readonly codexHome: string
-  readonly sessionId: string
-}): CodexRolloutLookup => {
-  const id = input.sessionId.trim()
-  if (id === "" || !isSafeCodexSessionIdSegment(id)) {
-    return { kind: "missing" }
-  }
-
-  const sessionsRoot = sessionsRootLookup(input.codexHome)
-  if (sessionsRoot.kind !== "found") {
-    return sessionsRoot
-  }
-
-  const indexed = findIndexedRollout({
-    codexHome: input.codexHome,
-    sessionsRoot: sessionsRoot.path,
-    sessionId: id,
-  })
-  if (indexed !== null) {
-    return {
-      kind: "found",
-      path: indexed.path,
-      indexCreatedAt: indexed.createdAt,
-      indexUpdatedAt: indexed.updatedAt,
-    }
-  }
-
-  return findScannedRollout({
-    sessionsRoot: sessionsRoot.path,
-    sessionId: id,
-  })
-}
-
 type CodexRolloutFold = {
   readonly sessionId: string | null
   readonly model: CodexSessionModel | null

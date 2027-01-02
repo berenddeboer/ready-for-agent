@@ -1,7 +1,6 @@
 import { ConfigProvider, Effect } from "effect"
 import {
   DatabasePathConfig,
-  isLocalFilePath,
   normalizeDatabasePath,
   resolveProductDataDir,
   resolveProductDatabasePath,
@@ -18,12 +17,6 @@ describe("Turso database path helpers", () => {
     expect(normalizeDatabasePath("file:./data/app.db")).toBe(
       "file:./data/app.db",
     )
-  })
-
-  it("detects local file paths", () => {
-    expect(isLocalFilePath("./data/app.db")).toBe(true)
-    expect(isLocalFilePath("file:./data/app.db")).toBe(true)
-    expect(isLocalFilePath("libsql://example.turso.io")).toBe(false)
   })
 
   it("converts file URLs to absolute Turso SDK paths", () => {

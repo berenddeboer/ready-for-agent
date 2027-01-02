@@ -18,15 +18,6 @@
  * and child-session transcripts.
  */
 
-export const OPENCODE_V2_CLIENT_PACKAGE = "@opencode/client" as const
-
-export const OPENCODE_V2_REQUIRED_OPERATIONS = [
-  "server.info",
-  "session.get",
-  "session.list",
-  "session.message.list",
-] as const
-
 export const OPENCODE_V2_TRANSIENT_DIAGNOSTIC =
   "OpenCode Session Telemetry is temporarily unavailable. Retry in a moment."
 

@@ -389,10 +389,6 @@ describe("Repository CI Gate observation", () => {
           descriptor: { id: "opencode", label: "OpenCode" },
           capabilities: [],
         }),
-      getActiveRegistration: Effect.succeed({
-        descriptor: { id: "opencode", label: "OpenCode" },
-        capabilities: [],
-      }),
       startTurn: unused,
       continueTurn: unused,
       inspectBackend: unused,

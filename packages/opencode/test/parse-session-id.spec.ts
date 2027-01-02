@@ -1,7 +1,4 @@
-import {
-  parseSessionIdFromLine,
-  parseSessionIdFromLines,
-} from "../src/lib/parse-session-id.js"
+import { parseSessionIdFromLine } from "../src/lib/parse-session-id.js"
 import { describe, expect, it } from "bun:test"
 
 describe("parseSessionIdFromLine", () => {
@@ -22,16 +19,5 @@ describe("parseSessionIdFromLine", () => {
     expect(
       parseSessionIdFromLine(JSON.stringify({ type: "text" })),
     ).toBeUndefined()
-  })
-})
-
-describe("parseSessionIdFromLines", () => {
-  it("returns the last sessionID seen", () => {
-    const lines = [
-      JSON.stringify({ type: "step_start", sessionID: "ses_1" }),
-      "noise",
-      JSON.stringify({ type: "text", sessionID: "ses_2" }),
-    ]
-    expect(parseSessionIdFromLines(lines)).toBe("ses_2")
   })
 })

@@ -95,13 +95,6 @@ export const classifyUnparsedResult = (
   return { kind: "invalid_argument", lastCandidate }
 }
 
-export const quotedResultCandidateSuffix = (output: string): string => {
-  const last = lastNormalizedResultCandidate(output)
-  return last === null
-    ? ""
-    : ` (got ${JSON.stringify(boundResultCandidate(last))})`
-}
-
 export const formatResultLineFailure = (
   kind: ResultLineFailureKind,
   lastCandidate: string | null,

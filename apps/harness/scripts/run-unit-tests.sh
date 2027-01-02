@@ -15,9 +15,7 @@ effect_ignore=(
   "**/automatic-repair-worker-context.test.ts"
   "**/production-sse-idle-timeout.test.ts"
 )
-# Also exclude the slow SSE suite from the default bun path (historical)
 bun_ignore=(
-  "**/production-sse-idle-timeout.test.ts"
   # Needs the pinned OpenCode; runs in opencode:cli-contract.
   "**/remote-lifecycle-contract.test.ts"
   "${effect_ignore[@]}"

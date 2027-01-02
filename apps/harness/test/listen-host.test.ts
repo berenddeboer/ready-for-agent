@@ -11,10 +11,7 @@ import {
   resolveBrowserOpenUrl,
   resolveListenHost,
 } from "../src/server/listen-host.ts"
-import {
-  applyDevListenHostEnv,
-  resolveDevListenHost,
-} from "../src/server/run-dev.ts"
+import { applyDevListenHostEnv } from "../src/server/run-dev.ts"
 import { describe, expect, test } from "bun:test"
 
 describe("normalizeHostToken", () => {
@@ -232,30 +229,6 @@ describe("expandBareHostFlag / parseHostFlagFromArgv", () => {
   })
 })
 
-describe("resolveDevListenHost", () => {
-  test("nx-appended bare --host binds all interfaces (not loopback)", () => {
-    // Regression: bash -c swallowed nx forwardAllArgs; run-dev must not.
-    expect(
-      resolveDevListenHost(
-        ["bun", "src/server/run-dev.ts", "--host"],
-        undefined,
-      ),
-    ).toBe(ALL_INTERFACES_HOST)
-    expect(
-      resolveDevListenHost(
-        ["bun", "src/server/run-dev.ts", "--host", "192.168.1.10"],
-        "127.0.0.1",
-      ),
-    ).toBe("192.168.1.10")
-  })
-
-  test("HOST env still works when flag is omitted", () => {
-    expect(resolveDevListenHost(["bun", "src/server/run-dev.ts"], "true")).toBe(
-      ALL_INTERFACES_HOST,
-    )
-  })
-})
-
 describe("applyDevListenHostEnv", () => {
   test("writes HOST only when flag or env opts into bind", () => {
     const bare: NodeJS.ProcessEnv = {}
@@ -265,6 +238,15 @@ describe("applyDevListenHostEnv", () => {
     const fromFlag: NodeJS.ProcessEnv = {}
     applyDevListenHostEnv(fromFlag, ["bun", "run-dev.ts", "--host"])
     expect(fromFlag.HOST).toBe(ALL_INTERFACES_HOST)
+
+    const override: NodeJS.ProcessEnv = { HOST: "127.0.0.1" }
+    applyDevListenHostEnv(override, [
+      "bun",
+      "run-dev.ts",
+      "--host",
+      "192.168.1.10",
+    ])
+    expect(override.HOST).toBe("192.168.1.10")
 
     const fromEnv: NodeJS.ProcessEnv = { HOST: "true" }
     applyDevListenHostEnv(fromEnv, ["bun", "run-dev.ts"])

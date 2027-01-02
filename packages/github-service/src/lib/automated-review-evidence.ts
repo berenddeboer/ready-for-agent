@@ -182,14 +182,6 @@ export const inspectReviewerJobSteps = (
   return { _tag: "not_executed" }
 }
 
-/**
- * True when an Actions job ran at least one non-skipped step.
- * Prefer {@link inspectReviewerJobSteps} when empty-step ambiguity matters.
- */
-export const jobHasExecutedReviewerSteps = (
-  job: ActionsJobExecutionEvidence,
-): boolean => inspectReviewerJobSteps(job)._tag === "executed"
-
 export type AutomatedReviewEvidenceCheck = {
   readonly externalId: string
   readonly name: string

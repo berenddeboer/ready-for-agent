@@ -188,10 +188,6 @@ describe("Agent Backend readiness gates", () => {
                 descriptor: { id: "opencode", label: "OpenCode" },
                 capabilities: [{ _tag: "SessionTelemetry", supported: true }],
               }),
-            getActiveRegistration: Effect.succeed({
-              descriptor: { id: "opencode", label: "OpenCode" },
-              capabilities: [{ _tag: "SessionTelemetry", supported: true }],
-            }),
             startTurn: () => Effect.die("unused"),
             continueTurn: () => Effect.die("unused"),
             inspectBackend: () => Effect.die("unused"),
@@ -351,7 +347,6 @@ const cachedReadyBackendLayer = (options: {
       refreshCatalog: () => Effect.sync(() => status),
       withConfigCoordination: (effect) => effect,
       getRegistration: () => Effect.succeed(opencodeRegistration),
-      getActiveRegistration: Effect.succeed(opencodeRegistration),
       startTurn: () => Effect.die("unused"),
       continueTurn: () => Effect.die("unused"),
       inspectBackend: () => Effect.die("unused"),

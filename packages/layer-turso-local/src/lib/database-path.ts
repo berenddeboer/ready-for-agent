@@ -13,11 +13,6 @@ export const DatabaseConnectionInfo = Context.Service<string>(
 export const normalizeDatabasePath = (path: string): string =>
   /^[a-z]+:/.test(path) ? path : `file://${path}`
 
-export const isLocalFilePath = (path: string): boolean => {
-  const protocol = path.match(/^([a-z]+):/)?.[1]
-  return protocol === undefined || protocol === "file"
-}
-
 const resolveLocalFilePath = (path: string): string =>
   path === ":memory:" || isAbsolute(path) ? path : resolve(path)
 
@@ -106,6 +101,3 @@ const productDatabasePathConfig: Config.Config<string> = Config.all({
 export const DatabasePathConfig: Config.Config<string> = Config.String(
   "SQLITE_DATABASE_PATH",
 ).pipe(Config.orElse(() => productDatabasePathConfig))
-
-export const DATABASE_PATH_NOT_CONFIGURED =
-  "Database path not configured. Set SQLITE_DATABASE_PATH environment variable."

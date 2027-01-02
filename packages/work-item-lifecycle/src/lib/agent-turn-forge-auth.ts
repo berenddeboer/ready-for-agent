@@ -1,6 +1,3 @@
-import type { AzureDevOpsRepository } from "@ready-for-agent/azure-devops-service"
-import type { GitHubRepository } from "@ready-for-agent/github-service"
-import type { GitLabRepository } from "@ready-for-agent/gitlab-service"
 import type { Forge } from "@ready-for-agent/lifecycle-model"
 
 /**
@@ -28,30 +25,6 @@ export type AgentTurnForgeRepository = {
   readonly forgeHost: string
   readonly projectPath: string
 }
-
-const forgeRepositoryIdentity = (
-  repository: AgentTurnForgeRepository,
-): {
-  readonly forge: string
-  readonly forgeHost: string
-  readonly projectPath: string
-} => ({
-  forge: repository.forge,
-  forgeHost: repository.forgeHost,
-  projectPath: repository.projectPath,
-})
-
-export const toGitHubRepository = (
-  repository: AgentTurnForgeRepository,
-): GitHubRepository => forgeRepositoryIdentity(repository)
-
-export const toGitLabRepository = (
-  repository: AgentTurnForgeRepository,
-): GitLabRepository => forgeRepositoryIdentity(repository)
-
-export const toAzureDevOpsRepository = (
-  repository: AgentTurnForgeRepository,
-): AzureDevOpsRepository => forgeRepositoryIdentity(repository)
 
 /**
  * Git must not fall back to an SSH key or stored login of another account, so

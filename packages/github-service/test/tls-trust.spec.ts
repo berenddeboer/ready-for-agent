@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest"
 import {
   findTlsTrustCode,
   formatTlsTrustRemediation,
-  isTlsTrustFailure,
 } from "../src/lib/tls-trust.js"
 
 describe("TLS trust helpers", () => {
@@ -13,7 +12,6 @@ describe("TLS trust helpers", () => {
     )
     const fetchFailed = new TypeError("fetch failed", { cause: openssl })
     expect(findTlsTrustCode(fetchFailed)).toBe("SELF_SIGNED_CERT_IN_CHAIN")
-    expect(isTlsTrustFailure(fetchFailed)).toBe(true)
   })
 
   it("returns undefined for ordinary transport failures", () => {
@@ -25,7 +23,6 @@ describe("TLS trust helpers", () => {
         }),
       ),
     ).toBeUndefined()
-    expect(isTlsTrustFailure(new Error("boom"))).toBe(false)
   })
 
   it("formats remediation that names NODE_EXTRA_CA_CERTS and the host", () => {

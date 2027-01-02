@@ -155,7 +155,6 @@ the parser misses fails the case instead of being treated as compatibility.
 | Reconcile queued Implement stop | `AgentBackend.reconcileQueuedImplementStop` | authenticated HTTP reads of server identity, inbox, session export, running sessions, and cancellation log if the prompt never appears in history | queued Implement Resume | a verified cancellation before delivery keeps the decision inputs pending for Retry; an interrupted delivered turn keeps its inputs in the session; absence without a cancellation record is unverifiable; sends no prompt or interrupt |
 | Recover plain Implement turn | `AgentBackend.recoverImplementTurn` | authenticated HTTP server identity, active sessions and export; for a confirmed stopped standalone invocation, `session export <session-id>` with service disabled | Implement Retry | match the SHA-256 digest of the unique submitted prompt in the original session even after later replies; no `run` or model call |
 | `serve` | `startTemporaryOpenCodeServer` | `--hostname 127.0.0.1`, ephemeral `--port`, generated `OPENCODE_SERVER_PASSWORD`, inherited `OPENCODE_PASSWORD` removed, no `--service` | private catalog | authenticates despite inherited client credentials; missing auth is 401; process cmdline matches; operator service URL unchanged |
-| `service status` | `readOpenCodeServiceStatus` | isolated stopped service; isolated registration of the ephemeral server | service discovery | exact `stopped` text, then the ephemeral URL; does not print the operator URL |
 | jump model pin | `interactiveResumeCommand` + `startInteractiveResume` | `POST .../model` `--data`, directory header, quoting-sensitive path | `apps/ready-for-agent/src/interactive-resume-v2-contract.test.ts` jump pin | pin exits 0; session model matches. Same Nx target as this package |
 | jump TUI | same launcher, and `writeJumpLauncherScript` for the tmux script | `opencode <dir> --session <id> --auto`, quoting-sensitive path | same app contract file, jump TUI | both the direct launcher and the tmux script are still running after startup, with no launcher-failure text; a quick nonzero exit fails the case; pinned model remains after the script |
 | `--server` before `run` | production `startTurn`, spawner moves the flag | explicit server | run placement | exact `Model unavailable`; session on the isolated server in the worktree; prompt stored once |
@@ -338,6 +337,7 @@ Cases set `HOME` and `XDG_*` to a temp directory and pass an allowlisted
 environment. They do not inherit provider credentials. Default-mode clients
 discover an isolated service registration that points at the ephemeral
 `serve` process. Explicit-server cases omit that registration, so a missing
-or misplaced `--server` cannot fall through to a service. The operator
-service URL is read once before the suite and once after; it must be
-unchanged. Servers and temp directories are removed on failure.
+or misplaced `--server` cannot fall through to a service. The suite uses
+`opencode service status` to verify isolation. It expects `stopped` without a
+registration and the ephemeral URL with one. The operator service URL must
+stay the same before and after the suite. Servers and temp directories are removed on failure.

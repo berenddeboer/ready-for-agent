@@ -756,8 +756,6 @@ export const createGraphqlApi = <R>(
   runtime: ManagedRuntime.ManagedRuntime<GraphqlServices | R, unknown>,
   options: {
     readonly agentBackendCwd?: string
-    /** @deprecated Use agentBackendCwd */
-    readonly opencodeCwd?: string
     readonly commandExists?: (command: string) => boolean
     /**
      * Process environment for Claude Code Bedrock configuration mode (issue
@@ -802,8 +800,7 @@ export const createGraphqlApi = <R>(
     >
   } = {},
 ) => {
-  const agentBackendCwd =
-    options.agentBackendCwd ?? options.opencodeCwd ?? process.cwd()
+  const agentBackendCwd = options.agentBackendCwd ?? process.cwd()
   const commandExists = options.commandExists ?? commandExistsOnPath
   const environment =
     options.environment ?? (process.env as Record<string, string | undefined>)

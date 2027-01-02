@@ -33,16 +33,6 @@ export type BedrockInferenceProfileSummary = {
   }> | null
 }
 
-export type DiscoverBedrockModelsInput = {
-  /**
-   * Process environment used for region resolution. Credentials follow the
-   * ambient AWS default provider chain (not reconstructed from this map alone).
-   */
-  readonly environment: Readonly<Record<string, string | undefined>>
-  /** Optional bound for the control-plane list (default 15s). */
-  readonly timeout?: Duration.Input
-}
-
 /**
  * Result of a best-effort Bedrock inference-profile discovery. Always Ready-
  * compatible: failures yield an empty catalog and an operator-facing warning.
@@ -571,23 +561,3 @@ export const discoverBedrockModelsFromAws: DiscoverBedrockModels = (input) =>
       }),
     )
   })
-
-/**
- * Successful discovery result helper for tests (no warning).
- */
-export const bedrockModelsSuccess = (
-  models: ReadonlyArray<AgentModel>,
-): DiscoverBedrockModelsResult => ({
-  models,
-  warning: null,
-})
-
-/**
- * Failed discovery result helper for tests (empty catalog + warning).
- */
-export const bedrockModelsFailure = (
-  warning: string,
-): DiscoverBedrockModelsResult => ({
-  models: [],
-  warning,
-})

@@ -2,12 +2,12 @@ import { Effect, Layer } from "effect"
 import {
   AGENT_BACKEND_IDS,
   ActiveAgentBackend,
-  type AgentBackendBlockedError,
   type AgentBackendError,
   type AgentBackendId,
   type AgentBackendRegistration,
   type AgentBackendRuntimeStatus,
   type AgentBackendStatus,
+  type AgentBackendUnavailableError,
   type AgentTurnResult,
   type ContinueTurnInput,
   type SessionTelemetry,
@@ -71,7 +71,7 @@ export const stubActiveAgentBackendLayer = (
     readonly getStatus: Effect.Effect<AgentBackendStatus>
     readonly requireAgentTurnsAllowed: Effect.Effect<
       void,
-      AgentBackendBlockedError
+      AgentBackendUnavailableError
     >
     /**
      * Per-backend require override. When set, consulted before the singular
@@ -79,7 +79,7 @@ export const stubActiveAgentBackendLayer = (
      */
     readonly requireAgentTurnsAllowedFor: (
       backendId: AgentBackendId,
-    ) => Effect.Effect<void, AgentBackendBlockedError>
+    ) => Effect.Effect<void, AgentBackendUnavailableError>
     readonly startTurn: (
       backendId: AgentBackendId,
       input: StartTurnInput,
@@ -213,7 +213,6 @@ export const stubActiveAgentBackendLayer = (
       withConfigCoordination: (effect) => effect,
       getRegistration: (backendId) =>
         Effect.succeed(registrationFor(backendId)),
-      getActiveRegistration: Effect.succeed(registration),
       startTurn: (backendId, input) =>
         overrides.startTurn !== undefined
           ? overrides.startTurn(backendId, input)

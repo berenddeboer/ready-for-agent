@@ -35,7 +35,6 @@ import {
 } from "./build-args.js"
 import { settleModelCatalog } from "./catalog-settle.js"
 import { makeOpencodeEnvironment } from "./environment.js"
-import type { OpencodeConfigError } from "./errors.js"
 import {
   type StopCapture,
   identifyImplementTarget,
@@ -116,8 +115,6 @@ const OPENCODE_BACKEND = {
   id: AGENT_BACKEND_IDS.opencode,
   label: "OpenCode",
 } as const
-
-export type OpencodeLayerError = OpencodeConfigError
 
 /**
  * OpenCode adapter implementing the backend-neutral AgentBackend contract.

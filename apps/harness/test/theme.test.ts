@@ -1,20 +1,42 @@
+import { runInNewContext } from "node:vm"
 import {
+  THEME_BOOTSTRAP_SCRIPT,
   oppositeTheme,
   parseThemeSearch,
-  resolveThemeMode,
   themeToggleLabel,
   withThemePin,
 } from "../src/theme"
 import { describe, expect, test } from "bun:test"
 
 describe("theme plumbing", () => {
-  test("?theme= pin wins over prefers-color-scheme", () => {
-    expect(resolveThemeMode("?theme=dark", false)).toBe("dark")
-    expect(resolveThemeMode("?theme=light", true)).toBe("light")
-    expect(resolveThemeMode("?theme=nope", true)).toBe("dark")
-    expect(resolveThemeMode("", true)).toBe("dark")
-    expect(resolveThemeMode("", false)).toBe("light")
-  })
+  test.each([
+    ["?theme=dark", false, "dark"],
+    ["?theme=light", true, "light"],
+    ["?theme=nope", true, "dark"],
+    ["", true, "dark"],
+    ["", false, "light"],
+  ] as const)(
+    "bootstraps %s with prefers-dark %s",
+    (search, prefersDark, expected) => {
+      const attributes = new Map<string, string>()
+      runInNewContext(THEME_BOOTSTRAP_SCRIPT, {
+        URLSearchParams,
+        location: { search },
+        window: {
+          matchMedia: (query: string) => ({
+            matches: query === "(prefers-color-scheme: dark)" && prefersDark,
+          }),
+        },
+        document: {
+          documentElement: {
+            setAttribute: (key: string, value: string) =>
+              attributes.set(key, value),
+          },
+        },
+      })
+      expect(attributes.get("data-theme")).toBe(expected)
+    },
+  )
 
   test("parseThemeSearch accepts only light|dark", () => {
     expect(parseThemeSearch({ theme: "dark" })).toEqual({ theme: "dark" })

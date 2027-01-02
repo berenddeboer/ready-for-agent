@@ -18,7 +18,6 @@ export {
   resolveRemoteCheckoutServer,
   runRemoteCommand,
 } from "./lib/remote-checkout.js"
-export * from "./lib/resolve-server-base.js"
 export * from "./lib/session-handoff.js"
 export * from "./lib/session-model.js"
 export * from "./lib/session-store.js"
